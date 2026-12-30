@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Training: one training as a Slurm job, written and submitted by the cluster's own
- * coperceive after the user confirmed each exact command; then its state and checkpoints, on
- * request, and Resume through the same two steps. Kept on this computer across a restart.
+ * coperceive after the user confirmed each exact command; then its state, checkpoints and
+ * curve, on request and once a minute while it runs (trainingWatch), Resume through the same
+ * two steps, and Evaluate, which packages a checkpoint and opens it as a new evaluation. Kept
+ * on this computer across a restart.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { PageLayout, usePageHeader } from "./components/Page";
 import { errorText } from "./errors";
+import { evaluationPage, handOver } from "./evaluationHandover";
 import { formatBytes, type ServerEntry } from "./hpc";
 import { listPipelineOptions, listServerProfiles } from "./local";
-import type { JobWatchStatus, PipelineEntry } from "./runPlan";
+import type { PipelineEntry } from "./runPlan";
 import { Field } from "./SweepArray";
+import { TrainingCurves } from "./TrainingCurves";
+import { observeTraining, trainingSectionId, useFollowedTraining } from "./trainingWatch";
 import {
   checkpointNote,
   formProblems,
@@ -24,15 +29,16 @@ import {
   resumeOptions,
   savedTrainings,
   slurmLog,
-  trainingCheckpoints,
+  trainedModel,
   trainingCommand,
+  trainingPackageCheckpoint,
+  trainingPackageCommand,
   trainingResumeRequest,
-  trainingStatus,
   trainingSubmit,
   trainingWrite,
   typedLines,
-  type Listed,
   type SavedTraining,
+  type TrainedModel,
   type TrainingCheckpoint,
   type TrainingForm,
   type TrainingPlan,
@@ -69,30 +75,17 @@ const ServerText = ({ label, text }: { label: string; text: string }) => (
 /** A training on its way to the scheduler: the request, its server and, once written, its script. */
 type Draft = { request: TrainingRequest; profileId: string; serverName: string; plan: TrainingPlan | null };
 
-/** One submitted training: its job's state and checkpoints on request, and Resume. */
+/** One submitted training: its job's state, checkpoints and curve, Resume and Evaluate. */
 function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume: (request: TrainingRequest) => Promise<void> }) {
-  const [status, setStatus] = useState<JobWatchStatus | null>(null);
-  const [listing, setListing] = useState<Listed>(undefined);
+  const section = useRef<HTMLElement>(null);
+  const { status, listing, curve, errors: failed, readAt, busy, watching, quiet, refresh } = useFollowedTraining(entry, section);
+  const [packaging, setPackaging] = useState<{ checkpoint: TrainingCheckpoint; model: TrainedModel; command: string } | null>(null);
   const [from, setFrom] = useState<TrainingCheckpoint | null>(null);
   const [resume, setResume] = useState({ epochs: "", timeLimit: "", options: "" });
-  const [busy, setBusy] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
+  const [refused, setRefused] = useState("");
   const { request, profileId, jobId } = entry;
   const runFolder = `${entry.out}/${request.run_id}`;
 
-  // The two answers stand on their own: one that fails keeps what the page already shows. Only
-  // "no run folder" is not kept, because the job may have made it since.
-  const refresh = async () => {
-    setBusy(true);
-    const failed: string[] = [];
-    await trainingStatus(profileId, request.run_id, jobId, entry.jobName).then(setStatus, (e) => failed.push(errorText(e)));
-    await trainingCheckpoints(profileId, request, entry.out).then(setListing, (e) => {
-      failed.push(errorText(e));
-      setListing((shown) => shown ?? undefined);
-    });
-    setErrors(failed);
-    setBusy(false);
-  };
   const choose = (checkpoint: TrainingCheckpoint) => {
     setFrom(checkpoint);
     setResume({ epochs: String(checkpoint.epoch + 1), timeLimit: request.time_limit, options: resumeOptions(request).join("\n") });
@@ -102,13 +95,30 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
     try {
       const runId = newTrainingRunId(savedTrainings()[0]?.request.run_id);
       await onResume(await trainingResumeRequest(profileId, base, checkpoint, Number(resume.epochs), runId));
-      setErrors([]);
+      setRefused("");
     } catch (e) {
-      setErrors([errorText(e)]);
+      setRefused(errorText(e));
     }
   };
+  const evaluate = async (checkpoint: TrainingCheckpoint) => {
+    try {
+      const model = trainedModel(request.experiment);
+      if (!model) throw new Error("The training kept on this computer does not name its model, so the app cannot open an evaluation of it. On the server, package the checkpoint with coperceive model package, then give the archive in New evaluation.");
+      setPackaging({ checkpoint, model, command: await trainingPackageCommand(profileId, request, entry.out, checkpoint) });
+      setRefused("");
+    } catch (e) {
+      setRefused(errorText(e));
+    }
+  };
+  // Called by the dialog with the command on screen; a failure is thrown so the dialog says it.
+  const packageAndOpen = async (checkpoint: TrainingCheckpoint, model: TrainedModel, command: string) => {
+    const { archive } = await trainingPackageCheckpoint(profileId, request, entry.out, checkpoint, command);
+    const page = await evaluationPage();
+    setPackaging(null);
+    handOver(page, { profileId, ...model, checkpoint: archive, pluginPython: request.plugin_python, source: `epoch ${checkpoint.epoch} of training ${request.run_id}` });
+  };
   return (
-    <section aria-label={`Training ${request.run_id}`} style={column}>
+    <section ref={section} id={trainingSectionId(entry)} aria-label={`Training ${request.run_id}`} style={column}>
       <h3 style={{ margin: 0 }}>Training {request.run_id}</h3>
       <p className="c-step-note" style={{ margin: 0 }}>
         Job {jobId} on {entry.serverName}, in <span className="c-mono">{runFolder}</span>.
@@ -118,18 +128,23 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
         <button type="button" className="c-secondary" disabled={busy} onClick={() => void refresh()}>
           {busy ? "Asking the server…" : `Refresh ${request.run_id}`}
         </button>
+        <span className="c-step-note">
+          {readAt ? ` Read at ${readAt}.` : ""}
+          {watching ? " While the job runs and this page is in front, it is read again every minute." : " Read again only when you choose Refresh."}
+        </span>
       </div>
-      {/* Always on the page, so a finished refresh is announced. */}
-      <div role="status" aria-label={`State of ${request.run_id}`}>
+      {/* Always on the page, so a finished refresh is announced; a read by itself that found
+          the same state is not. */}
+      <div role="status" aria-live={quiet ? "off" : "polite"} aria-label={`State of ${request.run_id}`}>
         {status ? <p className="c-page-note" style={{ margin: 0 }}>{jobStateText(status, listing, runFolder, entry.log)}</p> : null}
         {listing !== undefined ? <p className="c-page-note" style={{ margin: 0 }}>{checkpointNote(listing, status)}</p> : null}
       </div>
-      {errors.map((text) => <p key={text} role="alert" className="c-banner is-danger">{text}</p>)}
+      {[...failed, ...(refused ? [refused] : [])].map((text) => <p key={text} role="alert" className="c-banner is-danger">{text}</p>)}
       {listing && listing.checkpoints.length > 0 ? (
         <table aria-label={`Checkpoints of ${request.run_id}`} className="c-sweep-tasks">
           <thead>
             <tr>
-              {["Epoch", "File", "Size", "Written (UTC)", `Validation ${listing.metric} (${listing.better} is better)`, "Continue"].map((name) => (
+              {["Epoch", "File", "Size", "Written (UTC)", `Validation ${listing.metric} (${listing.better} is better)`, "Actions"].map((name) => (
                 <th key={name} scope="col">{name}</th>
               ))}
             </tr>
@@ -145,6 +160,9 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
                 <td>
                   <button type="button" className="c-secondary" aria-label={`Resume from ${item.name}`} onClick={() => choose(item)}>
                     Resume
+                  </button>{" "}
+                  <button type="button" className="c-secondary" aria-label={`Evaluate ${item.name}`} onClick={() => void evaluate(item)}>
+                    Evaluate…
                   </button>
                 </td>
               </tr>
@@ -152,6 +170,7 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
           </tbody>
         </table>
       ) : null}
+      {curve !== undefined ? <TrainingCurves curve={curve} status={status} runId={request.run_id} resumeFrom={request.resume_from} /> : null}
       {from ? (
         <fieldset style={column}>
           <legend>Resume from {from.name}, as a new run</legend>
@@ -166,6 +185,25 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
             </button>
           </div>
         </fieldset>
+      ) : null}
+      {packaging ? (
+        <ConfirmCommandDialog
+          title="Package this checkpoint for an evaluation?"
+          serverName={entry.serverName}
+          effect="this runs the command below once over SSH, on the login node; it copies the checkpoint into an archive that an evaluation can load, or uses the archive already made of it, and submits nothing"
+          details={
+            <span>
+              {packaging.checkpoint.name}, epoch {packaging.checkpoint.epoch}, {formatBytes(packaging.checkpoint.size_bytes)}. The archive takes as much
+              space again. The evaluation form then opens with it filled in.
+            </span>
+          }
+          command={{ state: "ready", text: packaging.command }}
+          commandLabel="SSH command"
+          confirmLabel="Package and open form"
+          busyLabel="Packaging…"
+          onConfirm={(command) => packageAndOpen(packaging.checkpoint, packaging.model, command)}
+          onCancel={() => setPackaging(null)}
+        />
       ) : null}
     </section>
   );
@@ -250,7 +288,9 @@ export default function Training() {
       setNote(`The job script of ${request.run_id} is written and nothing is submitted. Read it, then choose Submit training.`);
     } else {
       const jobId = await trainingSubmit(rest.profileId, request, plan.script_sha256, command);
-      const kept = rememberTraining({ ...rest, out: plan.out, jobId, jobName: plan.job_name, log: slurmLog(plan, jobId) });
+      const entry = { ...rest, out: plan.out, jobId, jobName: plan.job_name, log: slurmLog(plan, jobId) };
+      const kept = rememberTraining(entry);
+      observeTraining(entry, "pending");
       setSaved(kept.saved);
       setDraft(null);
       setNote(
@@ -343,7 +383,7 @@ export default function Training() {
         ) : null}
         {saved.length > 0 ? (
           <p className="c-step-note" style={{ margin: 0 }}>
-            The app keeps the last 20 trainings you submitted. To evaluate a checkpoint, first package it on the server with coperceive model package.
+            The app keeps the last 20 trainings you submitted, and reads the state of one that has not ended once a minute.
           </p>
         ) : null}
         {saved.map((entry) => (

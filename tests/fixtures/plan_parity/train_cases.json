@@ -1,10 +1,43 @@
 {
   "about": "Plan parity cases of a training planned from an experiment (part a4b of the training item). For each case the command line's renderer, `coperceive experiment train`, must write the job script that `coperceive model train --slurm` writes for the same request, byte for byte (tests/test_experiment_train.py). The desktop app's side of these cases is in `app` below and in each case's `app`. Each of the `refusals` is an experiment that both sides refuse with exactly its `refused` text: the command line's `experiment plan` and `submit` (tests/test_experiment_train.py) and the app's evaluation planner (src-tauri/src/experiment_plan.rs). Paths are logical: the test puts each under a temporary folder and creates the files and folders it names. The plugin is the tests' fake trainer; every value is invented.",
   "app": {
-    "about": "The desktop app's side (src-tauri/src/training.rs). The app renders the command `coperceive experiment train <experiment as JSON> ...` and the cluster's coperceive writes the job script from it. Each case's `app` holds what the app is given besides the case's paths (`run_id` and the experiment's text) and `argv`, the command it renders on this profile: the Rust test holds the renderer to it word for word, and tests/test_experiment_train.py runs it beside the same training typed by hand and requires the same script byte for byte. The one difference from the case is where the runs go: the app always uses `<results folder>/training`. `no_run_folder` is what `coperceive model checkpoints` says for a training whose job has not made its run folder.",
+    "about": "The desktop app's side (src-tauri/src/training.rs). The app renders the command `coperceive experiment train <experiment as JSON> ...` and the cluster's coperceive writes the job script from it. Each case's `app` holds what the app is given besides the case's paths (`run_id` and the experiment's text) and `argv`, the command it renders on this profile: the Rust test holds the renderer to it word for word, and tests/test_experiment_train.py runs it beside the same training typed by hand and requires the same script byte for byte. The one difference from the case is where the runs go: the app always uses `<results folder>/training`. `no_run_folder` is what `coperceive model checkpoints` and `model curve` say for a training whose job has not made its run folder. `curve` and `package` are the commands the app renders to read a training's curve and to package one of its checkpoints for an evaluation: the Rust test holds the renderer to `argv` word for word, and tests/test_experiment_train.py runs them on a run of the fake trainer.",
     "no_run_folder": "is not a folder, so it holds no training run",
     "manifest": "/plugins/faketrain/model.yaml",
     "out": "/results/training",
+    "curve": {
+      "run_id": "train-1790000001",
+      "argv": [
+        "/data/code/venv/bin/python",
+        "-m",
+        "coperceive",
+        "model",
+        "curve",
+        "--manifest=/plugins/faketrain/model.yaml",
+        "--out=/results/training",
+        "--run-id=train-1790000001",
+        "--points=400",
+        "--json"
+      ]
+    },
+    "package": {
+      "run_id": "train-1790000001",
+      "checkpoint": "ckpt-2.bin",
+      "to": "/results/training-packages",
+      "argv": [
+        "/data/code/venv/bin/python",
+        "-m",
+        "coperceive",
+        "model",
+        "package",
+        "--manifest=/plugins/faketrain/model.yaml",
+        "--out=/results/training",
+        "--run-id=train-1790000001",
+        "--checkpoint=ckpt-2.bin",
+        "--to=/results/training-packages",
+        "--reuse"
+      ]
+    },
     "profile": {
       "name": "Cluster A",
       "ssh_alias": "cluster-a",

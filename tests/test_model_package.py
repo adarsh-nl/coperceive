@@ -199,6 +199,67 @@ def test_nothing_is_written_over_and_a_plugin_without_a_package_block_is_refused
         package_checkpoint(manifest, out, "r1", tmp_path / "q", checkpoint="ckpt-1.bin")
 
 
+def test_reuse_takes_the_archive_of_the_same_checkpoint_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, to = _train(tmp_path), tmp_path / "p"
+    argv = ["model", "package", f"--manifest={FAKE}", f"--out={out}", "--run-id=r1"]
+    argv += ["--checkpoint=ckpt-1.bin", f"--to={to}", "--reuse"]
+    capsys.readouterr()
+    main(argv)
+    first = capsys.readouterr().out.splitlines()
+    assert first[0] == f"wrote {to / 'r1-ckpt-1.zip'}"
+    files = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in to.iterdir()}
+    main(argv)
+    second = capsys.readouterr().out.splitlines()
+    assert second[:2] == [
+        f"reused {to / 'r1-ckpt-1.zip'}",
+        f"reused {to / 'r1-ckpt-1.provenance.json'}",
+    ]
+    assert second[2] == (
+        "already packaged: ckpt-1.bin (epoch 1) of run r1: named, named with --checkpoint"
+    )
+    assert second[3:] == first[3:]  # how to use it, and the experiment's block
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in to.iterdir()} == files
+
+
+@pytest.mark.parametrize("changed", ["checkpoint", "file", "archive", "provenance", "gone", "run"])
+def test_reuse_refuses_an_archive_that_is_not_this_checkpoints(
+    changed: str, tmp_path: Path
+) -> None:
+    """The same file name is not enough: a training started again under the same run id, a
+    changed config, a damaged archive or a provenance file of something else are refused, and
+    the files stay as they are."""
+    out, to = _train(tmp_path), tmp_path / "p"
+    manifest = load_manifest(FAKE)
+    packed = package_checkpoint(manifest, out, "r1", to, checkpoint="ckpt-1.bin", reuse=True)
+    message = "does not hold the files the run folder has now"
+    if changed == "checkpoint":  # the same size, another content
+        path = out / "r1" / "ckpt-1.bin"
+        path.write_bytes(b"y" * path.stat().st_size)
+    elif changed == "file":
+        (out / "r1" / "data.json").write_text("{}", encoding="utf-8")
+    elif changed == "archive":
+        data = bytearray(packed.archive.read_bytes())
+        data[60] ^= 0xFF
+        packed.archive.write_bytes(bytes(data))
+        message = "does not describe it as a package of run r1"
+    elif changed == "provenance":
+        packed.provenance.write_text("[]", encoding="utf-8")
+        message = "does not describe it as a package of run r1"
+    elif changed == "gone":
+        packed.provenance.unlink()
+        message = "is missing or not a plain file"
+    else:
+        document = json.loads(packed.provenance.read_text(encoding="utf-8"))
+        packed.provenance.write_text(json.dumps({**document, "run_id": "r2"}), encoding="utf-8")
+        message = "does not describe it as a package of run r1"
+    before = {path: path.read_bytes() for path in to.iterdir()}
+    with pytest.raises(PackageError, match=message):
+        package_checkpoint(manifest, out, "r1", to, checkpoint="ckpt-1.bin", reuse=True)
+    assert {path: path.read_bytes() for path in to.iterdir()} == before
+
+
 def test_the_package_block_is_checked_when_the_manifest_is_read() -> None:
     opencood = load_manifest(OPENCOOD).train
     assert opencood is not None

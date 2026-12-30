@@ -7,6 +7,7 @@
  * (JavaScript would write 2.0 as 2).
  */
 import { isTauriEnvironment } from "./clusterDatasets";
+import type { TrainingCurve } from "./curvePlot";
 import { TRUST_PICKLE_OPTION } from "./experimentBuilder";
 import { jobWatchLabel, type JobWatchStatus } from "./runPlan";
 
@@ -209,6 +210,8 @@ export interface SavedTraining {
   jobName: string;
   /** The job's own log on the server (`slurmLog`). */
   log: string;
+  /** The job was seen to have ended, so its state is not asked for by itself any more. */
+  ended?: boolean;
 }
 
 export const SAVED_TRAININGS_KEY = "coperceive-trainings";
@@ -223,6 +226,7 @@ function validSaved(value: unknown): value is SavedTraining {
   return (
     [...texts, request.run_id, request.manifest, request.experiment, request.time_limit].every((text) => typeof text === "string") &&
     optional.every((text) => text === undefined || typeof text === "string") &&
+    (entry.ended === undefined || typeof entry.ended === "boolean") &&
     Array.isArray(request.options) &&
     request.options.every((option) => typeof option === "string")
   );
@@ -250,6 +254,29 @@ export function rememberTraining(entry: SavedTraining): { saved: SavedTraining[]
   }
 }
 
+/** Marks a kept training as ended. Without room for it the app only asks for its state again. */
+export function rememberEnded(entry: SavedTraining): void {
+  const saved = savedTrainings();
+  const found = saved.find((item) => item.profileId === entry.profileId && item.jobId === entry.jobId);
+  if (!found || found.ended) return;
+  found.ended = true;
+  try {
+    localStorage.setItem(SAVED_TRAININGS_KEY, JSON.stringify(saved));
+  } catch {
+    // Its state is asked for again after a restart.
+  }
+}
+
+export type TrainedModel = { plugin: string; model: string; ownCode: boolean };
+
+/** The model a training's experiment names, for an evaluation of one of its checkpoints. */
+export function trainedModel(text: string): TrainedModel | null {
+  if ("error" in readExperiment(text)) return null;
+  const document = block(JSON.parse(text));
+  const { plugin, key, code } = block(block(document.schema === "coperceive-repro-card" ? document.experiment : document).model);
+  return { plugin: String(plugin), model: String(key), ownCode: typeof code === "object" && code !== null };
+}
+
 async function invoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
   if (!isTauriEnvironment()) throw new Error("Trainings on a cluster are only available in the desktop app.");
   const { invoke: tauriInvoke } = await import("@tauri-apps/api/core");
@@ -270,6 +297,15 @@ export const trainingResumeRequest = (profileId: string, request: TrainingReques
 
 export const trainingCheckpoints = (profileId: string, request: TrainingRequest, out: string) =>
   invoke<CheckpointListing | null>("training_checkpoints", { profileId, request, out });
+
+export const trainingCurve = (profileId: string, request: TrainingRequest, out: string) =>
+  invoke<TrainingCurve | null>("training_curve", { profileId, request, out });
+
+export const trainingPackageCommand = (profileId: string, request: TrainingRequest, out: string, checkpoint: TrainingCheckpoint) =>
+  invoke<string>("training_package_command", { profileId, request, out, checkpoint });
+
+export const trainingPackageCheckpoint = (profileId: string, request: TrainingRequest, out: string, checkpoint: TrainingCheckpoint, command: string) =>
+  invoke<{ archive: string; reused: boolean }>("training_package_checkpoint", { profileId, request, out, checkpoint, command });
 
 export const trainingStatus = (profileId: string, runId: string, jobId: string, jobName: string) =>
   invoke<JobWatchStatus>("training_status", { profileId, runId, jobId, jobName });

@@ -160,18 +160,19 @@ From v0.2, **Settings → General → Notify me when a cluster job finishes** (o
 
 **It only works while Coperceive is open, and only for a job whose view you opened in this session and left open:**
 
-- a run, from **Submit job** until you build another plan in **New evaluation** or submit the same plan again (its **Job watch** panel is what watches it, and it watches one job at a time);
-- a prepare job, while the dataset you submitted it from stays open in **Datasets**.
+- a run, from **Submit job** until you build another plan in **New evaluation**, submit the same plan again, or choose **Evaluate…** beside a training's checkpoint and it opens in New evaluation (its **Job watch** panel is what watches it, and it watches one job at a time);
+- a prepare job, while the dataset you submitted it from stays open in **Datasets**;
+- a training, from **Submit training** on. One submitted before a restart counts again once you open **Training**, if the app then still sees it waiting or running.
 
-A job from an earlier session, or one you only see in **Run history**, is not announced. A job can also end unannounced when the scheduler could not report its state: a run whose state was unknown right after the submit and that had ended by the next read, or a prepare job whose state reads as unknown (the dataset view then says it ended `unknown` and stops reading it). The app adds no checks on the cluster for this: it uses the state those two views read anyway (every 10 s and every 5 s). Nothing runs when the app is closed.
+A run or prepare job from an earlier session, or one you only see in **Run history**, is not announced. A job can also end unannounced when the scheduler could not report its state: a run whose state was unknown right after the submit and that had ended by the next read, or a prepare job whose state reads as unknown (the dataset view then says it ended `unknown` and stops reading it). The app adds no checks on the cluster for this: it uses the state those views read anyway (a run every 10 s, a prepare job every 5 s, a training every minute until it ends). Nothing runs when the app is closed.
 
 What you get:
 
-- One notification per job, titled `Coperceive`: `Job <job_id>: finished`, `Job <job_id>: cancelled`, or `Job <job_id>: failed. Open the job in Coperceive to see its error output.` A prepare job is named `Preparation of <DATASET · split> (job <job_id>)`, and its failure reads `… failed. Check the job log on the cluster, then prepare again.`
+- One notification per job, titled `Coperceive`: `Job <job_id>: finished`, `Job <job_id>: cancelled`, or `Job <job_id>: failed. Open the job in Coperceive to see its error output.` A prepare job is named `Preparation of <DATASET · split> (job <job_id>)`, and its failure reads `… failed. Check the job log on the cluster, then prepare again.` A training is named by its run id, `Training train-<number>: finished`, and its failure reads `… failed. Open the training in Coperceive to see where its logs are.`
 - Nothing for a job that had already ended when the app first saw it, and nothing twice: not when two views show the same job, and not after a restart.
 - The text holds the job's name and its state only. It is put together from the job number, the dataset's adapter name, the split folder's name and fixed sentences, so it holds no folder, server name or user name. The notification is handed to your own system; nothing is sent over the network.
 - The messages inside the app (the job panel's state, `"<DATASET · split>: preparation finished, <N> scenes ready."`) appear as before.
-- **Clicking the notification** brings Coperceive forward at that job: the **Evaluation** tab with the job's panel, or the dataset. This depends on your system telling the app about the click. Windows does so only while the notification is still on screen, not from the notification list; where the system says nothing, you get the system's own behaviour and can open the job from the HPC workspace.
+- **Clicking the notification** brings Coperceive forward at that job: the **Evaluation** tab with the job's panel, the dataset, or the **Training** page at that training. This depends on your system telling the app about the click. Windows does so only while the notification is still on screen, not from the notification list; where the system says nothing, you get the system's own behaviour and can open the job from the HPC workspace.
 
 **Allowing notifications.** Coperceive does not show a permission dialog of its own on macOS, Windows or Linux; whether a notification appears is decided by the system's settings:
 
@@ -290,6 +291,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"Choose the raw root on the cluster before checking the plan."`
 - `"The cluster did not report where the <what> resolves to, so coperceive cannot check that it stays inside your folders. Choose a path inside the profile's folders, or ask your administrators for a shell with realpath/readlink -f."`
 - `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders. Pick a checkpoint inside them."`
+- `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders and outside <results folder>/training-packages, where the app packages the checkpoints of trainings. If the results folder is reached through a link, give it by its real path in the server's settings, then choose the checkpoint by its real path here."` (for a checkpoint chosen in that folder)
 - `"The test split resolves to <real_path>, which is outside this server's data and code folders. Pick a split inside them."`
 - `"The contract-check script contains <forbidden>, but this server's compute nodes have no internet. Remove installs/downloads from the pipeline."`
 - `"Could not list the installed models on the cluster: <stderr>"`
@@ -300,7 +302,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"Choose the installed pipeline to run."`
 - `"The pipeline argument <name> collides with coperceive's own --output-dir; rename it."`
 - `"The <what> <path> is no longer on the cluster. Fix the path and rebuild the plan."`
-- `"The <what> resolves to <real_path>, which is outside this server's data and code folders. Pick one inside them."`
+- `"The test split resolves to <real_path>, which is outside this server's data and code folders. Pick one inside them."` (a checkpoint is refused with the messages above)
 - `"The <what> folder <path> lists no files, so it has no fingerprint and the plan cannot be saved (the submit step compares that fingerprint with the cluster again). Choose the folder that holds the scenes."`
 - `"The cluster no longer reports a sha256 for the <what>, so the plan cannot be saved (the submit step compares that sha256 with the cluster again)."`
 - `"The cluster's checks no longer pass (<label>): <detail>. Rebuild the plan, fix the item and try again."`

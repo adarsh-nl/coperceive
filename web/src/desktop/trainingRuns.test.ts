@@ -13,11 +13,13 @@ import {
   jobStateText,
   newTrainingRunId,
   readExperiment,
+  rememberEnded,
   rememberTraining,
   requestFromForm,
   resumeOptions,
   savedTrainings,
   slurmLog,
+  trainedModel,
   type CheckpointListing,
   type SavedTraining,
   type TrainingForm,
@@ -193,6 +195,23 @@ test("submitted trainings are kept on this computer, newest first, and damaged o
   assert.deepStrictEqual(savedTrainings(), [good]);
   kept.set(SAVED_TRAININGS_KEY, "{");
   assert.deepStrictEqual(savedTrainings(), []);
+
+  // An ended training is marked, and only that one; a mark of another kind is damage.
+  storage.full = false;
+  kept.set(SAVED_TRAININGS_KEY, JSON.stringify([{ ...good, jobId: "8" }, good, { ...good, ended: "yes" }]));
+  rememberEnded(good);
+  assert.deepStrictEqual(savedTrainings(), [{ ...good, jobId: "8" }, { ...good, ended: true }]);
+});
+
+test("the model of a training's experiment is what an evaluation of its checkpoint chooses", () => {
+  const model = { plugin: "faketrain", key: "default", code: null };
+  const experiment = { model, train: { epochs: 1, seed: null, resume: false } };
+  const wanted = { plugin: "faketrain", model: "default", ownCode: false };
+  assert.deepStrictEqual(trainedModel(JSON.stringify(experiment)), wanted);
+  assert.deepStrictEqual(trainedModel(JSON.stringify({ schema: "coperceive-repro-card", experiment })), wanted);
+  const own = { ...experiment, model: { ...model, code: { commit: "0" } } };
+  assert.strictEqual(trainedModel(JSON.stringify(own))?.ownCode, true);
+  assert.strictEqual(trainedModel("{}"), null);
 });
 
 test("the page calls the app's commands with the names of their arguments", () => {
@@ -202,6 +221,7 @@ test("the page calls the app's commands with the names of their arguments", () =
   const camel = (name: string) => name.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
   for (const command of [
     "training_command", "training_write", "training_submit", "training_resume_request", "training_checkpoints", "training_status",
+    "training_curve", "training_package_command", "training_package_checkpoint",
   ]) {
     const found = new RegExp(`async fn ${command}\\(([^)]*)\\)`).exec(rust);
     assert.ok(found, `${command} is a command of the app`);

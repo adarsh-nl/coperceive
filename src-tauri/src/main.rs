@@ -36,7 +36,7 @@ use coperceive_desktop::sidecar::SidecarSession;
 use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::sweep_array;
-use coperceive_desktop::training;
+use coperceive_desktop::{training, training_curves, training_package};
 
 mod model_code_commands;
 
@@ -4355,6 +4355,59 @@ async fn training_checkpoints(
     .await
 }
 
+/// A training's curve, read once; null while it has not made its run folder.
+#[tauri::command]
+async fn training_curve(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+) -> Result<Option<training_curves::TrainingCurve>, String> {
+    on_server(
+        profile_id,
+        "read the training's curve",
+        move |runner, profile| training_curves::read_curve(runner, profile, &request, &out),
+    )
+    .await
+}
+
+/// The command that packages a checkpoint for an evaluation, as the dialog shows it.
+#[tauri::command]
+async fn training_package_command(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+    checkpoint: training::TrainingCheckpoint,
+) -> Result<String, String> {
+    let entry = find_server_entry(&profile_id)?;
+    training_package::package_command(&entry.profile, &request, &out, &checkpoint)
+}
+
+/// Runs the confirmed command that packages a checkpoint. No job is submitted.
+#[tauri::command]
+async fn training_package_checkpoint(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+    checkpoint: training::TrainingCheckpoint,
+    command: String,
+) -> Result<training_package::PackagedCheckpoint, String> {
+    on_server(
+        profile_id,
+        "package the checkpoint",
+        move |runner, profile| {
+            training_package::package_checkpoint(
+                runner,
+                profile,
+                &request,
+                &out,
+                &checkpoint,
+                &command,
+            )
+        },
+    )
+    .await
+}
+
 /// The state of a training's job, read only (`squeue`, then `sacct`).
 #[tauri::command]
 async fn training_status(
@@ -4369,7 +4422,7 @@ async fn training_status(
     on_server(
         profile_id,
         "read the job's state",
-        move |runner, profile| job_watch::watch_named(runner, profile, &run_id, &job_id, &job_name),
+        move |runner, profile| training::job_state(runner, profile, &run_id, &job_id, &job_name),
     )
     .await
 }
@@ -5808,6 +5861,9 @@ fn main() {
             training_submit,
             training_resume_request,
             training_checkpoints,
+            training_curve,
+            training_package_command,
+            training_package_checkpoint,
             training_status,
             sweep_array_command,
             sweep_array_write,

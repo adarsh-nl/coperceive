@@ -70,6 +70,7 @@ import {
   type SubmitOptions,
 } from "./runPlan";
 import { OwnModels } from "./OwnModels";
+import { HandedOverNote, replacedText, useHandedOver } from "./evaluationHandover";
 import { runCodeFacts, takesOwnCode } from "./runCode";
 import { errorText } from "./errors";
 import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";
@@ -264,6 +265,8 @@ export default function NewEvaluation() {
   });
   const seeded = useRef(false);
   const codeChosen = useRef(false);
+  // The interpreter of the training whose checkpoint was handed over; it stands before the default.
+  const trainedWith = useRef("");
   // Dropping the checked plan also drops what is still on its way for it: a check, a save or a
   // script that ends after another choice shows nothing (generation, as in New experiment).
   const generation = useRef(0);
@@ -290,7 +293,7 @@ export default function NewEvaluation() {
         const loaded = await listServerProfiles();
         if (seeded.current) return;
         setProfiles(loaded);
-        if (loaded.length > 0) setProfileId(loaded[0].id);
+        if (loaded.length > 0) setProfileId((current) => current || loaded[0].id);
       } catch (e) {
         setError(errorText(e));
       }
@@ -337,11 +340,12 @@ export default function NewEvaluation() {
     let current = true;
     setOwnCode(null);
     codeChosen.current = false;
+    trainedWith.current = "";
     const starts = (interpreter: string) => {
       if (!current) return;
       setPythonDefault(interpreter);
       // Code chosen before this answer keeps the field empty: its recorded interpreter runs it.
-      if (!codeChosen.current) setPluginPython(interpreter);
+      if (!codeChosen.current) setPluginPython(trainedWith.current || interpreter);
     };
     void getPluginPythonSetting(profileId)
       .then((value) => starts(typeof value === "string" ? value : ""))
@@ -422,6 +426,31 @@ export default function NewEvaluation() {
     if (refusesCode && ownCode) chooseCode(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refusesCode]);
+
+  // A checkpoint handed over from the Training page: its server, plugin, model and archive.
+  // It takes the place of the plan here, whose job is then no longer watched: the note says so.
+  const [replaced, setReplaced] = useState("");
+  const catalogRead = catalogFor === profileId && busy !== "catalog";
+  const pluginNamed = (name: string) => pipelines.find((item) => item.source === "builtin" && item.name === name);
+  const handed = useHandedOver("evaluation", {
+    profileId,
+    chooseServer: setProfileId,
+    starts: () => {
+      setReplaced(plan ? replacedText(submitOutcome?.job_id ?? null) : "");
+      dropPlan();
+    },
+    // Never filled in beside another plugin, whose own options (a consent among them) stand there.
+    ready: (wanted) => catalogRead && pluginNamed(wanted.plugin) !== undefined,
+    fill: (wanted) => {
+      const entry = pluginNamed(wanted.plugin);
+      if (entry) selectPipeline(entry);
+      if (ownCode) chooseCode(null);
+      setModel(wanted.model);
+      setCheckpoint(wanted.checkpoint);
+      trainedWith.current = wanted.pluginPython;
+      if (wanted.pluginPython) setPluginPython(wanted.pluginPython);
+    },
+  });
 
   const loadCustom = async () => {
     if (!selectedProfile) {
@@ -754,6 +783,16 @@ export default function NewEvaluation() {
         }
       >
         <div className="c-steps">
+          <HandedOverNote
+            page="evaluation"
+            handed={handed}
+            next={
+              catalogRead
+                ? `This server lists no plugin ${handed?.wanted.plugin}, so nothing is filled in. Install it there, then choose Evaluate again.`
+                : "The model is chosen when the server's list is read."
+            }
+            replaced={replaced}
+          />
           {error ? (
             <div role="alert" className="c-banner is-danger" style={{ margin: "0 0 12px" }}>
               {error}

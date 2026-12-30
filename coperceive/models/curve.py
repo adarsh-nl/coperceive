@@ -36,6 +36,9 @@ MAX_CURVE_BYTES = 32 * 1024 * 1024
 MAX_READ_BYTES = 64 * 1024 * 1024
 MAX_POINTS = 1_000_000
 MAX_TERMS = 16
+# The largest epoch, step or number of steps a reader takes: the parser reads at most nine
+# digits, and a manifest whose epochs count from 0 adds one.
+_MAX_COUNT = 1_000_000_000
 _CHUNK = 1 << 20
 _LINE_END = re.compile(rb"[\r\n]")
 _NAME_PART = re.compile(r"[^a-z0-9]+")
@@ -365,9 +368,9 @@ def _json_object(raw: bytes) -> dict[str, object] | None:
 
 
 def _whole(value: object, minimum: int) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
-    return value
+    return value if minimum <= value <= _MAX_COUNT else None
 
 
 def _point(payload: Mapping[str, object]) -> CurvePoint | None:
@@ -473,6 +476,7 @@ __all__ = [
     "CURVE_VERSION",
     "MAX_CURVE_BYTES",
     "MAX_LINE_BYTES",
+    "MAX_TERMS",
     "Checkpoint",
     "Curve",
     "CurveError",

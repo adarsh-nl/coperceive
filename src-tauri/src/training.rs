@@ -17,6 +17,7 @@ use crate::hpc::{
     coperceive_argv, is_under, normalise_path, validate_constraint_override,
     validate_gres_override, ServerProfile,
 };
+use crate::job_watch::{watch_named, JobWatchStatus};
 use crate::run_plan::{validate_path_in_roots, validate_plugin_python};
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::{quote_remote_argv, shell_quote, CommandResult};
@@ -26,14 +27,14 @@ use crate::sweep_array::{job_id_in, last_error_line, no_control, pattern, senten
 const MAX_EXPERIMENT_BYTES: usize = 64 * 1024;
 /// The largest answer or file the app reads back (1 MiB); a larger one is refused.
 const MAX_READ_BYTES: usize = 1024 * 1024;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 const TOO_OLD: &str = "The cluster's coperceive cannot start a training from the app: it does \
      not know this `experiment train` command. Update coperceive on the cluster (the profile's \
      coperceive command) to 0.2.0 or later, then try again.";
-const CHANGED: &str = "The command changed after it was shown (the training or the server \
-     profile was edited). Nothing was run. Open the dialog again to see the new command.";
+pub(crate) const CHANGED: &str = "The command changed after it was shown (the training or the \
+     server profile was edited). Nothing was run. Open the dialog again to see the new command.";
 
 /// What the user chose for one training. Every value is checked before it reaches the
 /// command, and again by the cluster's coperceive.
@@ -361,7 +362,7 @@ pub fn training_command(
 
 /// coperceive's refusal: its last message with the indented lines that belong to it (one
 /// for each problem), without what the login shell printed before.
-fn refusal(result: &CommandResult) -> String {
+pub(crate) fn refusal(result: &CommandResult) -> String {
     let stops = |line: &&str| !line.trim().is_empty();
     let lines: Vec<&str> = result.stderr.lines().filter(stops).collect();
     match lines.iter().rposition(|line| !line.starts_with(' ')) {
@@ -536,7 +537,7 @@ pub fn submit_training(
 }
 
 /// A checkpoint's file name as the app accepts it from the cluster: one path segment.
-fn plain_name(name: &str) -> bool {
+pub(crate) fn plain_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && name.len() <= 255 && !name.contains('/') && no_control(name)
 }
 
@@ -588,6 +589,89 @@ pub fn resume_request(
     Ok(request)
 }
 
+/// The command `coperceive model <name>` on the run folder of a training submitted into
+/// `out`, every word quoted. What it names is checked: it can come from this computer's saved
+/// trainings. The rest of the request is not: the server's folders may have changed since the
+/// submission.
+pub(crate) fn run_folder_command(
+    profile: &ServerProfile,
+    request: &TrainingRequest,
+    out: &str,
+    name: &str,
+    more: &[String],
+) -> Result<String, String> {
+    if training_out(profile)? != out {
+        return Err(format!(
+            "This training was submitted into {out}, and the server's results folder is another \
+             one now. Set it back in the server's settings, then refresh again."
+        ));
+    }
+    check_run_id(&request.run_id)?;
+    let manifest = check_manifest(&request.manifest)?;
+    let mut args = vec![
+        "model".to_string(),
+        name.to_string(),
+        format!("--manifest={manifest}"),
+        format!("--out={out}"),
+        format!("--run-id={}", request.run_id),
+    ];
+    args.extend(more.iter().cloned());
+    Ok(quote_remote_argv(&coperceive_argv(profile, &args)))
+}
+
+/// Whether a refusal says that the cluster's coperceive does not know the command or an option.
+pub(crate) fn is_unknown_command(result: &CommandResult) -> bool {
+    result.stderr.contains("invalid choice:") || result.stderr.contains("unrecognized arguments")
+}
+
+/// The answer of a cluster that cannot be used as `what`, with the reason.
+pub(crate) fn unusable(what: &str, why: &str) -> String {
+    format!(
+        "The {what} from the cluster cannot be used ({why}). Check that the cluster runs \
+         coperceive 0.2.0 or later, then refresh again."
+    )
+}
+
+/// Runs one read-only [`run_folder_command`] with `--json` and returns the document it
+/// printed, at most 1 MiB; `None` while the job has not made its run folder. `what` names the
+/// document in the errors.
+pub(crate) fn read_run_folder(
+    runner: &dyn RemoteRunner,
+    command: &str,
+    what: &str,
+) -> Result<Option<String>, String> {
+    let result = runner.run(command, READ_TIMEOUT, None).map_err(|error| {
+        format!(
+            "Could not read the {what}: {} The training itself is not affected. Check the \
+             connection, then refresh again.",
+            sentence(&error)
+        )
+    })?;
+    if !result.success {
+        if result.stderr.contains(NO_RUN_FOLDER) {
+            return Ok(None);
+        }
+        if is_unknown_command(&result) {
+            return Err(format!(
+                "The cluster's coperceive does not know the command that reads the {what}. \
+                 Update coperceive on the cluster (the profile's coperceive command) to 0.2.0 or \
+                 later, then refresh again."
+            ));
+        }
+        return Err(format!(
+            "The cluster's coperceive could not read the {what}: {} Refresh again when the \
+             cause is fixed.",
+            refusal(&result)
+        ));
+    }
+    if result.stdout.len() > MAX_READ_BYTES {
+        return Err(unusable(what, "it is larger than 1 MiB"));
+    }
+    // A login shell may print text of its own before the document.
+    let start = result.stdout.find('{').unwrap_or(0);
+    Ok(Some(result.stdout[start..].to_string()))
+}
+
 /// The checkpoints of a training submitted into `out`, read only, as `coperceive model
 /// checkpoints --json` lists them; `None` while the job has not made its run folder. Names
 /// from the cluster are data: a listing with one that is no plain file name is refused whole.
@@ -597,57 +681,14 @@ pub fn list_checkpoints(
     request: &TrainingRequest,
     out: &str,
 ) -> Result<Option<CheckpointListing>, String> {
-    if training_out(profile)? != out {
-        return Err(format!(
-            "This training was submitted into {out}, and the server's results folder is another \
-             one now. Set it back in the server's settings, then refresh again."
-        ));
-    }
-    // What the command names is checked: it can come from this computer's saved trainings. The
-    // rest of the request is not: the server's folders may have changed since the submission.
-    check_run_id(&request.run_id)?;
-    let manifest = check_manifest(&request.manifest)?;
-    let command = quote_remote_argv(&coperceive_argv(
-        profile,
-        &[
-            "model".to_string(),
-            "checkpoints".to_string(),
-            format!("--manifest={manifest}"),
-            format!("--out={out}"),
-            format!("--run-id={}", request.run_id),
-            "--json".to_string(),
-        ],
-    ));
-    let result = runner.run(&command, READ_TIMEOUT, None).map_err(|error| {
-        format!(
-            "Could not read the checkpoints: {} The training itself is not affected. Check \
-                 the connection, then refresh again.",
-            sentence(&error)
-        )
-    })?;
-    if !result.success {
-        if result.stderr.contains(NO_RUN_FOLDER) {
-            return Ok(None);
-        }
-        return Err(format!(
-            "The cluster's coperceive could not list the checkpoints: {} Refresh again when the \
-             cause is fixed.",
-            refusal(&result)
-        ));
-    }
-    let unusable = |why: &str| {
-        format!(
-            "The checkpoint list from the cluster cannot be used ({why}). Check that the \
-             cluster runs coperceive 0.2.0 or later, then refresh again."
-        )
+    let more = ["--json".to_string()];
+    let command = run_folder_command(profile, request, out, "checkpoints", &more)?;
+    let unusable = |why: &str| unusable("checkpoint list", why);
+    let Some(document) = read_run_folder(runner, &command, "checkpoint list")? else {
+        return Ok(None);
     };
-    if result.stdout.len() > MAX_READ_BYTES {
-        return Err(unusable("it is larger than 1 MiB"));
-    }
-    // A login shell may print text of its own before the document.
-    let start = result.stdout.find('{').unwrap_or(0);
-    let listing: CheckpointListing = serde_json::from_str(&result.stdout[start..])
-        .map_err(|error| unusable(&error.to_string()))?;
+    let listing: CheckpointListing =
+        serde_json::from_str(&document).map_err(|error| unusable(&error.to_string()))?;
     if listing.format != "coperceive-training-checkpoints" || listing.format_version != 1 {
         return Err(unusable("it has another format"));
     }
@@ -668,16 +709,48 @@ pub fn list_checkpoints(
     Ok(Some(listing))
 }
 
-/// The words of `model checkpoints` for a run folder that is not there (`_checkpoints` in
-/// coperceive/models/commands.py); a test on each side holds them.
+/// The state of a training's job, read only. [`watch_named`] says that the scheduler has no
+/// record of a job also when nothing answered, and the page stops asking after those words. So
+/// the scheduler is then asked for the user's jobs: only when it answers that, the job is asked
+/// for once more (the connection may be back) and what is said then stands.
+pub fn job_state(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    run_id: &str,
+    job_id: &str,
+    job_name: &str,
+) -> Result<JobWatchStatus, String> {
+    let read = || watch_named(runner, profile, run_id, job_id, job_name);
+    let first = read();
+    if !matches!(&first, Err(error) if error.contains("no record of job")) {
+        return first;
+    }
+    let why = match runner.run("squeue -h -u \"$USER\" -o %i", READ_TIMEOUT, None) {
+        Ok(result) if result.success => return read(),
+        Ok(result) => {
+            let mut lines = result.stderr.lines().rev().map(str::trim);
+            let last = lines.find(|line| !line.is_empty());
+            last.unwrap_or("The scheduler gave no answer.").to_string()
+        }
+        Err(error) => error,
+    };
+    Err(format!(
+        "Could not read the job's state: {} The training itself is not affected. Check the \
+         connection, then refresh again.",
+        sentence(&why)
+    ))
+}
+
+/// The words of `model checkpoints` and `model curve` for a run folder that is not there
+/// (`_training_run` in coperceive/models/commands.py); a test on each side holds them.
 const NO_RUN_FOLDER: &str = "is not a folder, so it holds no training run";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    fn cases() -> Value {
+    pub(crate) fn cases() -> Value {
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/fixtures/plan_parity/train_cases.json"
@@ -685,7 +758,7 @@ mod tests {
         .expect("train_cases.json")
     }
 
-    fn profile() -> ServerProfile {
+    pub(crate) fn profile() -> ServerProfile {
         serde_json::from_value(cases()["app"]["profile"].clone()).expect("the fixture's profile")
     }
 
@@ -715,7 +788,7 @@ mod tests {
         }
     }
 
-    fn request(name: &str) -> TrainingRequest {
+    pub(crate) fn request(name: &str) -> TrainingRequest {
         let all = cases();
         let mut found = all["cases"].as_array().unwrap().iter();
         let case = found.find(|case| case["name"] == name).unwrap();
@@ -725,13 +798,19 @@ mod tests {
     /// Answers a command by the last entry whose text is in it; an answer of None is a lost
     /// connection. It refuses to run the scheduler's programs: the app never runs them here.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         calls: Mutex<Vec<String>>,
         answers: Vec<(String, Option<CommandResult>)>,
     }
 
     impl Fake {
-        fn answer(mut self, needle: &str, success: bool, stdout: &str, stderr: &str) -> Self {
+        pub(crate) fn answer(
+            mut self,
+            needle: &str,
+            success: bool,
+            stdout: &str,
+            stderr: &str,
+        ) -> Self {
             let result = CommandResult {
                 success,
                 stdout: stdout.to_string(),
@@ -741,12 +820,12 @@ mod tests {
             self
         }
 
-        fn lost(mut self, needle: &str) -> Self {
+        pub(crate) fn lost(mut self, needle: &str) -> Self {
             self.answers.push((needle.to_string(), None));
             self
         }
 
-        fn calls(&self) -> Vec<String> {
+        pub(crate) fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
     }
@@ -769,6 +848,18 @@ mod tests {
                 None => panic!("no fake answer for {command}"),
             }
         }
+    }
+
+    /// The words a real shell makes of a command line. It prints them and runs none of them.
+    #[cfg(unix)]
+    pub(crate) fn shell_words(command: &str) -> Vec<String> {
+        let printed = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("printf '%s\\n' {command}")])
+            .output()
+            .expect("a shell");
+        assert!(printed.status.success(), "{command}");
+        let printed = String::from_utf8(printed.stdout).expect("UTF-8");
+        printed.lines().map(str::to_string).collect()
     }
 
     const SCRIPT: &str = "#!/bin/bash\n#SBATCH --job-name=train-faketrain-train-1790000001\n\
@@ -1078,7 +1169,53 @@ mod tests {
             .starts_with("Job 4242 was submitted, but"));
     }
 
-    fn checkpoint(name: &str) -> TrainingCheckpoint {
+    /// Every question about the job fails; the user's queue answers with `queue`.
+    struct Scheduler {
+        queue: Result<bool, String>,
+        calls: Mutex<usize>,
+    }
+
+    impl RemoteRunner for Scheduler {
+        fn run(
+            &self,
+            command: &str,
+            _: Duration,
+            _: Option<&str>,
+        ) -> Result<CommandResult, String> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(CommandResult {
+                success: self.queue.clone()? && command.starts_with("squeue -h -u"),
+                stdout: String::new(),
+                stderr: "ssh: connection refused\n".to_string(),
+            })
+        }
+    }
+
+    /// The page stops following a job the scheduler has forgotten, and no other.
+    #[test]
+    fn a_lost_connection_is_not_a_job_the_scheduler_has_forgotten() {
+        let state = |queue: Result<bool, String>| {
+            let calls = Mutex::new(0);
+            let runner = Scheduler { queue, calls };
+            let name = "train-faketrain-train-1";
+            let error = job_state(&runner, &profile(), "train-1", "4242", name).unwrap_err();
+            (error, *runner.calls.lock().unwrap())
+        };
+        let (error, calls) = state(Ok(true));
+        assert!(error.contains("no record of job 4242"), "{error}");
+        assert_eq!(calls, 5);
+        for (queue, why) in [
+            (Ok(false), "ssh: connection refused."),
+            (Err("ssh timed out".to_string()), "ssh timed out."),
+        ] {
+            let (error, calls) = state(queue);
+            assert!(error.starts_with(&format!("Could not read the job's state: {why}")), "{error}");
+            assert!(!error.contains("no record of job"), "{error}");
+            assert_eq!(calls, 3);
+        }
+    }
+
+    pub(crate) fn checkpoint(name: &str) -> TrainingCheckpoint {
         TrainingCheckpoint {
             epoch: 2,
             name: name.to_string(),

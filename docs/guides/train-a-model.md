@@ -126,6 +126,17 @@ and follows the same training ([below](#from-the-desktop-app)).
   If two epochs have the same value, the earlier one is chosen. If no listed checkpoint has
   a validation value, none is called best and the command says why.
 
+## Read the curve
+
+`coperceive model curve <plugin> --out RUNS --run-id ID` prints the loss per step and the
+validation value per epoch of a run, also while it trains; `--json` prints one document with
+more detail. It reads the curve file once and ends. A long training is thinned to `--points`
+(500 unless you say otherwise): each equal part of the steps keeps its lowest and highest
+value, the first, the last and the best validation point always stay, and nothing is averaged.
+A value that is not a finite number (NaN or infinity) keeps a place between the points around
+it, so a gap in the training stays visible. The output says how many points the file has.
+`curves.jsonl` itself is always complete ([Training curve file](../spec/training-curve.md)).
+
 ## Package a checkpoint for evaluation
 
 `coperceive model package` turns one checkpoint of a run into the file `model run` and
@@ -159,7 +170,10 @@ and follows the same training ([below](#from-the-desktop-app)).
   training ran with, its own overrides included; `coperceive model overrides` prints them
   beside the new ones.
 - **No file is written over.** An archive or provenance file of that name is refused; choose
-  another `--to`, or move it away.
+  another `--to`, or move it away. With `--reuse` an archive that is already there is used when
+  it holds exactly this checkpoint (every digest is computed again); any other is still refused.
+- **Where to run it.** The checkpoint is read and copied on the machine you type this on. For
+  one of many gigabytes, run the command in a job instead of on a login node.
 
 The archive holds the run's `config.yaml` as the training wrote it, with the data folders
 it read. Keep it on the cluster with your other results rather than sharing it as it is.
@@ -189,18 +203,46 @@ line writes.
    sha256 of that script: if the script would now be another one, nothing is submitted. If
    the connection is lost here, note the run id and submit again: a run id is never submitted
    twice, and the app finds the job or says where to look for it.
-4. **Refresh** reads the job's state and the checkpoints with their validation values; the
-   best one is marked. Nothing is read until you ask. `train.log` and `curves.jsonl` are in
-   the run folder the page names. A job that stopped before the training started has no such
-   folder; its messages are in the Slurm log, `~/logs/<job name>-<job id>.err` on the server
-   (the script's `#SBATCH --error` line), which the page names.
+4. **Refresh** reads the job's state, the checkpoints with their validation values (the best
+   one is marked) and the curve. While the job runs and the page is in front, the app reads
+   them again every minute; behind another page it reads the job's state alone. When it sees
+   that the job has ended it reads all of them once more, whichever page is in front, and then
+   nothing until you choose Refresh. `train.log` and `curves.jsonl` are in the run folder
+   the page names. A job that stopped before the training started has no such folder; its
+   messages are in the Slurm log, `~/logs/<job name>-<job id>.err` on the server (the script's
+   `#SBATCH --error` line), which the page names.
 5. **Resume** beside a checkpoint asks for the epochs in all, the time limit and the plugin
    options, then goes through steps 2 and 3 as a new run. The earlier run's options are filled
    in, except `trust_checkpoint_pickle=true`, which OpenCOOD needs: give it for each resume.
+6. **Evaluate…** beside a checkpoint shows the `coperceive model package --reuse` command that
+   puts it into an archive in `<results folder>/training-packages`; Cancel has the focus. It
+   runs on the login node and takes the checkpoint's size again on disk, so a checkpoint over
+   1 GiB is refused with the command to run in a job. Then **New experiment** opens (**New
+   evaluation** where New experiment is not offered) with the server, the model, the archive
+   and the training's interpreter. New experiment fills in the model once you have chosen the
+   dataset; a model it does not list goes through **Use New evaluation instead**. Nothing is
+   planned or submitted by itself, and OpenCOOD's consent to unpickle is yours to give there.
+   New evaluation holds one plan: the one that was open there is closed, and the page says so.
+   If your results folder is itself reached through a link, the archive is refused as a
+   checkpoint outside your folders: give the results folder by its real path in the server's
+   settings, then choose the archive by its real path in the form.
+
+**The curve.** Two charts over the epochs: the training loss per step, a solid line, and the
+validation value per epoch, a dashed line with a square at each epoch and a ring around the
+best one. **The numbers of the curve** below them opens the same values as tables. A long
+training shows at most 400 steps, thinned as [above](#read-the-curve). Neither line is drawn
+over a value that is not a finite number, and a sentence says how many there are. A run that
+was resumed starts at the epoch after its checkpoint; the earlier epochs are on the page of the
+earlier run. A plugin whose log has no validation value says so. The app does not judge a
+training.
+
+**When it ends** you get a notification if **Settings → General → Notify me when a cluster job
+finishes** is on and the app is open with the Training page opened once since it started
+([Notifications when a job ends](evaluate-on-hpc.md#notifications-when-a-job-ends)).
 
 Runs go to `<results folder>/training/train-<number>/`. The last 20 trainings you submitted
-are shown again after a restart. The app does not draw the curves or evaluate a checkpoint
-yet: package one on the server ([above](#package-a-checkpoint-for-evaluation)).
+are shown again after a restart. A cluster whose coperceive is older than 0.2.0 has no
+`model curve`: the page says to update it, and shows the state all the same.
 
 ## Exit codes
 
