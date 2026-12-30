@@ -238,7 +238,9 @@ def test_reuse_refuses_an_archive_that_is_not_this_checkpoints(
         path = out / "r1" / "ckpt-1.bin"
         path.write_bytes(b"y" * path.stat().st_size)
     elif changed == "file":
-        (out / "r1" / "data.json").write_text("{}", encoding="utf-8")
+        path = out / "r1" / "data.json"
+        assert path.read_text(encoding="utf-8") == "{}"  # the training folder is empty
+        path.write_text('{"a": false}', encoding="utf-8")
     elif changed == "archive":
         data = bytearray(packed.archive.read_bytes())
         data[60] ^= 0xFF

@@ -789,7 +789,7 @@ def test_the_apps_curve_and_package_commands_work_on_a_training(
             f"--out={app['out']}": f"--out={out}",
             f"--to={app['package']['to']}": f"--to={to}",
         }
-        words = app[name]["argv"][len(app["profile"]["environment"]["coperceive_command"]) :]
+        words: list[str] = app[name]["argv"][len(app["profile"]["environment"]["coperceive_command"]) :]
         return [here.get(word, word) for word in words]
 
     main(rendered("curve"))

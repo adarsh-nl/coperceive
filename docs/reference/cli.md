@@ -781,11 +781,11 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+       {list,inspect,check,overrides,run,train,checkpoints,curve,package,perturb-inputs,clone,build,cache}
        ...
 
 positional arguments:
-  {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,curve,package,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -794,6 +794,7 @@ positional arguments:
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
     checkpoints         List a training run's checkpoints and name the best one.
+    curve               Show the loss and validation values of a training run, also while it runs.
     package             Package one checkpoint of a training run as the archive model run loads.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
@@ -1094,17 +1095,45 @@ options:
   --json  One JSON document; no paths.
 ```
 
+## `coperceive model curve`
+
+```text
+usage: coperceive model curve [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--points N]
+       [--json] [plugin]
+
+Reads the curve file of the run folder <out>/<run-id> once and prints its training values per step
+and its validation values per epoch. A long training is thinned: the steps are cut into equal
+parts and each part keeps its lowest and highest value; the first, the last and the best
+validation point always stay, a value that is not a finite number keeps a place between the points
+around it, and nothing is averaged. A last line that is still being written is left out. Reads
+only; needs no GPU.
+
+positional arguments:
+  plugin               Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --points N  At most N training points and N validation points, 10 to 5000 (default
+                       500).
+  --json  One JSON document; no paths.
+```
+
 ## `coperceive model package`
 
 ```text
 usage: coperceive model package [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--checkpoint
-       FILE_NAME] --to DIR [plugin]
+       FILE_NAME] --to DIR [--reuse] [plugin]
 
 Writes <to>/<run-id>-<checkpoint>.zip, the file model run and experiment plan take as the model's
 checkpoint: the checkpoint and the run folder's files the plugin's train block names for it,
 nothing else. Without --checkpoint the best checkpoint is packaged, as model checkpoints names it.
 Beside it, <run-id>-<checkpoint>.provenance.json says what was packaged from which run, without a
-path. A checkpoint that is missing or not whole is refused, and no file is written over.
+path. A checkpoint that is missing or not whole is refused, and no file is written over. The
+checkpoint is read and copied on this machine: for one of many gigabytes, run the command in a
+job.
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -1118,6 +1147,8 @@ options:
                         The checkpoint to package, by its file name ('model checkpoints' lists
                         them); default the best one.
   --to DIR  Folder for the archive and its provenance file (a leading ~ is expanded).
+  --reuse  When the archive is already there and holds exactly this checkpoint, use
+                        it instead of refusing; any other file is still refused.
 ```
 
 ## `coperceive model perturb-inputs`
