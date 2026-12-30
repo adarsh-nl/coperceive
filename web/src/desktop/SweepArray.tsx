@@ -250,7 +250,7 @@ function FollowedArray({ entry }: { entry: Followed }) {
   );
 }
 
-function Field({ label, note, children }: { label: string; note?: string; children: (id: string) => React.ReactNode }) {
+export function Field({ label, note, children }: { label: string; note?: string; children: (id: string) => React.ReactNode }) {
   const id = useId();
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>

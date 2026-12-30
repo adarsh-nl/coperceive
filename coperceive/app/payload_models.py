@@ -24,9 +24,21 @@ class PayloadSerialisation(BaseModel):
     text: str
 
 
+class PayloadFeaturesText(BaseModel):
+    text: str
+
+
 class PayloadSerialisations(BaseModel):
     raw_points: PayloadSerialisation
     boxes: PayloadSerialisation
+    features: PayloadFeaturesText
+
+
+class PayloadFeaturesFrom(BaseModel):
+    run_id: str
+    # Bits per transmitted value: 32 for float32, fewer for codes of that many bits.
+    bits: int
+    layers: list[str]
 
 
 class PayloadPoints(BaseModel):
@@ -46,12 +58,22 @@ class PayloadBoxes(BaseModel):
     missing: list[Literal["not_recorded", "not_covered"] | None]
 
 
+class PayloadFeatures(BaseModel):
+    note: str | None
+    bytes: list[int | None]
+    # Why a sample has no bytes when the note is null: the agent has no pose there
+    # (not_recorded), the run has no sizes there (not_answered), or the agent received there
+    # (receiver), so it sent nothing and no measurement is missing.
+    missing: list[Literal["not_recorded", "not_answered", "receiver"] | None]
+
+
 class PayloadAgent(BaseModel):
     agent_id: str
     agent_type: str
     display_name: str | None
     raw_points: PayloadPoints
     boxes: PayloadBoxes
+    features: PayloadFeatures
 
 
 class PayloadSizes(BaseModel):
@@ -60,5 +82,7 @@ class PayloadSizes(BaseModel):
     scene_id: str
     times_us: list[int]
     boxes_from: PayloadBoxesFrom
+    # Null when no transmitted sizes can be read; every agent's features.note says why.
+    features_from: PayloadFeaturesFrom | None
     serialisations: PayloadSerialisations
     agents: list[PayloadAgent]

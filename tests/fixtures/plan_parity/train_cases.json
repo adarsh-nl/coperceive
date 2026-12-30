@@ -1,5 +1,53 @@
 {
-  "about": "Plan parity cases of a training planned from an experiment (part a4b of the training item). For each case the command line's renderer, `coperceive experiment train`, must write the job script that `coperceive model train --slurm` writes for the same request, byte for byte (tests/test_experiment_train.py). The desktop app's renderer and its side of these cases come with the app's training screen (part a4c). Each of the `refusals` is an experiment that both sides refuse with exactly its `refused` text: the command line's `experiment plan` and `submit` (tests/test_experiment_train.py) and the app's evaluation planner (src-tauri/src/experiment_plan.rs). Paths are logical: the test puts each under a temporary folder and creates the files and folders it names. The plugin is the tests' fake trainer; every value is invented.",
+  "about": "Plan parity cases of a training planned from an experiment (part a4b of the training item). For each case the command line's renderer, `coperceive experiment train`, must write the job script that `coperceive model train --slurm` writes for the same request, byte for byte (tests/test_experiment_train.py). The desktop app's side of these cases is in `app` below and in each case's `app`. Each of the `refusals` is an experiment that both sides refuse with exactly its `refused` text: the command line's `experiment plan` and `submit` (tests/test_experiment_train.py) and the app's evaluation planner (src-tauri/src/experiment_plan.rs). Paths are logical: the test puts each under a temporary folder and creates the files and folders it names. The plugin is the tests' fake trainer; every value is invented.",
+  "app": {
+    "about": "The desktop app's side (src-tauri/src/training.rs). The app renders the command `coperceive experiment train <experiment as JSON> ...` and the cluster's coperceive writes the job script from it. Each case's `app` holds what the app is given besides the case's paths (`run_id` and the experiment's text) and `argv`, the command it renders on this profile: the Rust test holds the renderer to it word for word, and tests/test_experiment_train.py runs it beside the same training typed by hand and requires the same script byte for byte. The one difference from the case is where the runs go: the app always uses `<results folder>/training`. `no_run_folder` is what `coperceive model checkpoints` says for a training whose job has not made its run folder.",
+    "no_run_folder": "is not a folder, so it holds no training run",
+    "manifest": "/plugins/faketrain/model.yaml",
+    "out": "/results/training",
+    "profile": {
+      "name": "Cluster A",
+      "ssh_alias": "cluster-a",
+      "data_roots": [
+        "/configs",
+        "/data",
+        "/te st 'q' \"d\" $HOME `id` é",
+        "/-data é",
+        "/old run"
+      ],
+      "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+      "results_root": "/results",
+      "code_roots": [
+        "/plugins"
+      ],
+      "scheduler": "slurm",
+      "defaults": {
+        "partition": "test-partition",
+        "account": null,
+        "qos": null,
+        "gres": null,
+        "time_limit": "04:00:00",
+        "memory": "8G",
+        "cpus_per_task": 2
+      },
+      "environment": {
+        "kind": "modules",
+        "modules": [
+          "python/3.12"
+        ],
+        "interpreter": "/data/code/venv/bin/python",
+        "container_image": null,
+        "coperceive_command": [
+          "/data/code/venv/bin/python",
+          "-m",
+          "coperceive"
+        ],
+        "wheelhouse": null,
+        "compute_has_internet": false
+      },
+      "notes": null
+    }
+  },
   "cases": [
     {
       "name": "plain",
@@ -14,6 +62,27 @@
         "train_root": "/data/train",
         "validate_root": "/data/validate",
         "out": "/runs"
+      },
+      "app": {
+        "run_id": "train-1790000001",
+        "experiment": "{\"dataset\": {\"id\": null, \"version\": null, \"manifest_sha256\": null, \"adapter\": null}, \"split\": {\"name\": null, \"scene_count\": null, \"scene_ids\": null, \"scene_ids_sha256\": null, \"listing_sha256\": null}, \"model\": {\"plugin\": \"faketrain\", \"plugin_version\": null, \"key\": \"default\", \"manifest_sha256\": null, \"code\": null}, \"checkpoint\": {\"file_name\": null, \"sha256\": null, \"md5\": null, \"size_bytes\": null}, \"config\": {\"base_sha256\": null, \"overrides\": []}, \"eval\": {\"preset\": null, \"protocol\": null, \"config_sha256\": null}, \"fault\": null, \"seeds\": {\"fault\": null, \"model\": null}, \"train\": {\"epochs\": 2, \"seed\": null, \"resume\": false}}",
+        "argv": [
+          "/data/code/venv/bin/python",
+          "-m",
+          "coperceive",
+          "experiment",
+          "train",
+          "{\"checkpoint\":{\"file_name\":null,\"md5\":null,\"sha256\":null,\"size_bytes\":null},\"config\":{\"base_sha256\":null,\"overrides\":[]},\"dataset\":{\"adapter\":null,\"id\":null,\"manifest_sha256\":null,\"version\":null},\"eval\":{\"config_sha256\":null,\"preset\":null,\"protocol\":null},\"fault\":null,\"model\":{\"code\":null,\"key\":\"default\",\"manifest_sha256\":null,\"plugin\":\"faketrain\",\"plugin_version\":null},\"seeds\":{\"fault\":null,\"model\":null},\"split\":{\"listing_sha256\":null,\"name\":null,\"scene_count\":null,\"scene_ids\":null,\"scene_ids_sha256\":null},\"train\":{\"epochs\":2,\"resume\":false,\"seed\":null}}",
+          "--bind=manifest=/plugins/faketrain/model.yaml",
+          "--bind=out=/results/training",
+          "--bind=config=/configs/train.cfg",
+          "--bind=train_root=/data/train",
+          "--bind=validate_root=/data/validate",
+          "--run-id=train-1790000001",
+          "--slurm-time=02:00:00",
+          "--slurm-partition=test-partition",
+          "--slurm-scratch-template=/scratch/$USER/$SLURM_JOB_ID"
+        ]
       }
     },
     {
@@ -36,11 +105,36 @@
         "train_root": "/data/train",
         "validate_root": "/data/validate",
         "out": "/runs"
+      },
+      "app": {
+        "run_id": "train-1790000002",
+        "experiment": "{\"dataset\": {\"id\": null, \"version\": null, \"manifest_sha256\": null, \"adapter\": null}, \"split\": {\"name\": null, \"scene_count\": null, \"scene_ids\": null, \"scene_ids_sha256\": null, \"listing_sha256\": null}, \"model\": {\"plugin\": \"faketrain\", \"plugin_version\": null, \"key\": \"default\", \"manifest_sha256\": null, \"code\": null}, \"checkpoint\": {\"file_name\": null, \"sha256\": null, \"md5\": null, \"size_bytes\": null}, \"config\": {\"base_sha256\": null, \"overrides\": [{\"path\": [\"schedule\", \"rate\"], \"value\": 0.5}, {\"path\": [\"schedule\", \"warm_up\"], \"value\": true}]}, \"eval\": {\"preset\": null, \"protocol\": null, \"config_sha256\": null}, \"fault\": null, \"seeds\": {\"fault\": null, \"model\": null}, \"train\": {\"epochs\": 3, \"seed\": 7, \"resume\": false}}",
+        "argv": [
+          "/data/code/venv/bin/python",
+          "-m",
+          "coperceive",
+          "experiment",
+          "train",
+          "{\"checkpoint\":{\"file_name\":null,\"md5\":null,\"sha256\":null,\"size_bytes\":null},\"config\":{\"base_sha256\":null,\"overrides\":[{\"path\":[\"schedule\",\"rate\"],\"value\":0.5},{\"path\":[\"schedule\",\"warm_up\"],\"value\":true}]},\"dataset\":{\"adapter\":null,\"id\":null,\"manifest_sha256\":null,\"version\":null},\"eval\":{\"config_sha256\":null,\"preset\":null,\"protocol\":null},\"fault\":null,\"model\":{\"code\":null,\"key\":\"default\",\"manifest_sha256\":null,\"plugin\":\"faketrain\",\"plugin_version\":null},\"seeds\":{\"fault\":null,\"model\":null},\"split\":{\"listing_sha256\":null,\"name\":null,\"scene_count\":null,\"scene_ids\":null,\"scene_ids_sha256\":null},\"train\":{\"epochs\":3,\"resume\":false,\"seed\":7}}",
+          "--bind=manifest=/plugins/faketrain/model.yaml",
+          "--bind=out=/results/training",
+          "--bind=config=/configs/train.cfg",
+          "--bind=train_root=/data/train",
+          "--bind=validate_root=/data/validate",
+          "--run-id=train-1790000002",
+          "--option=mode=x y",
+          "--slurm-time=1-00:00:00",
+          "--slurm-partition=test-partition",
+          "--slurm-scratch-template=/scratch/$USER/$SLURM_JOB_ID",
+          "--slurm-gres=gpu:typea:1",
+          "--slurm-constraint=feata|featb",
+          "--stage-data"
+        ]
       }
     },
     {
       "name": "resume_awkward_paths",
-      "about": "A training that continues from a checkpoint of an earlier run, with paths that hold spaces, both quotes, a dollar sign, backticks, a segment that starts with '-' and a non-ASCII letter.",
+      "about": "A training that continues from a checkpoint of an earlier run, with the plugin's own interpreter named, and paths that hold spaces, both quotes, a dollar sign, backticks, a segment that starts with '-' and a non-ASCII letter.",
       "train": {"epochs": 4, "seed": null, "resume": true},
       "overrides": [{"path": ["schedule", "steps"], "value": 12}],
       "options": [],
@@ -52,7 +146,31 @@
         "train_root": "/-data é/train",
         "validate_root": "/-data é/validate",
         "out": "/runs $x `id`",
-        "resume_from": "/old run/ckpt-2.bin"
+        "resume_from": "/old run/ckpt-2.bin",
+        "plugin_python": "/env 'q' $HOME é/bin/python"
+      },
+      "app": {
+        "run_id": "train-1790000003",
+        "experiment": "{\"dataset\": {\"id\": null, \"version\": null, \"manifest_sha256\": null, \"adapter\": null}, \"split\": {\"name\": null, \"scene_count\": null, \"scene_ids\": null, \"scene_ids_sha256\": null, \"listing_sha256\": null}, \"model\": {\"plugin\": \"faketrain\", \"plugin_version\": null, \"key\": \"default\", \"manifest_sha256\": null, \"code\": null}, \"checkpoint\": {\"file_name\": \"ckpt-2.bin\", \"sha256\": null, \"md5\": null, \"size_bytes\": 20}, \"config\": {\"base_sha256\": null, \"overrides\": [{\"path\": [\"schedule\", \"steps\"], \"value\": 12}]}, \"eval\": {\"preset\": null, \"protocol\": null, \"config_sha256\": null}, \"fault\": null, \"seeds\": {\"fault\": null, \"model\": null}, \"train\": {\"epochs\": 4, \"seed\": null, \"resume\": true}}",
+        "argv": [
+          "/data/code/venv/bin/python",
+          "-m",
+          "coperceive",
+          "experiment",
+          "train",
+          "{\"checkpoint\":{\"file_name\":\"ckpt-2.bin\",\"md5\":null,\"sha256\":null,\"size_bytes\":20},\"config\":{\"base_sha256\":null,\"overrides\":[{\"path\":[\"schedule\",\"steps\"],\"value\":12}]},\"dataset\":{\"adapter\":null,\"id\":null,\"manifest_sha256\":null,\"version\":null},\"eval\":{\"config_sha256\":null,\"preset\":null,\"protocol\":null},\"fault\":null,\"model\":{\"code\":null,\"key\":\"default\",\"manifest_sha256\":null,\"plugin\":\"faketrain\",\"plugin_version\":null},\"seeds\":{\"fault\":null,\"model\":null},\"split\":{\"listing_sha256\":null,\"name\":null,\"scene_count\":null,\"scene_ids\":null,\"scene_ids_sha256\":null},\"train\":{\"epochs\":4,\"resume\":true,\"seed\":null}}",
+          "--bind=manifest=/plugins/faketrain/model.yaml",
+          "--bind=out=/results/training",
+          "--bind=config=/te st 'q' \"d\" $HOME `id` é/train.cfg",
+          "--bind=train_root=/-data é/train",
+          "--bind=validate_root=/-data é/validate",
+          "--bind=resume_from=/old run/ckpt-2.bin",
+          "--bind=plugin_python=/env 'q' $HOME é/bin/python",
+          "--run-id=train-1790000003",
+          "--slurm-time=00:30:00",
+          "--slurm-partition=test-partition",
+          "--slurm-scratch-template=/scratch/$USER/$SLURM_JOB_ID"
+        ]
       }
     }
   ],
