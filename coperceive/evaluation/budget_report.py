@@ -117,8 +117,8 @@ def _inputs(run: _Json) -> str:
     return f"with input noise {run['input_noise']}" if run["input_noise"] else ""
 
 
-def _table(document: Mapping[str, object]) -> tuple[list[str], list[list[str]]]:
-    """Header and rows of the Markdown and LaTeX tables, not escaped yet."""
+def table_cells(document: Mapping[str, object]) -> tuple[list[str], list[list[str]]]:
+    """Header and rows of the Markdown and LaTeX tables and the app's, not escaped yet."""
     keys = _map_keys(document)
     header = ["", "Run", "Sent", "Bits", *(ap_label(document, key) for key in keys)]
     header += ["Mean bytes per frame", "Median", "Maximum", "Frames without a sender", "Remark"]
@@ -145,7 +145,7 @@ def _markdown(text: str) -> str:
 
 
 def markdown_text(document: Mapping[str, object]) -> str:
-    header, rows = _table(document)
+    header, rows = table_cells(document)
     numeric = range(3, len(header) - 1)
     rule = ["---:" if index in numeric else "---" for index in range(len(header))]
     lines = [f"| {' | '.join(map(_markdown, header))} |", f"| {' | '.join(rule)} |"]
@@ -174,7 +174,7 @@ def latex_text(document: Mapping[str, object]) -> str:
     """A booktabs table with the remarks under it, each once with the numbers of its runs: a
     column for them would make every number too small to read. Every cell is in braces, so one
     that starts with ``[`` is not read as an argument of the line break before it."""
-    header, rows = _table(document)
+    header, rows = table_cells(document)
     spec = "rll" + "r" * (len(header) - 4)
     remarks: dict[str, list[str]] = {}
     for row in rows:

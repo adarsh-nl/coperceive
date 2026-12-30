@@ -212,3 +212,19 @@ def write_set(root: Path) -> None:
     write_boxes(root, "alone", _found(2), recorded=provenance("e", agents=["ego"]))
     for run_id in ("late", "early", "alone"):
         evaluate(root, run_id)
+
+
+ODD_RUNS = ("odd-fault", "odd-mapped", "odd-unsized")
+
+
+def write_odd_set(root: Path) -> None:
+    """Three more runs, to be compared with one another only, that need words beside their
+    numbers: one with a fault spec, one scored under another evaluation preset than the other
+    two, and one without transmitted sizes, whose payload the user says is features."""
+    feature_run(root, "odd-fault", 100, 8, 5)
+    feature_run(root, "odd-mapped", 25, 2, 3)
+    write_boxes(root, "odd-unsized", _found(5), recorded=provenance("d"))
+    names = ("", "-mapped", "")
+    for run_id, name in zip(ODD_RUNS, names, strict=True):
+        evaluate(root, run_id, "--preset", f"griffin-25m-acceptance-iou{name}-v1")
+    edit_run(root, "odd-fault", perturbation={"seed": 1, "pose_noise_xy": 0.4})
