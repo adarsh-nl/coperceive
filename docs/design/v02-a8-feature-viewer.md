@@ -102,7 +102,7 @@ The viewer side is behind a setting (Settings → Viewer → Feature maps (previ
 - the predicted boxes are byte for byte those of the run without capture;
 - the viewer offers one share per agent and draws it with its legend.
 
-The two maps look very different. Attentive fusion's shares range over the whole scale and follow the scene. CoBEVT's attention is nearly even: within one frame a share moves by only a few hundredths from cell to cell, so on the fixed scale from 0 to 1 its map looks almost flat. That is what the model does, not a fault of the capture, and the scale stays fixed so that two samples and two agents can be compared. The numbers are in the description of the pull request.
+The two maps look very different. Attentive fusion's shares range over the whole scale and follow the scene. CoBEVT's attention was nearly even: within one frame a share moved by only a few hundredths from cell to cell, so on the fixed scale from 0 to 1 its map looks almost flat. The capture is not the cause: it stores the shares the model computed. The input may be: the prepared scenes held intensity 0 for every point, while the raw files hold a recorded value, so the maps can look different once the scenes keep it. The scale stays fixed so that two samples and two agents can be compared. The numbers are in the description of the pull request.
 
 ## 4. Names read from the installation at the pinned commit
 

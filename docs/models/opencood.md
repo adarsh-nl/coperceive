@@ -744,7 +744,9 @@ coperceive model run opencood \
 - **A real run with fusion weights.** Attentive fusion and CoBEVT ran on two V2XSet test
   scenes with the maps and weights saved. The shares of every cell added up to 1, and the
   boxes were the same as without them. Attentive fusion's shares vary over the scene;
-  CoBEVT's attention is nearly even, so its map looks almost flat.
+  CoBEVT's attention was nearly even there, so its map looks almost flat. The prepared scenes
+  held intensity 0 for every point, which these models were not trained on, so the shares can
+  look different on scenes that keep the recorded intensity.
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.
