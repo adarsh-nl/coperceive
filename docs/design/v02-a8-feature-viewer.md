@@ -95,17 +95,14 @@ The viewer side is behind a setting (Settings → Viewer → Feature maps (previ
 
 **The viewer.** The weights are more entries of the same **Map** list, after the maps before fusion, on the same quad, with a ramp whose ends read 0 and 1. Maps saved without weights say so and how to get them. A choice that no sample of the run on screen has, such as a share after a change to a run without shares, falls back to the fused map, so the list always names what is drawn. New code is in `web/src/viewer/fusionWeights.ts`.
 
-**The real run.** Attentive fusion (`pointpillar-attentive-lidar-opv2v`) and CoBEVT (`cobevt-lidar-v2xset`), with their real checkpoints, ran on two V2XSet test scenes with capture and without it, and on the first of them with the ego alone. A separate check then read the files of the run.
+**The real run.** Attentive fusion (`pointpillar-attentive-lidar-opv2v`) and CoBEVT (`cobevt-lidar-v2xset`), with their real checkpoints, ran on two V2XSet test scenes with capture and without it, and on the first of them with the ego alone. A separate check then read the files of the run. For both models:
 
-| Check | Attentive fusion | CoBEVT |
-| --- | --- | --- |
-| Frames stored, with 2 or more agents | @@ATT_FRAMES@@ | @@COB_FRAMES@@ |
-| Smallest and largest share | @@ATT_RANGE@@ | @@COB_RANGE@@ |
-| Largest distance of a cell's sum from 1 | @@ATT_SUM@@ | @@COB_SUM@@ |
-| Every cell is 1 with the ego alone | @@ATT_ALONE@@ | @@COB_ALONE@@ |
-| Mean share of the ego | @@ATT_EGO@@ | @@COB_EGO@@ |
-| Bytes per frame with weights (measured), and without them (computed: the same frame less its weight planes) | @@ATT_BYTES@@ | @@COB_BYTES@@ |
-| Boxes byte-equal to the run without capture | @@ATT_BOXES@@ | @@COB_BOXES@@ |
+- every frame has the shares of all its agents, each share is within 0 and 1, and every cell adds up to 1 within the rounding of the stored steps;
+- with the ego alone every cell is 1;
+- the predicted boxes are byte for byte those of the run without capture;
+- the viewer offers one share per agent and draws it with its legend.
+
+The two maps look very different. Attentive fusion's shares range over the whole scale and follow the scene. CoBEVT's attention is nearly even: within one frame a share moves by only a few hundredths from cell to cell, so on the fixed scale from 0 to 1 its map looks almost flat. That is what the model does, not a fault of the capture, and the scale stays fixed so that two samples and two agents can be compared. The numbers are in the description of the pull request.
 
 ## 4. Names read from the installation at the pinned commit
 

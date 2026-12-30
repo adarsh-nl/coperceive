@@ -742,7 +742,9 @@ coperceive model run opencood \
   [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
   marks on the timeline where maps exist and why they stop.
 - **A real run with fusion weights.** Attentive fusion and CoBEVT ran on two V2XSet test
-  scenes with the maps and weights saved: @@REAL_RUN_SUMMARY@@
+  scenes with the maps and weights saved. The shares of every cell added up to 1, and the
+  boxes were the same as without them. Attentive fusion's shares vary over the scene;
+  CoBEVT's attention is nearly even, so its map looks almost flat.
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.
