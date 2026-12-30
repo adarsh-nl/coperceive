@@ -6,12 +6,16 @@ import { createUpdateGate } from "./charts";
 import { Segmented } from "./controls";
 import {
   KIND_LABELS,
+  PAYLOAD_KINDS,
   boxesFromText,
   csvFileName,
+  featuresFromText,
   formatBytes,
   gapPath,
+  isPayloadKind,
   isPayloadSizes,
   largestTotal,
+  legendNote,
   markInk,
   patternFor,
   payloadCsv,
@@ -42,10 +46,7 @@ type Load = { state: "loading" } | { state: "error"; message: string } | { state
 
 const WIDTH = 240;
 const HEIGHT = 64;
-const KINDS = [
-  { value: "raw_points", label: KIND_LABELS.raw_points },
-  { value: "boxes", label: KIND_LABELS.boxes },
-];
+const KINDS = PAYLOAD_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }));
 const GAP_HEIGHT = 5;
 let patternIds = 0;
 
@@ -169,8 +170,10 @@ function PayloadChart({ summary, run, index, token, onIndex, kind, onKind, table
   const tableId = `${uid}-table`;
   return (
     <div className="payload-body" data-kind={kind} data-samples={samples}>
-      <Segmented label="Payload" value={kind} options={KINDS} onChange={(value) => onKind(value === "boxes" ? "boxes" : "raw_points")} />
-      <p className="muted payload-from">{kind === "boxes" ? boxesFromText(body) : body.serialisations.raw_points.text}</p>
+      <Segmented label="Payload" value={kind} options={KINDS} onChange={(value) => isPayloadKind(value) && onKind(value)} />
+      <p className="muted payload-from">
+        {kind === "boxes" ? boxesFromText(body) : kind === "features" ? featuresFromText(body) : body.serialisations.raw_points.text}
+      </p>
       {measured ? <p className="muted payload-scale">Top of the chart: {formatBytes(largestTotal(body, kind))}.</p> : null}
       <div
         className="payload-plot"
@@ -213,15 +216,18 @@ function PayloadChart({ summary, run, index, token, onIndex, kind, onKind, table
         {gaps ? <path d={gaps} /> : null}
       </svg>
       <ul className="payload-legend" aria-label="Agents, bottom of the bar first">
-        {order.map((agent, position) => (
-          <li key={agent.agent_id} title={agent.agent_id}>
-            <svg width="14" height="10" aria-hidden="true">
-              <rect width="14" height="10" fill={fill(position)} />
-            </svg>
-            <span>{names.get(agent.agent_id) ?? agent.agent_id}</span>
-            {agent[kind].note ? <span className="payload-missing">not measured</span> : null}
-          </li>
-        ))}
+        {order.map((agent, position) => {
+          const note = legendNote(agent, kind);
+          return (
+            <li key={agent.agent_id} title={agent.agent_id}>
+              <svg width="14" height="10" aria-hidden="true">
+                <rect width="14" height="10" fill={fill(position)} />
+              </svg>
+              <span>{names.get(agent.agent_id) ?? agent.agent_id}</span>
+              {note ? <span className="payload-missing">{note}</span> : null}
+            </li>
+          );
+        })}
       </ul>
       {gaps ? (
         <p className="muted payload-gap-note">
@@ -244,7 +250,11 @@ function PayloadChart({ summary, run, index, token, onIndex, kind, onKind, table
       {table ? (
         <div className="payload-table-wrap" role="region" aria-label="Table of what agents send" tabIndex={0}>
           <table className="payload-table" id={tableId}>
-            <caption>{KIND_LABELS[kind]} per sample, in bytes, with what they count. — is not measured.</caption>
+            <caption>
+              {kind === "features"
+                ? "Features per sample, in bytes. — is not measured. An agent that receives sends nothing."
+                : `${KIND_LABELS[kind]} per sample, in bytes, with what they count. — is not measured.`}
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Sample</th>
@@ -276,9 +286,10 @@ function PayloadChart({ summary, run, index, token, onIndex, kind, onKind, table
         <summary>What is counted</summary>
         <p>{body.serialisations.raw_points.text}</p>
         <p>{body.serialisations.boxes.text}</p>
+        <p>{body.serialisations.features.text}</p>
         <p>
-          Not measured: feature maps of intermediate fusion, message headers and the link itself. Sizes are what the stored data
-          would take in these layouts; nothing is sent.
+          The three are alternatives and are never added. Not measured: message headers and the link itself. Nothing is sent from
+          here: points and boxes are what the stored data would take in these layouts.
         </p>
       </details>
     </div>
@@ -287,7 +298,7 @@ function PayloadChart({ summary, run, index, token, onIndex, kind, onKind, table
 
 /**
  * The side-panel section "What agents send": per sample, the bytes of each agent's raw
- * points as stored and of its own boxes, stacked by agent. Closed until asked for, and it
+ * points as stored, of its own boxes, or of the features the run transmitted, stacked by agent. Closed until asked for, and it
  * does no work while closed.
  */
 export default function PayloadPanel(props: Props) {
