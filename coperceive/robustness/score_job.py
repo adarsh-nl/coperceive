@@ -170,7 +170,7 @@ def _check_no_scoring_job(out: Path, run_id: str) -> str | None:
     if job_id is None:
         return None
     state = _scoring_state(job_id)
-    if state in (JobState.PENDING, JobState.RUNNING):
+    if state is JobState.PENDING or state is JobState.RUNNING:
         raise SweepError(
             f"Nothing was submitted. Scoring job {job_id} of run id {run_id!r} is {state.value}. "
             f"Wait until it has ended, or cancel it with scancel {job_id}, then run the command "
