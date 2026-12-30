@@ -1,7 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
 Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
-sections 15 and 16 on 2026-12-27 at `f731df1`, section 17 on 2026-12-28 at `399defe`. B4 lands in about eight parts. This note is kept up to date by each part;
+sections 15 and 16 on 2026-12-27 at `f731df1`, section 17 on 2026-12-28 at `399defe`, section 18 on 2026-12-28 at `f67f0b5`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -165,7 +165,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | 4 (section 14) | propagation in the UI: "copy to the other agents", "fill between keyframes"; the `group` key that makes several edits one undo step; the `clear_keyframe` operation | `propagate_to_agent`, `interpolate_track`, `PatchedScene.keyframes`, 2b's writer; the results are ordinary `add` edits |
 | 5 (section 16) | the boxes a run predicted as suggestions for one agent at one sample; the `prediction` key that says which row of which run an added box came from | `add`, `propagate_to_agent`, 2b's writer, part 4's plan and `append_step`; the results are ordinary `add` edits |
 | 6 (section 17) | the review queue of the open scene in the card, the `review` entry kind, `coperceive patches queue` for a scene or a library in scene order | `row_digest`, `BoxKey`; the agent-disagreement analysis; part 4's copy |
-| 6b | the library's scene order in the viewer: a list of the scenes with their scores and progress, computed one scene at a time, and a way to open one with its patch. Split from 6 to keep one pull request within the size limit; until then the order is the command's | 6's `library_queue`; part 3's card, which today forgets the open patch when the scene changes |
+| 6b (section 18) | the library's scene order in the viewer: a list of the scenes with their scores and progress, computed one scene at a time, and a way to open one with its patch. Split from 6 to keep one pull request within the size limit | 6's `library_queue`; part 3's card |
 | 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
 | 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
 
@@ -682,5 +682,55 @@ filters run on the server, so entries left out are reached by kind or by listing
 
 **CLI.** `coperceive patches queue` reads. It does not mark, for the reason of section 14: no command appends an entry to a patch.
 
-**Not in part 6.** The scene order in the viewer (part 6b). A digest of all poses in the patch (section 10): the record's digest notices
+**Not in part 6.** The scene order in the viewer (part 6b, section 18). A digest of all poses in the patch (section 10): the record's digest notices
 only poses that change this entry.
+
+## 18. Part 6b: the scenes to review
+
+**Where.** In the **Edit boxes** card, above the scene's own patches. The toolbar's scene menu, the alternative, also holds scenes that are not
+prepared, is shown with the preview off, and knows no patch. The card is only there with the setting on, so the list needs no setting.
+
+**One function for the numbers.** `folder_queue` reads one folder and makes its queue; `library_queue` (the command) and `library_scene` (the
+route) both call it, and both take the numbers from `queue_document`. A test compares every row with the command's JSON over a library that
+has a patch, a mark, a tie, a scene with one labelling agent and a folder that is no scene.
+
+**One scene per request.** The browser asks for the next scene when it has the answer for the last. So progress and **Stop** need no job on the
+server, no request lasts longer than one scene, and results come one by one. A route for the whole library would need a job, a place for
+its results and a way to cancel. A lock lets the server analyse one scene of the list at a time, also for two windows. **Stop** does not
+interrupt the scene being read: the server finishes it and nobody waits for the answer; a new run waits for it. The route does not use
+the server's decoded scene, of which there is one: it would throw out the scene on screen.
+
+**Which patch.** One id for the whole list, as `--patch-id`: the numbers of two patches cannot be ordered against each other. A scene without that
+patch is counted as stored and says so. Choosing a patch per scene, such as the newest, would hide which numbers are compared. Opening a scene
+opens the patch its row names, with the queue. Without one it opens none: a patch is a file, and only **Start a patch** makes one.
+A row that is out of date does not know whether the scene has the patch by now, so the patch is asked for, and the card says so when there is none.
+
+**When a number is out of date.** The rows live in the page and are not saved. Each holds a `basis` of three digests: the size and change time of the
+scene's files, the same of the patch file, and the limits. It is taken before the files are read, so a change during the reading shows as
+out of date. `review-basis` gives the basis as it is now without reading a table. The page asks for it, scene by scene, when the list is
+shown and when the window comes to the front, not on a timer. During a run, or while such a check is on, the question waits and is asked for every
+row afterwards, because a row that was already passed can have changed. A change made in the card marks its row at once; after one that was not
+confirmed, or refused because the patch had changed, the page asks for the rows again. An old row keeps its number
+and place, with "Out of date" at the front of its line, because the narrow card cuts a long line off at its end: removing it would lose the order a person is working through. `images.parquet` is left out,
+because choosing other camera images rewrites it and moves no box.
+
+**What ends a run.** All scenes read; **Stop**; the server not reachable or refusing access; the card not offered any more (setting off, a live
+session on screen), because its **Stop** button is gone; another library, which also forgets the rows. Any other refusal is that scene's reason.
+
+**Leaving a scene with work in the card.** The card belongs to one scene, so a change of scene ends it. `cardHandover.ts` carries over what must not be
+lost: fields, note and new-box form that were not applied, per scene and patch, given back when that patch is opened again. A question
+before leaving, the alternative, would interrupt every step through the scenes. Fields belong to a box with the values it had: when the box has others
+now, the card tells what was typed and does not fill it in, because it was typed against other values. A request on its way is not cancelled, because it may
+have been written. Its success marks the row and removes what was typed for it. Its failure is shown in the card on screen, naming scene
+and patch; only a refusal (4xx) is told as "not written", anything else as not confirmed. Another library has objects of its own, so nothing
+late from the old one reaches it. No late answer selects a box or changes a patch in the new scene.
+
+**Risks.**
+
+- **Time.** Ranking reads every scene once. Where a patch id is given, finding the patch's place looks at every scene folder of the library, once
+  per scene that has patches. That grows with the square of the library and is not measured for many hundred scenes.
+- **The basis is size and time, not content.** A program that writes a file with the same size and restores its time is not noticed. Copying a scene
+  with a new time marks its row although nothing changed, which costs one more reading.
+- **A scene folder that is a link to a place outside the scenes folder** is ranked by the command and not by the app, which reads nothing there. Its row says so.
+- **Patches in another folder** (`--patches`) are not counted: the app reads no such folder anywhere.
+- **Not saved.** After the viewer is closed the library is ranked anew. A saved list would need the same check for every row and a place to live.
