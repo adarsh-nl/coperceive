@@ -24,6 +24,9 @@ import type { FrameDocument } from "./types";
 type Props = {
   sceneId: string;
   open: PatchHistory;
+  /** Whether the queue is unfolded: the list of scenes opens a patch with it. */
+  on: boolean;
+  onShow: (on: boolean) => void;
   frame: FrameDocument | null;
   /** The scene's sample times: an entry at another time cannot be opened. */
   times: readonly number[];
@@ -67,9 +70,8 @@ type Wanted = {
  * Show the queue.
  */
 export default function AnnotationQueuePanel(props: Props) {
-  const { sceneId, open, frame, times, playheadUs, pick, names, token, note, busy, run, change } = props;
+  const { sceneId, open, on, onShow, frame, times, playheadUs, pick, names, token, note, busy, run, change } = props;
   const { onDone, onSay, onError, onPause, onJump, onSelect } = props;
-  const [on, setOn] = useState(false);
   const [kind, setKind] = useState("");
   const [unreviewed, setUnreviewed] = useState(false);
   const [load, setLoad] = useState<Load | null>(null);
@@ -193,7 +195,7 @@ export default function AnnotationQueuePanel(props: Props) {
   return (
     <section aria-label="Review queue">
       <h4 className="edit-history-head">Review queue</h4>
-      <button type="button" className="ghost" aria-expanded={on} onClick={() => setOn(!on)}>
+      <button type="button" className="ghost" aria-expanded={on} onClick={() => onShow(!on)}>
         {on ? "Hide the queue" : "Show the queue"}
       </button>
       {on ? (

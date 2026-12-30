@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
+import numpy as np
 import pytest
 import uvicorn
 from coperceive.adapters.generic import GenericAdapter
@@ -47,6 +48,7 @@ from coperceive.dataset_stats.compute import dataset_stats
 from coperceive.dataset_stats.report import render_html
 from coperceive.dataset_stats.spec import SIDECAR, dump_stats, write_text
 from coperceive.diagnostics import shared_objects
+from coperceive.disagreement import DisagreementThresholds
 from coperceive.evaluation.box_comparison import (
     DIFFERENCES,
     build_box_comparison,
@@ -72,6 +74,7 @@ from coperceive.model import (
     Sensor,
     StampedPose,
 )
+from coperceive.models.capture import FeatureStore
 from coperceive.patches.apply import apply_patch, apply_patch_with_keys
 from coperceive.patches.export import LabelExport
 from coperceive.patches.files import append_entry, append_step, create_patch
@@ -83,13 +86,14 @@ from coperceive.patches.format import (
     row_digest,
 )
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
+from coperceive.patches.queue import library_queue
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.export import ExportRequest, card_text, export_card
 from coperceive.ros2.config import BridgeConfig
 from coperceive.ros2.live import Limits, LiveSession
 from coperceive.se3 import SE3
 from coperceive.store import read_scene, write_scene
-from coperceive.viewdata import frame_document
+from coperceive.viewdata import frame_document, pose_times
 from PIL import Image
 
 from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
@@ -105,6 +109,7 @@ from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import write_set as write_studio_set
 from tests.label_releases import RELEASES
+from tests.opencood_plugin import load
 from tests.ros2_live_drive import boxes as live_boxes
 from tests.ros2_live_drive import config as live_config
 from tests.ros2_live_drive import image as live_image
@@ -6115,12 +6120,15 @@ def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
     yield from _serve_edits(tmp_path, _edit_scene())
 
 
-def _serve_edits(tmp_path: Path, scene: Scene) -> Iterator[_EditViewer]:
+def _serve_edits(tmp_path: Path, scene: Scene, *others: Scene) -> Iterator[_EditViewer]:
     """A server over ``scene`` with two patches beside it: review-1, empty, and old,
-    started for boxes that the scene no longer has."""
+    started for boxes that the scene no longer has. ``others`` have no patch."""
     scenes = tmp_path / "scenes"
     write_scene(scene, scenes / SCENE_EDIT)
     (scenes / SCENE_EDIT / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    for other in others:
+        write_scene(other, scenes / other.scene_id)
+        (scenes / other.scene_id / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
     create_patch(scenes, scene, "review-1")
     stale = new_patch(scene, "old")
     cast(dict[str, object], stale["scene"])["annotations_sha256"] = "0" * 64
@@ -6560,6 +6568,206 @@ def test_a_change_to_a_patch_that_changed_meanwhile_is_refused_and_the_history_r
         page.close()
 
 
+# -- feature maps (model run --capture-features) ------------------------------------------------
+
+_FEATURE_GRID: dict[str, object] = {
+    "frame": "body",
+    "agent_id": "vehicle",
+    "world_from_body": {"qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0}
+    | {"tx": 0.0, "ty": 0.0, "tz": 0.0},
+    "corner_xy_m": [-8.0, 3.0],
+    "col_edge_xy_m": [16.0, 0.0],
+    "row_edge_xy_m": [0.0, -6.0],
+    "z_range_m": [-3.0, 1.0],
+}
+
+
+def _store_features(predictions: Path, run_id: str, times: list[int], agents: list[str]) -> None:
+    """Two frames of feature maps for the evaluated run, as the capture store stores them,
+    then the byte budget: ``run.json`` says the scene's capture is partial and why."""
+    writer: Any = load("opencood_features")  # the OpenCOOD plugin's own writer
+    run_dir = predictions / run_id
+    work = predictions.parent / "work"
+    store = FeatureStore(run_dir, work, "m", requested=True, max_bytes=1 << 20, stored=None)
+    store.begin_scene(SCENE_FULL)
+    source = work.resolve() / "artifacts" / "m" / "features" / SCENE_FULL
+    source.mkdir(parents=True)
+    plane = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    for time_us in times:
+        index, planes = writer.frame_documents(
+            scene_id=SCENE_FULL,
+            time_us=time_us,
+            agent_ids=agents,
+            agent_planes=np.array([plane * (i + 1) for i in range(len(agents))]),
+            fused_plane=plane + 1.0,
+            grid={**_FEATURE_GRID, "agent_id": agents[0]},
+            model={"class": "Fixture", "agent_layer": "backbone", "fused_layer": "fusion_net"},
+        )
+        (source / f"{time_us}.features.json").write_bytes(index)
+        (source / f"{time_us}.features.bin").write_bytes(planes)
+        store.accept(time_us, [f"{time_us}.features.bin", f"{time_us}.features.json"])
+    store.child_state(
+        {"features": {"state": "budget", "reason": "a frame of 999 bytes did not fit"}},
+        configured=False,
+    )
+    store.finish_scene()
+    run_json = run_dir / "run.json"
+    meta = json.loads(run_json.read_text(encoding="utf-8"))
+    meta["provenance"] = {**(meta.get("provenance") or {}), "feature_capture": store.provenance()}
+    run_json.write_text(json.dumps(meta), encoding="utf-8")
+
+
+def _write_feature_roots(base: Path) -> tuple[Path, Path, Path]:
+    """The usual roots, with feature maps for the first two samples of the full scene's run."""
+    scenes, maps, predictions = _write_roots(base)
+    full = _full_scene()
+    (run_id,) = [child.name for child in predictions.iterdir() if (child / "run.json").is_file()]
+    times = list(pose_times(full))[:2]
+    _store_features(predictions, run_id, times, [agent.agent_id for agent in full.agents[:2]])
+    return scenes, maps, predictions
+
+
+@pytest.fixture
+def feature_viewer_url(tmp_path: Path) -> Iterator[str]:
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_feature_roots(tmp_path)
+    app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-features-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _feature_quads(session: _Session) -> list[list[float]]:
+    """The positions of each feature quad on the stage, when the layer is shown."""
+    return cast(
+        list[list[float]],
+        session.page.evaluate(
+            """() => {
+              const group = window.__COPERCEIVE_STAGE__.features;
+              if (!group.visible) return [];
+              const at = (mesh) => Array.from(mesh.geometry.getAttribute('position').array);
+              return group.children.map(at);
+            }"""
+        ),
+    )
+
+
+def test_feature_maps_follow_the_timeline_and_say_where_and_why_they_stop(
+    browser: Browser, feature_viewer_url: str
+) -> None:
+    """With Settings → Viewer → Feature maps (preview) on, the panel draws the run's map of
+    the sample on screen on the grid's rectangle, the timeline bands the samples that have
+    one and marks where they stop, and the note says why (the byte budget) and what to do.
+    Without the setting, there is no panel and nothing is asked of the server."""
+    plain = browser.new_page(viewport={"width": 1400, "height": 900})
+    off = _Session(plain, feature_viewer_url)
+    try:
+        off.open()
+        assert plain.locator("summary", has_text="Feature maps").count() == 0
+        assert not [url for url in off.requests if "/features" in url]
+    finally:
+        plain.close()
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, feature_viewer_url)
+    try:
+        session.open()
+        switch = page.get_by_role("switch", name="Show feature maps")
+        assert switch.get_attribute("aria-checked") == "false"
+        assert not [url for url in session.requests if "/features" in url]
+        switch.focus()
+        page.keyboard.press("Enter")
+        note = page.locator(".feature-maps [role=status]")
+        session.wait_for(lambda: "Maps for 2 of" in note.inner_text(), "the feature note")
+        assert "Feature maps stop after sample 2: the run's byte budget (--capture-max-bytes, " in (
+            note.inner_text()
+        )
+        assert "run this scene again with a larger --capture-max-bytes and --force" in (
+            note.inner_text()
+        )
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+        corners = [[-8, 3, -3], [8, 3, -3], [-8, -3, -3], [8, -3, -3]]
+        assert _feature_quads(session) == [[value for corner in corners for value in corner]]
+        bands = page.locator(".marker-feature")
+        assert bands.count() == 1 and bands.get_attribute("title") == (
+            "Feature maps from sample 1 to 2"
+        )
+        stop = page.locator(".marker-feature-stop")
+        assert (stop.get_attribute("title") or "").startswith(
+            "Feature maps stop after sample 2: the run's byte budget"
+        )
+        legend = page.locator(".feature-maps").inner_text()
+        assert "Mean absolute activation of the fused features, 0 to " in legend
+        assert "low" in legend and "high" in legend
+        # Each agent's map before fusion can be chosen, by its display name.
+        choice = page.locator(".feature-choice select")
+        assert choice.locator("option").count() == 3
+        assert "(before fusion)" in choice.locator("option").nth(1).inner_text()
+        # Past the stop: no map, and the note says why.
+        page.evaluate("() => document.activeElement && document.activeElement.blur()")
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowRight")
+        session.wait_for(lambda: "No map at this sample." in note.inner_text(), "the stop note")
+        session.wait_for(lambda: _feature_quads(session) == [], "the map to go")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
+    browser: Browser, feature_viewer_url: str
+) -> None:
+    """With a map drawn, a click on a drawn prediction opens its card and the map stays. The
+    card stays when another map is chosen and when the maps are turned off."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, feature_viewer_url)
+    try:
+        session.open()
+        switch = page.get_by_role("switch", name="Show feature maps")
+        switch.click()
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+        # The run's false positive, alone at (50, 50), brought to the middle of the 3D view.
+        box = (50.0, 50.0, 0.0)
+        page.evaluate(
+            """([x, y, z]) => {
+              const stage = window.__COPERCEIVE_STAGE__;
+              const away = stage.camera.position.clone().sub(stage.controls.target);
+              stage.controls.target.set(x, y, z);
+              stage.camera.position.copy(stage.controls.target).add(away);
+              stage.requestRender();
+            }""",
+            list(box),
+        )
+        _click_world(session, box)
+        card = page.locator("dd.eval-status-fp")
+        session.wait_for(lambda: card.count() == 1, "the card of the prediction")
+        assert len(_feature_quads(session)) == 1
+
+        legend = page.locator(".feature-maps")
+        page.locator(".feature-choice select").select_option(index=1)
+        before = "this agent's features before fusion"
+        session.wait_for(lambda: before in legend.inner_text(), "the legend of the agent's map")
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the agent's map")
+        assert card.count() == 1
+        switch.click()
+        session.wait_for(lambda: _feature_quads(session) == [], "the maps turned off")
+        assert card.count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 @dataclass(frozen=True)
 class _LiveViewer:
     """A server with a live ROS 2 session that the test feeds itself (no ROS)."""
@@ -6948,6 +7156,7 @@ def _open_labels_dialog(session: _Session) -> Locator:
     """Open Export labels… from the keyboard, and wait until its fields are there."""
     opener = _edit_card(session).get_by_role("button", name="Export labels…")
     session.wait_for(lambda: opener.count() == 1, "the open patch")
+    session.wait_for(lambda: opener.get_attribute("aria-disabled") != "true", "the button ready")
     opener.focus()
     session.page.keyboard.press("Enter")
     dialog = session.page.get_by_role("dialog", name="Export labels")
@@ -7096,6 +7305,89 @@ def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Sessio
     session.choose_scene(SCENE_BARE)
     assert not [url for url in session.requests if "/api/live" in url]
     assert session.page.get_by_role("region", name="Live session").count() == 0
+
+
+@pytest.fixture
+def live_feature_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    """A live session with a detector on car1, beside prepared scenes, one of them with a run
+    that saved feature maps."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    scenes, maps, predictions = _write_feature_roots(tmp_path)
+    live = live_session(live_config(detector=True, truth=True))
+    app = create_app(
+        root=scenes, token=None, maps=maps, predictions=predictions, static=bundle, live=live
+    )
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-live-features-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _LiveViewer(f"http://127.0.0.1:{port}", scenes, live)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_feature_maps_are_not_offered_for_a_live_session(
+    browser: Browser, live_feature_viewer: _LiveViewer
+) -> None:
+    """The boxes of the session are drawn as predictions, but they come from a detector's
+    messages and not from a run folder, so there are no maps and the block is absent. So it is
+    after the maps of another scene were on: the map and the timeline's marks go with that
+    scene, nothing is asked about feature maps while the session's timeline grows, and all of
+    it is there again back on the scene."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    live_feature_viewer.feed(0, 100, 200)
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _open_live(page, live_feature_viewer)
+    switch = page.get_by_role("switch", name="Show feature maps")
+    marks = page.locator(".marker-feature, .marker-feature-stop")
+    status = page.get_by_role("list", name="Status legend")
+
+    def predicted() -> bool:
+        return status.inner_text().replace("\n", " ") == "Prediction, not evaluated 2"
+
+    def newest(step: int) -> Callable[[], bool]:
+        return lambda: session.slider("aria-valuemax") == step
+
+    def asked() -> list[str]:
+        return [url for url in session.requests if "/features" in url]
+
+    try:
+        session.wait_for(newest(2), "the first steps")
+        session.wait_for(predicted, "the detector's boxes as predictions")
+        assert switch.count() == 0
+
+        session.choose_scene(SCENE_FULL)
+        switch.click()
+        session.wait_for(lambda: marks.count() == 2, "the band and the stop")
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+
+        session.requests.clear()
+        page.locator("#scene-id").click()
+        page.locator("[role=option]", has_text="Live ROS 2 session").click()
+        session.wait_status("live:ros2 at")
+        session.wait_for(newest(2), "the live timeline")
+        live_feature_viewer.feed(300, 400)
+        session.wait_for(newest(4), "the two new steps")
+        session.wait_for(predicted, "the detector's boxes of the newest step")
+        page.wait_for_timeout(500)
+        assert (switch.count(), marks.count(), _feature_quads(session)) == (0, 0, [])
+        assert asked() == []
+
+        session.choose_scene(SCENE_FULL)
+        session.wait_for(lambda: marks.count() == 2, "the band and the stop again")
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the map again")
+        assert switch.get_attribute("aria-checked") == "true"
+        session.wait_for(lambda: len(asked()) > 0, "the maps to be asked for again")
+        assert all(f"/{SCENE_FULL}/" in url for url in asked())
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
 
 
 def _open_patch_at_box(session: _Session, starts: str, entries: int = 0) -> None:
@@ -7398,6 +7690,573 @@ def test_an_entry_that_was_left_changes_nothing_later(
         _press(session, "Copy to the other agents…")
         plan = _plan(session, "Copy car 8 of Vehicle 1 at 0 µs to the other agents")
         assert "Adds 2 boxes of class car" in plan.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+SCENE_NEAR = "Near-000"
+SCENE_SMALL = "Small-000"
+SCENE_TORN = "Torn-000"
+
+
+@pytest.fixture
+def library_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """The queue scene, one with fewer records and an empty review-1, one with fewer still and
+    no patch, and a folder that is listed but holds no scene."""
+    near = disagreement_scene(SCENE_NEAR)
+    small = disagreement_scene(SCENE_SMALL)
+    kept = tuple(box for box in small.annotations if box.time_us != 100_000)
+    small = replace(small, annotations=kept, objects=shared_objects(kept))
+    torn = tmp_path / "scenes" / SCENE_TORN
+    torn.mkdir(parents=True)
+    (torn / "manifest.json").write_text("{}", encoding="utf-8")
+    (torn / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    create_patch(tmp_path / "scenes", near, "review-1")
+    yield from _serve_edits(tmp_path, _queue_scene(), near, small)
+
+
+def _command_lines(viewer: _EditViewer) -> list[str]:
+    """The lines the list must show: what the command counts, in its order."""
+    folders = [viewer.scenes / name for name in (SCENE_EDIT, SCENE_NEAR, SCENE_SMALL, SCENE_TORN)]
+    made = library_queue(viewer.scenes, folders, DisagreementThresholds(), patch_id="review-1")
+    lines: list[str] = []
+    for at, row in enumerate(cast(list[dict[str, Any]], made["scenes"]), 1):
+        queue = row["queue"]
+        done = f"{queue['progress']['reviewed']} of {queue['progress']['entries']} reviewed"
+        used = "as stored" if queue["patch_id"] is None else f"patch {queue['patch_id']}"
+        lines.append(f"{at}. {row['directory']} · score {queue['score']:g} · {done} · {used}")
+    unread = cast(list[dict[str, str]], made["unreadable"])
+    return [*lines, *(f"{row['directory']} · could not be compared" for row in unread)]
+
+
+def _come_to_the_front(page: Page) -> None:
+    """The window's focus event. The viewer then reads its settings again, and a plain browser
+    keeps none, so what the page was opened with is put back for that reading."""
+    page.evaluate(
+        """async () => {
+            window.__COPERCEIVE_INITIAL_STATE__ = {annotation_editing: true};
+            window.dispatchEvent(new Event('focus'));
+            await new Promise((done) => setTimeout(done));
+            window.__COPERCEIVE_INITIAL_STATE__ = undefined;
+        }"""
+    )
+
+
+def test_the_scenes_are_ranked_after_a_click_and_one_opens_with_its_patch_and_queue(
+    browser: Browser, library_viewer: _EditViewer, shots: Path
+) -> None:
+    """From the keyboard: nothing is asked for before Rank; a run shows where it is, goes on
+    while another scene is opened, and is stopped without losing a row; the rest is ranked, a
+    folder that is no scene with its reason; the lines are the command's; a scene opens with
+    its patch and queue, also when the patch was started after the ranking; a change makes its
+    numbers out of date until it is ranked again."""
+    viewer = library_viewer
+    scene_files = _scene_files(viewer)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    holding = True
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(lambda url: f"/{SCENE_NEAR}/review-progress" in url, hold)
+    ranked = card.get_by_label("Scenes, highest score first")
+
+    def lines() -> list[str]:
+        return ranked.locator("option").all_inner_texts()
+
+    def line_of(scene_id: str) -> str:
+        return next((line for line in lines() if scene_id in line), "")
+
+    try:
+        _wait_listed(session)
+        card.get_by_role("button", name="Show the scenes").press("Enter")
+        session.wait_for(lambda: "No scene is ranked yet." in card.inner_text(), "the empty list")
+        assert not any("/review-" in url for url in session.requests), session.requests
+        card.get_by_label("Patch id to count with").fill("review-1")
+        card.get_by_role("button", name="Rank 4 scenes").press("Enter")
+        on_its_way = f"Reading scene 2 of 4: {SCENE_NEAR}…"
+        session.wait_for(lambda: on_its_way in card.inner_text(), "where the run is")
+        session.wait_for(lambda: len(held) == 1, "the held scene asked for")
+        page.locator("[role=slider][aria-label=Sample]").press("ArrowRight")
+        session.wait_status(f"{SCENE_EDIT} at 100000 µs")
+        session.choose_scene(SCENE_SMALL)
+        session.wait_status(f"{SCENE_SMALL} at 0 µs")
+        session.wait_for(lambda: on_its_way in card.inner_text(), "the run in the new card")
+        card.get_by_role("button", name="Stop", exact=True).press("Enter")
+        stopped = "Stopped: 1 of 4 scenes read. What was ranked is kept."
+        session.wait_for(lambda: stopped in card.inner_text(), "the run stopped")
+        assert len(lines()) == 1 and SCENE_EDIT in lines()[0]
+        assert not any(f"/{SCENE_SMALL}/review-" in url for url in session.requests)
+
+        holding = False
+        _press(session, "Rank 3 of 4 scenes")
+        finished = "Finished: 3 scenes read, 1 of them could not be compared."
+        session.wait_for(lambda: finished in card.inner_text(), "the run finished")
+        assert lines() == _command_lines(viewer)
+        assert [line.split(" · ")[0].split(" ")[-1] for line in lines()] == [
+            *(SCENE_EDIT, SCENE_NEAR, SCENE_SMALL, SCENE_TORN)
+        ]
+        ranked.select_option(value=SCENE_TORN)
+        assert "This scene could not be compared: " in card.inner_text()
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+            serious = _serious_axe(page, "section[aria-label='Edit boxes']")
+            assert serious == [], (theme, serious)
+
+        ranked.select_option(value=SCENE_NEAR)
+        ranked.press("Enter")
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        opened = f"Opened scene {SCENE_NEAR} with patch review-1. Its review queue is below."
+        session.wait_for(lambda: opened in card.inner_text(), "the scene's patch open")
+        entries = card.get_by_label("Entries, highest score first")
+        session.wait_for(lambda: entries.locator("option").count() == 5, "its queue")
+        head = card.get_by_role("heading", name="Edit boxes")
+        session.wait_for(lambda: _focused(head), "focus on the card")
+        assert lines() == _command_lines(viewer), "the list is kept over a change of scene"
+
+        entries.select_option(index=0)
+        _press(session, "Mark as reviewed")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_NEAR), "the old numbers marked")
+        assert "0 of 5 reviewed" in line_of(SCENE_NEAR)
+        assert "its patch changed after they were counted" in card.inner_text()
+        _press(session, "Rank 2 of 4 scenes")
+        session.wait_for(lambda: "1 of 5 reviewed" in line_of(SCENE_NEAR), "the new numbers")
+        session.wait_for(lambda: "Finished: 2 scenes read" in card.inner_text(), "the run over")
+        assert lines() == _command_lines(viewer)
+
+        # Another program changes the other scene's patch while this window is in the back.
+        scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+        gone = {"agent_id": "a", "time_us": 0, "box": {"track_id": "8"}}
+        delete: dict[str, object] = {"entry": "edit", "op": "delete", **gone}
+        append_entry(viewer.scenes, scene, "review-1", delete, expected_entries=0)
+        _come_to_the_front(page)
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_EDIT), "its numbers marked")
+        assert "Out of date: " not in line_of(SCENE_NEAR)
+        ranked.evaluate("list => list.scrollIntoView({block: 'center'})")
+        page.screenshot(path=str(shots / "scenes-to-review.png"))
+
+        ranked.select_option(value=SCENE_SMALL)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_SMALL} at 0 µs")
+        none = f"Opened scene {SCENE_SMALL}. It has no patch review-1, so none was opened"
+        session.wait_for(lambda: none in card.inner_text(), "why no patch is open")
+        assert card.get_by_label("New patch id").input_value() == "review-1"
+        assert not (viewer.scenes / "annotation-patches" / SCENE_SMALL).exists()
+
+        # Started now, the patch is opened from the same line, which still says "as stored".
+        _press(session, "Start a patch")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_SMALL), "the old line marked")
+        assert "as stored" in line_of(SCENE_SMALL)
+        assert "it had no patch review-1 then" in card.inner_text()
+        failed = json.dumps({"detail": "a failure made by the test"})
+        page.route(
+            lambda url: f"/{SCENE_NEAR}/patches/review-1/history" in url,
+            lambda route: route.fulfill(status=500, content_type="application/json", body=failed),
+            times=1,
+        )
+        ranked.select_option(value=SCENE_NEAR)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        unread = f"Scene {SCENE_NEAR} is on screen, but patch review-1 was not opened"
+        session.wait_for(lambda: unread in card.inner_text(), "that the patch was not read")
+        session.wait_for(lambda: _focused(head), "focus on the card after the failure")
+        ranked.select_option(value=SCENE_SMALL)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_SMALL} at 0 µs")
+        opened = f"Opened scene {SCENE_SMALL} with patch review-1. Its review queue is below."
+        session.wait_for(lambda: opened in card.inner_text(), "the new patch open")
+        session.wait_for(lambda: entries.locator("option").count() == 3, "its queue")
+
+        # A patch deleted by another program: its line is not believed any more.
+        (viewer.scenes / "annotation-patches" / SCENE_NEAR / "review-1.json").unlink()
+        ranked.select_option(value=SCENE_NEAR)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        none = f"Opened scene {SCENE_NEAR}. It has no patch review-1, so none was opened"
+        session.wait_for(lambda: none in card.inner_text(), "that the patch is gone")
+        session.wait_for(lambda: "Out of date: " in line_of(SCENE_NEAR), "its line marked")
+        assert _scene_files(viewer) == scene_files
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_what_was_typed_and_a_late_refusal_stay_with_the_scene_they_belong_to(
+    browser: Browser, library_viewer: _EditViewer
+) -> None:
+    """A field changed and not applied is back when its patch is opened again. A change whose
+    refusal arrives after its scene was left is reported by name, writes nothing into the
+    scene on screen, and its values are still there to apply. Values typed for a box that
+    another program changed meanwhile are told. A change that was written while its answer was
+    lost makes its line in the list out of date. Nothing of this reaches another library."""
+    viewer = library_viewer
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    cx = _field(session, "Selected box", "cx")
+    held: list[Route] = []
+    holding = True
+
+    def hold(route: Route) -> None:
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def go_to(scene_id: str) -> None:
+        session.choose_scene(scene_id)
+        session.wait_status(f"{scene_id} at 0 µs")
+        _wait_listed(session)
+
+    def open_with_the_typed_value() -> None:
+        _press(session, "Open review-1")
+        back = "What you typed here and did not apply is back"
+        session.wait_for(lambda: back in card.inner_text(), "the word that it is back")
+        _choose_box(session, "car 8 · Vehicle 1")
+        session.wait_for(lambda: cx.input_value() == "31", "the typed value")
+
+    page.route(lambda url: f"/{SCENE_EDIT}/patches/review-1/entries" in url, hold)
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _choose_box(session, "car 8 · Vehicle 1")
+        session.wait_for(lambda: cx.input_value() == "30.000", "car 8's fields")
+        cx.fill("31")
+        go_to(SCENE_NEAR)
+        assert cx.count() == 0 and "What you typed" not in card.inner_text()
+        go_to(SCENE_EDIT)
+        open_with_the_typed_value()
+
+        _press(session, "Apply changes")
+        session.wait_for(lambda: len(held) == 1, "the change on its way")
+        go_to(SCENE_NEAR)
+        body = json.dumps({"detail": "The patch changed after it was read."})
+        held[0].fulfill(status=409, content_type="application/json", body=body)
+        said = f"A change in scene {SCENE_EDIT}, patch review-1, was not written: The patch changed"
+        session.wait_for(lambda: said in card.inner_text(), "the refusal, by its scene")
+        assert card.get_by_role("button", name="Open review-1").count() == 1  # none is open
+        _press(session, "Dismiss what was said about another scene")
+        session.wait_for(lambda: said not in card.inner_text(), "it dismissed")
+        near = viewer.scenes / "annotation-patches" / SCENE_NEAR / "review-1.json"
+        assert cast(dict[str, Any], read_document(near))["log"] == [] and viewer.log() == []
+
+        holding = False
+        go_to(SCENE_EDIT)
+        open_with_the_typed_value()
+        _press(session, "Apply changes")
+        _wait_entries(session, viewer, 1)
+        assert cast(list[float], viewer.log()[0]["center"])[0] == pytest.approx(31.0)
+
+        session.wait_for(lambda: cx.input_value() == "31.000", "the box drawn with its new place")
+        cx.fill("32")
+        go_to(SCENE_NEAR)
+        scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+        where = {"agent_id": "a", "time_us": 0, "box": {"track_id": "8"}, "frame": "world"}
+        theirs: dict[str, object] = {"entry": "edit", "op": "set_center", **where}
+        theirs["center"] = [33.0, 0.0, 0.8]
+        append_entry(viewer.scenes, scene, "review-1", theirs, expected_entries=1)
+        go_to(SCENE_EDIT)
+        _press(session, "Open review-1")
+        _choose_box(session, "car 8 · Vehicle 1")
+        told = "This box changed after you typed here, so the fields show it as it is now. "
+        told += "You had typed: x 32, was 31.000."
+        session.wait_for(lambda: told in card.inner_text(), "the typed value, told")
+        assert cx.input_value() == "33.000"
+
+        # The list counts with the open patch. A change is written, and its answer is lost.
+        _press(session, "Show the scenes")
+        _press(session, "Rank 4 scenes")
+        session.wait_for(lambda: "Finished: 4 scenes read" in card.inner_text(), "the run over")
+        listed = card.get_by_label("Scenes, highest score first").locator("option")
+        assert "Out of date: " not in "".join(listed.all_inner_texts())
+        holding = True
+        cx.fill("34")
+        _press(session, "Apply changes")
+        session.wait_for(lambda: len(held) == 2, "the second change on its way")
+        go_to(SCENE_NEAR)
+        # The file has the change, as when the server fails after it wrote.
+        mine = {**theirs, "center": [34.0, 0.0, 0.8]}
+        append_entry(viewer.scenes, scene, "review-1", mine, expected_entries=2)
+        held[1].fulfill(status=500, content_type="application/json", body=body)
+        unsure = f"The app could not confirm a change in scene {SCENE_EDIT}, patch review-1"
+        session.wait_for(lambda: unsure in card.inner_text(), "that it is not confirmed")
+
+        def old_lines() -> list[str]:
+            return [line for line in listed.all_inner_texts() if "Out of date: " in line]
+
+        session.wait_for(lambda: len(old_lines()) == 1, "its line checked")
+        assert SCENE_EDIT in old_lines()[0] and len(viewer.log()) == 3
+        go_to(SCENE_EDIT)
+        _press(session, "Open review-1")
+        _choose_box(session, "car 8 · Vehicle 1")
+        session.wait_for(lambda: cx.input_value() == "34.000", "the change that was written")
+
+        # Another library is opened in this window while a change is on its way.
+        cx.fill("35")
+        _press(session, "Apply changes")
+        session.wait_for(lambda: len(held) == 3, "the third change on its way")
+        page.evaluate(
+            "window.__COPERCEIVE_DATASET_CHANGED__(location.origin, 'next', 'other', '/other')"
+        )
+        _wait_listed(session)
+        assert "No scene is ranked yet." in card.inner_text()
+        with page.expect_response(lambda answer: answer.url.endswith("/review-1/entries")):
+            held[2].fulfill(status=409, content_type="application/json", body=body)
+        _press(session, "Open review-1")
+        session.wait_for(lambda: "Patch review-1: " in card.inner_text(), "the patch open")
+        assert "was not written" not in card.inner_text()
+        assert "What you typed" not in card.inner_text()
+        assert len(viewer.log()) == 3
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_what_was_typed_is_back_after_close_patch_and_only_in_that_patch(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    """Close patch keeps the note and the form of a new box for that patch: another patch
+    opens without them, and they are back when the first one is opened again."""
+    viewer = edit_viewer
+    create_patch(viewer.scenes, read_scene(viewer.scenes / SCENE_EDIT, points=False), "review-2")
+    session = _open_edit_page(browser, viewer, editing=True)
+    card = _edit_card(session)
+    note = card.locator("input[name='note']")
+    new_x = _field(session, "New box", "cx")
+
+    def open_patch(patch_id: str) -> None:
+        _wait_listed(session)
+        _press(session, f"Open {patch_id}")
+        shown = f"Patch {patch_id}: "
+        session.wait_for(lambda: shown in card.inner_text(), f"{patch_id} open")
+
+    try:
+        open_patch("review-1")
+        note.fill("look again")
+        _press(session, "Add a box…")
+        session.wait_for(lambda: new_x.count() == 1, "the form of a new box")
+        new_x.fill("12.5")
+        _press(session, "Close patch")
+        open_patch("review-2")
+        assert (note.input_value(), new_x.count()) == ("", 0)
+        assert "What you typed" not in card.inner_text()
+        _press(session, "Close patch")
+        open_patch("review-1")
+        back = "What you typed here and did not apply is back: the form of a new box, the note."
+        session.wait_for(lambda: back in card.inner_text(), "the word that it is back")
+        assert (note.input_value(), new_x.input_value()) == ("look again", "12.5")
+        assert viewer.log() == [] and session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_a_plan_that_was_only_read_is_not_reported_after_its_scene_was_left(
+    browser: Browser, library_viewer: _EditViewer
+) -> None:
+    """The plan of a copy answers for a patch that another program changed, after the scene was
+    left. The person changed nothing, so the card of the next scene reports no change."""
+    viewer = library_viewer
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    held: list[Route] = []
+    page.route(
+        lambda url: f"/{SCENE_EDIT}/patches/review-1/copies" in url,
+        lambda route: held.append(route),
+    )
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _choose_box(session, "car 8 · Vehicle 1")
+        _press(session, "Copy to the other agents…")
+        session.wait_for(lambda: len(held) == 1, "the plan asked for")
+        scene = read_scene(viewer.scenes / SCENE_EDIT, points=False)
+        gone = {"agent_id": "a", "time_us": 0, "box": {"track_id": "7"}}
+        delete: dict[str, object] = {"entry": "edit", "op": "delete", **gone}
+        append_entry(viewer.scenes, scene, "review-1", delete, expected_entries=0)
+        session.choose_scene(SCENE_NEAR)
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        _wait_listed(session)
+        with page.expect_response(lambda answer: "/review-1/copies?" in answer.url) as plan:
+            held[0].continue_()
+        assert plan.value.json()["entries"] == 1
+        _press(session, "Open review-1")
+        session.wait_for(lambda: "Patch review-1: " in card.inner_text(), "the next patch open")
+        assert "was not written" not in card.inner_text()
+        assert "could not confirm" not in card.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_where_no_patch_can_be_kept_the_scenes_are_not_ranked(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    """Scenes of a cluster, an opened bundle or a single folder: the card offers no list, names
+    the command and gives the server's reason."""
+    session = _open_edit_page(browser, edit_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    answer: dict[str, object] = {
+        "available": False,
+        "reason": "A reason made by the test.",
+        "patches": [],
+    }
+    page.route(
+        lambda url: url.endswith(f"/{SCENE_EDIT}/patches"),
+        lambda route: route.fulfill(content_type="application/json", body=json.dumps(answer)),
+    )
+    try:
+        page.reload(wait_until="networkidle")
+        session.wait_status(f"{SCENE_EDIT} at 0 µs")
+        _press(session, "Show")
+        session.wait_for(lambda: "A reason made by the test." in card.inner_text(), "the reason")
+        assert "coperceive patches queue --scenes DIR" in card.inner_text()
+        assert card.get_by_role("button", name="Show the scenes").count() == 0
+        assert not any("/review-" in url for url in session.requests), session.requests
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_card_exports_a_patch_opened_from_the_list_and_stays_closed_once_hidden(
+    browser: Browser, library_viewer: _EditViewer
+) -> None:
+    """The list of scenes and the label export in one card. A patch opened from the list has its
+    own dialog, a run that ends meanwhile leaves the dialog open, and Escape gives the focus back
+    to the button. Once hidden, the card is closed in the next scene as well and asks for nothing,
+    also when the window comes to the front. Shown again it has its rows, and asks whether they
+    still hold."""
+    session = _open_edit_page(browser, library_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    ranked = card.get_by_label("Scenes, highest score first")
+    held: list[Route] = []
+    page.route(
+        lambda url: f"/{SCENE_SMALL}/review-progress" in url, lambda route: held.append(route)
+    )
+    try:
+        _wait_listed(session)
+        _press(session, "Show the scenes")
+        card.get_by_label("Patch id to count with").fill("review-1")
+        _press(session, "Rank 4 scenes")
+        session.wait_for(lambda: len(held) == 1, "the third scene asked for")
+        ranked.select_option(value=SCENE_NEAR)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        opened = f"Opened scene {SCENE_NEAR} with patch review-1."
+        session.wait_for(lambda: opened in card.inner_text(), "the scene's patch open")
+
+        _press(session, "Export labels…")
+        dialog = page.get_by_role("dialog", name="Export labels")
+        why = "one of the datasets whose label format can be written"
+        session.wait_for(lambda: why in dialog.inner_text(), "why this scene has no export")
+        assert "with patch review-1 applied" in dialog.inner_text()
+        asked = [url for url in session.requests if "/label-export" in url]
+        assert len(asked) == 1 and f"/{SCENE_NEAR}/patches/review-1/" in asked[0], asked
+        held[0].continue_()
+        over = "Finished: 4 scenes read"
+        session.wait_for(lambda: over in card.inner_text(), "the run over")
+        assert dialog.count() == 1
+        page.keyboard.press("Escape")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        opener = card.get_by_role("button", name="Export labels…")
+        session.wait_for(lambda: _focused(opener), "focus back on the button")
+
+        _press(session, "Close patch")
+        _wait_listed(session)
+        _press(session, "Hide")
+        shown = card.locator("p, form, li")
+        session.wait_for(lambda: shown.count() == 0, "the card closed")
+        session.requests.clear()
+        session.choose_scene(SCENE_EDIT)
+        session.wait_status(f"{SCENE_EDIT} at 0 µs")
+        _come_to_the_front(page)
+        page.wait_for_timeout(300)
+        assert (card.count(), shown.count()) == (1, 0)
+        of_the_card = ("/patches", "/review-")
+        asked = [url for url in session.requests if any(part in url for part in of_the_card)]
+        assert asked == []
+        _press(session, "Show")
+        _wait_listed(session)
+        assert ranked.locator("option").count() == 4
+        session.wait_for(
+            lambda: any("/review-basis" in url for url in session.requests), "the rows checked"
+        )
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def live_library_viewer(tmp_path: Path) -> Iterator[_LiveViewer]:
+    """A live session whose library holds two scenes."""
+    for scene in (disagreement_scene(SCENE_NEAR), disagreement_scene(SCENE_SMALL)):
+        folder = tmp_path / "library" / scene.scene_id
+        write_scene(scene, folder)
+        (folder / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    yield from _serve_live(tmp_path, live_config())
+
+
+def test_a_run_ends_with_its_rows_kept_when_the_card_goes_away(
+    browser: Browser, live_library_viewer: _LiveViewer
+) -> None:
+    """The setting turned off, and the live session opened, each while a scene is being read:
+    the card goes away with its Stop button, so the run ends. Back again, the card says so and
+    has its rows. The live session is not among the scenes to rank."""
+    live_library_viewer.feed(0, 100)
+    page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {annotation_editing: true};")
+    session = _open_live(page, live_library_viewer)
+    card = _edit_card(session)
+    ranked = card.get_by_label("Scenes, highest score first")
+    held: list[Route] = []
+    page.route(
+        lambda url: f"/{SCENE_SMALL}/review-progress" in url, lambda route: held.append(route)
+    )
+
+    def setting(on: bool) -> None:
+        page.evaluate(
+            "on => window.dispatchEvent("
+            "new CustomEvent('coperceive-annotation-editing', {detail: on}))",
+            on,
+        )
+
+    def ended(text: str) -> None:
+        session.wait_for(lambda: card.count() == 1, "the card back")
+        session.wait_for(lambda: text in card.inner_text(), "that the run was stopped")
+        lines = ranked.locator("option").all_inner_texts()
+        assert len(lines) == 1 and SCENE_NEAR in lines[0], lines
+
+    try:
+        session.choose_scene(SCENE_NEAR)
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        session.wait_for(lambda: card.count() == 1, "the card")
+        _press(session, "Show")
+        _press(session, "Show the scenes")
+        _press(session, "Rank 2 scenes")
+        session.wait_for(lambda: len(held) == 1, "the second scene asked for")
+        setting(False)
+        session.wait_for(lambda: card.count() == 0, "the card gone")
+        setting(True)
+        ended("Stopped: 1 of 2 scenes read. What was ranked is kept.")
+
+        _press(session, "Rank 1 of 2 scenes")
+        session.wait_for(lambda: len(held) == 2, "that scene asked for again")
+        page.locator("#scene-id").click()
+        page.locator("[role=option]", has_text="Live ROS 2 session").click()
+        session.wait_status("live:ros2 at")
+        session.wait_for(lambda: card.count() == 0, "no card on the live session")
+        session.choose_scene(SCENE_NEAR)
+        ended("Stopped: 0 of 1 scene read. What was ranked is kept.")
         assert session.errors == [], session.errors
     finally:
         page.close()

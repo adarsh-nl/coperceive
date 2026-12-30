@@ -38,6 +38,7 @@ from coperceive.models.spec import Manifest, load_manifest, parse_manifest, sele
 from coperceive.repro.experiment import (
     Binding,
     BindingRef,
+    Capture,
     Estimate,
     EstimateModel,
     Flags,
@@ -369,6 +370,21 @@ def test_the_selection_and_the_flags_are_recorded_as_given(roots: Roots, tmp_pat
         frame_timeout_s=2.5,
         run_timeout_s=600.0,
     )
+
+
+@pytest.mark.parametrize("budget", [None, 500000])
+def test_feature_capture_is_recorded_only_for_a_job_that_asks_for_it(
+    roots: Roots, tmp_path: Path, budget: int | None
+) -> None:
+    plain = json.loads(str(_plan(roots, tmp_path).job_spec))
+    assert "capture" not in plain["flags"]  # a job spec written before the key keeps its bytes
+    plan = _plan(roots, tmp_path, capture_features=True, capture_max_bytes=budget)
+    job = _job(plan)
+    assert job.flags.capture == Capture(max_bytes=budget)
+    assert json.loads(str(plan.job_spec))["flags"]["capture"] == {"max_bytes": budget}
+    (line,) = [line for line in plan.script.splitlines() if " -m coperceive model run " in line]
+    tail = " --capture-features" + ("" if budget is None else f" --capture-max-bytes {budget}")
+    assert line.endswith(tail), line
 
 
 # -- the estimate: what the script's opening comment is written from --------------------------

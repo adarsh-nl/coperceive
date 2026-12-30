@@ -26,12 +26,22 @@ const NO_PROBLEMS: ExportProblems = { params: {} };
 
 type Props = { sceneId: string; open: PatchHistory; names: ReadonlyMap<string, string>; token: string };
 
-/** Export labels… of Edit boxes: the button, and its dialog while that is open. */
-export default function LabelExportPanel(props: Props) {
+/** Export labels… of Edit boxes: the button, and its dialog while that is open. Like the card's
+ *  other buttons it waits while a change, or a patch to open, is on its way (`busy`): another
+ *  patch would take the dialog away. */
+export default function LabelExportPanel({ busy, ...props }: Props & { busy: boolean }) {
   const [shown, setShown] = useState(false);
   return (
     <div className="edit-actions">
-      <button type="button" className="ghost" aria-haspopup="dialog" onClick={() => setShown(true)}>
+      <button
+        type="button"
+        className="ghost"
+        aria-haspopup="dialog"
+        aria-disabled={busy}
+        onClick={() => {
+          if (!busy) setShown(true);
+        }}
+      >
         Export labels…
       </button>
       {shown ? <LabelExportDialog {...props} onClose={() => setShown(false)} /> : null}

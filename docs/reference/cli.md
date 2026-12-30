@@ -968,7 +968,8 @@ options:
                         agent before fusion and one of the fused features, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
                         support it (OpenCOOD intermediate fusion). The run's boxes do not change,
-                        and the result cache is not read. Not with --slurm.
+                        and the result cache is not read. With --slurm the job's run line gets the
+                        option, and the maps come home with the run.
   --capture-max-bytes BYTES
                         With --capture-features: the most bytes of feature files this run may
                         store (default 268435456, 256 MiB). When it is reached capture stops at a
@@ -1328,20 +1329,28 @@ options:
 ## `coperceive experiment fetch`
 
 ```text
-usage: coperceive experiment fetch [-h] --out PATH --to DIR RUN_ID
+usage: coperceive experiment fetch [-h] --out PATH --to DIR [--predictions] [--job-id ID] RUN_ID
 
 Copies the run's small files (JSON, Parquet, logs, text) from the results folder its job script
 names (a training's: its run folder) to <to>/<run_id>/ and writes run-record.json (the run block
 of a capsule), experiment.json and, for a model run, job.json beside them. A run whose job has not
-ended is refused with its state; files are never written over.
+ended is refused with its state; files are never written over. With the run id of a grid, it does
+this for every cell whose task has completed, from <out>/<cell run id>/ to <to>/<cell run id>/,
+and says for each cell whether it was fetched, was already there, is not finished or failed. Run
+it again to fetch the cells that end later; a file that differs from the run's is named and kept.
 
 positional arguments:
-  RUN_ID      The run id that submit printed.
+  RUN_ID         The run id that submit printed, or the run id of a grid.
 
 options:
   -h, --help  show this help message and exit
   --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
   --to DIR  Folder to copy the run into (a leading ~ is expanded).
+  --predictions  For a grid: also copy each cell's predicted boxes (boxes.parquet), which are left
+                 out otherwise. The fetch of one run always copies them.
+  --job-id ID  For a grid whose script you submitted by hand, so that its record has no job
+                 number: the number sbatch printed. The cells then come without job.json, unless
+                 you put that number into the record.
 ```
 
 ## `coperceive experiment grid`
@@ -1805,8 +1814,8 @@ options:
                         the run has no job spec. Nothing is written when the capsule fails its own
                         check.
   --job-spec JOB_SPEC  With --capsule: the job spec, when it is not
-                        PREDICTIONS/.slurm/RUN_ID.job.json. The scenes listing is read from beside
-                        it.
+                        PREDICTIONS/.slurm/RUN_ID.job.json (for a task of a job array, that
+                        array's own file there). The scenes listing is read from beside it.
   --checkpoint CHECKPOINT
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
@@ -1814,9 +1823,11 @@ options:
   --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
                         the desktop app submitted, or one planned before job specs existed), write
                         the capsule with job set to null instead of refusing. Such a capsule
-                        describes the run and cannot be run again. --time-limit, --gpus and
-                        --memory then record the scheduler request; a job spec that is there is
-                        still used and its request wins.
+                        describes the run and cannot be run again. The same holds for a task of a
+                        job array whose files cannot be shown to be the ones that ran: the array
+                        kept no job specs, was planned again since, or its record is gone or holds
+                        no job number. --time-limit, --gpus and --memory then record the scheduler
+                        request; a job spec that is there is still used and its request wins.
 ```
 
 ## `coperceive repro check`
@@ -1849,8 +1860,9 @@ capsule records with --bind, compare the fingerprints it records of the job's in
 bound files before anything is written (the plugin manifest, the checkpoint's sha256 and md5, the
 scenes listing and dataset file, the evaluation preset and config, the coperceive commit), and
 render the job as coperceive model run --slurm does, with the time limit and its estimate taken
-from the capsule. The same bindings and the same run id give the same script, byte for byte. It is
-for running a model's job again on the cluster; coperceive export rerun is something else: it
+from the capsule. The same bindings and the same run id give the same script, byte for byte. The
+capsule of a run that was one task of a job array gives a single job that runs that one cell. It
+is for running a model's job again on the cluster; coperceive export rerun is something else: it
 writes a file for the Rerun viewer.
 
 positional arguments:
@@ -2027,8 +2039,8 @@ options:
                         line for that cell says which value does not and what to change.
   --slurm-array  With --slurm: emit one job array over the cells instead of one sbatch per
                         cell, and print its limits first. Each task reads its cell from a task map
-                        beside the script. A job array gets no job spec: that format describes one
-                        run.
+                        beside the script. The cells' job specs go into one file beside it, for
+                        the capsules of their runs (coperceive repro export --capsule).
   --slurm-array-limit N
                         With --slurm-array: how many cells run at once; default 1, at most 8.
   --submit  With --slurm-array: also sbatch the array and record its job id.

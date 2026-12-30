@@ -454,6 +454,22 @@ def test_a_fault_spec_beside_imported_boxes_is_not_contradicted(
     assert _run(scenes).skipped == ("coop", "coop2")
 
 
+def test_a_job_that_only_skips_imported_boxes_is_not_recorded_as_their_maker(
+    scenes: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(scenes)
+    path = _out(scenes) / "r1" / "run.json"
+    document = cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+    del document["provenance"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setenv("SLURM_JOB_ID", "6000")
+    monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "6000")
+    monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "1")
+    assert _run(scenes).skipped == ("coop", "coop2")
+    after = _provenance(scenes)
+    assert after["slurm_job_id"] is None and "slurm_array" not in after
+
+
 @pytest.mark.parametrize("slurm", [False, True])
 def test_another_model_on_a_finished_run_id_is_refused_and_changes_nothing(
     scenes: Path, capsys: pytest.CaptureFixture[str], slurm: bool

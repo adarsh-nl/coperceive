@@ -15,6 +15,7 @@ from typing import cast
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import ConfigError, load_config
 from coperceive.evaluation.presets import reference_line
+from coperceive.models.array_jobs import jobs_lines
 from coperceive.models.batch import BatchError
 from coperceive.models.cache import CacheError
 from coperceive.models.commands import add_repair_arguments, repair_selection
@@ -171,7 +172,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=(
             "With --slurm: emit one job array over the cells instead of one sbatch per cell, "
             "and print its limits first. Each task reads its cell from a task map beside the "
-            "script. A job array gets no job spec: that format describes one run."
+            "script. The cells' job specs go into one file beside it, for the capsules of "
+            "their runs (coperceive repro export --capsule)."
         ),
     )
     sweep.add_argument(
@@ -357,6 +359,9 @@ def _emit_array(options: SweepOptions, *, submit: bool) -> None:
         print(f"{'wrote' if earlier is None else 'kept'} {path}")
     # The script as it is on disk: for a kept array that is the one that was submitted.
     print(paths[0].read_text(encoding="utf-8"), end="")
+    if earlier is None and emission.plan.array is not None:
+        for line in jobs_lines(options.out, options.run_id, emission.plan.array):
+            print(line)
     cells = emission.limits.cells
     if submit:
         # The id is on the screen before the record is written: see submit_array.

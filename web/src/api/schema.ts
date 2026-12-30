@@ -636,6 +636,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/review-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Review Progress
+         * @description One scene of the list of scenes to review: the score and the counts that
+         *     ``coperceive patches queue`` gives for it, with the patch ``patch_id`` applied where
+         *     the scene has one. The scene is read from disk; the open scene stays as it is.
+         */
+        get: operations["scene_review_progress_api_scenes__scene_id__review_progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/review-basis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Review Basis
+         * @description What the numbers of ``review-progress`` depend on now, without reading a table.
+         */
+        get: operations["scene_review_basis_api_scenes__scene_id__review_basis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/patches/{patch_id}/copies": {
         parameters: {
             query?: never;
@@ -839,6 +881,48 @@ export interface paths {
          *     values of ``coperceive eval contribution report --csv``, with LF line ends.
          */
         get: operations["run_contribution_csv_api_runs__run_id__contribution_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/predictions/{run_id}/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Feature Index
+         * @description The run's feature maps for this scene (``model run --capture-features``): which
+         *     samples have one, why they stop, and where each frame's planes lie in the world.
+         */
+        get: operations["scene_feature_index_api_scenes__scene_id__predictions__run_id__features_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scenes/{scene_id}/predictions/{run_id}/features/{time_us}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Feature Planes
+         * @description One frame's planes as bytes, in the order the index lists them, one byte per cell
+         *     row by row; checked against the frame's own index before it is sent.
+         */
+        get: operations["scene_feature_planes_api_scenes__scene_id__predictions__run_id__features__time_us__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2293,6 +2377,75 @@ export interface components {
             /** Modalities */
             modalities: string[] | null;
         };
+        /** FeatureFrameView */
+        FeatureFrameView: {
+            /** Time Us */
+            time_us: number;
+            /** Agent Id */
+            agent_id: string;
+            /** Corners */
+            corners: number[][];
+            /** Planes */
+            planes: components["schemas"]["FeaturePlaneView"][];
+            /** Bytes */
+            bytes: number;
+        };
+        /** FeatureIndexView */
+        FeatureIndexView: {
+            /**
+             * Format
+             * @constant
+             */
+            format: "coperceive-feature-view";
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: 1;
+            /** Run Id */
+            run_id: string;
+            /** Scene Id */
+            scene_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "complete" | "partial" | "unavailable" | "not_captured";
+            /** Stop */
+            stop: ("budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture") | null;
+            /** Reason */
+            reason: string | null;
+            /** Max Bytes */
+            max_bytes: number | null;
+            /** Model Class */
+            model_class: string | null;
+            /** Agent Layer */
+            agent_layer: string | null;
+            /** Fused Layer */
+            fused_layer: string | null;
+            /** Frames */
+            frames: components["schemas"]["FeatureFrameView"][];
+        };
+        /** FeaturePlaneView */
+        FeaturePlaneView: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "agent" | "fused";
+            /** Agent Id */
+            agent_id: string | null;
+            /** Rows */
+            rows: number;
+            /** Cols */
+            cols: number;
+            /** Scale */
+            scale: number;
+            /** Non Finite */
+            non_finite: number;
+            /** Offset */
+            offset: number;
+        };
         /** GeometryRecord */
         GeometryRecord: {
             /** Time Us */
@@ -2509,6 +2662,51 @@ export interface components {
             /** Params */
             params: components["schemas"]["LabelExportParam"][];
             run: components["schemas"]["LabelExportRun"] | null;
+        };
+        /**
+         * LibraryBasis
+         * @description What the numbers of one scene of the list were made from, as digests: the scene's
+         *     files, the file of the patch asked for (null when none was) and the thresholds. A part
+         *     that differs now says that the numbers are out of date, and why.
+         */
+        LibraryBasis: {
+            /** Scene */
+            scene: string;
+            /** Patch */
+            patch: string | null;
+            /** Thresholds */
+            thresholds: string;
+        };
+        /**
+         * LibraryScene
+         * @description One scene of the list of scenes to review, with the numbers of ``coperceive patches
+         *     queue``. ``patch_id`` is the patch they are for: ``asked_patch_id`` where the scene has a
+         *     patch of that id, else null (the boxes as stored). ``error`` says why a scene has no
+         *     numbers. With ``agents_with_boxes`` below 2 there was nothing to compare.
+         */
+        LibraryScene: {
+            /** Directory */
+            directory: string;
+            /** Asked Patch Id */
+            asked_patch_id: string | null;
+            /** Error */
+            error: string | null;
+            /** Patch Id */
+            patch_id: string | null;
+            /** Log Entries */
+            log_entries: number;
+            /** Agents With Boxes */
+            agents_with_boxes: number;
+            /** Score */
+            score: number | null;
+            /** Stored Score */
+            stored_score: number | null;
+            progress: components["schemas"]["PatchQueueProgress"] | null;
+            /** Thresholds */
+            thresholds: {
+                [key: string]: number;
+            };
+            basis: components["schemas"]["LibraryBasis"];
         };
         /** LiveAgent */
         LiveAgent: {
@@ -5089,6 +5287,72 @@ export interface operations {
             };
         };
     };
+    scene_review_progress_api_scenes__scene_id__review_progress_get: {
+        parameters: {
+            query?: {
+                patch_id?: string | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryScene"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_review_basis_api_scenes__scene_id__review_basis_get: {
+        parameters: {
+            query?: {
+                patch_id?: string | null;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryBasis"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     plan_box_copies_api_scenes__scene_id__patches__patch_id__copies_get: {
         parameters: {
             query: {
@@ -5538,6 +5802,71 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_feature_index_api_scenes__scene_id__predictions__run_id__features_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureIndexView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_feature_planes_api_scenes__scene_id__predictions__run_id__features__time_us__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                run_id: string;
+                time_us: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Validation Error */

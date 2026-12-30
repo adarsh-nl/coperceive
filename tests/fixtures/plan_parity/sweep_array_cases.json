@@ -4,7 +4,7 @@
     "The desktop app renders the command coperceive robustness sweep <definition> ... --slurm --slurm-array (src-tauri/src/sweep_array.rs, sweep_argv), and the cluster's own coperceive writes the array's script, task map and record from it. app_argv is that command for request on profile: the Rust test in sweep_array.rs holds the renderer to it, word for word, and to app_argv plus --submit for the submission.",
     "tests/test_sweep_array_app_parity.py runs app_argv (without the profile's coperceive command) and the same sweep as a user types it, with definition_yaml in a sweep file, on synthetic scenes: the script, the task map, the record, the staging list and every printed line must be byte for byte the same, and limits_lines must be the three lines both print first. The Rust test reads those lines with the app's own parser.",
     "The paths are logical: /data/... is a folder of the test, the manifest is tests/fake_model_plugin/model.yaml. No case is submitted to a scheduler; the submission runs a stand-in sbatch.",
-    "An array case has no entry in rerun_cases.json: a job array writes no job spec, so no capsule can hold it (see the note there)."
+    "An array case has no entry in rerun_cases.json: a capsule describes one run, never a whole array. The rerun of one cell is held by array_cell_cases.json (see the note there)."
   ],
   "manifest": "/data/code/fake_model_plugin/model.yaml",
   "profile": {

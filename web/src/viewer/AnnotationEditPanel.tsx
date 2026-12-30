@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import {
   addEdit,
   addFieldsFor,
@@ -29,18 +29,26 @@ import {
 } from "./annotationEdit";
 import { appendEdit, appendStep, listPatches, readHistory, startPatch, type Answer } from "./annotationApi";
 import Field from "./AnnotationField";
+import AnnotationLibraryPanel from "./AnnotationLibraryPanel";
 import AnnotationPropagatePanel from "./AnnotationPropagatePanel";
 import AnnotationQueuePanel from "./AnnotationQueuePanel";
 import AnnotationSuggestPanel from "./AnnotationSuggestPanel";
 import type { FrameSource } from "./cache";
+import { boxName, isRefused, lateText, outdatedText, typedLeft, typedText, type Form, type Typed, type Wanted } from "./cardHandover";
 import { toPick, type PickRecord } from "./inspect";
 import LabelExportPanel from "./LabelExportPanel";
+import { noPatchText } from "./libraryRanking";
 import type { RunInfo } from "./predictionTypes";
+import type { SceneLibrary } from "./sceneLibrary";
 import type { FrameDocument, SceneSummary } from "./types";
+import { goToViewLocation } from "./viewLocation";
 import "./annotationEdit.css";
 
 type Props = {
   sceneId: string;
+  /** What the cards of the library's scenes share, and the scenes the viewer can show. */
+  library: SceneLibrary;
+  scenes: readonly string[];
   /** The drawn frame of this scene (patched while a patch is open), or null while none is. */
   frame: FrameDocument | null;
   agents: SceneSummary["agents"];
@@ -67,8 +75,6 @@ type Props = {
 };
 
 type Message = { kind: "error" | "conflict" | "done"; text: string };
-/** The fields of the selected box, for the box and sample named by `signature`. */
-type Form = { signature: string; fields: BoxFields; initial: BoxFields; errors: FieldErrors };
 type ListLoad = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; list: PatchList };
 
 const CENTRE_FIELDS = [
@@ -133,17 +139,29 @@ function BoxInputs<F extends BoxFields>({
 }
 
 /**
- * Edit boxes (Settings → Viewer → Edit boxes): once shown, open or start an annotation patch
- * of the scene, change the selected box's centre, size, yaw or class, add or delete a box, go
- * through where the agents disagree, copy a box to the other agents, fill a track between
- * keyframes, accept boxes a run predicted, export the labels, undo and redo, and read the
- * patch's history. The card starts closed and asks the server for nothing until it is shown. Every
- * change is one step that the app's server appends to the patch file for the log the viewer last
- * read; the scene and the dataset are never changed.
+ * Edit boxes (Settings → Viewer → Edit boxes): once shown, rank the library's scenes by how much
+ * the agents disagree and open one, open or start an annotation patch of the scene, change the
+ * selected box's centre, size, yaw or class, add or delete a box, go through where the agents
+ * disagree, copy a box to the other agents, fill a track between keyframes, accept boxes a run
+ * predicted, export the labels, undo and redo, and read the patch's history. The card starts
+ * closed and asks the server for nothing until it is shown. Every change is one step that the
+ * app's server appends to the patch file for the log the viewer last read; the scene and the
+ * dataset are never changed.
  */
 export default function AnnotationEditPanel(props: Props) {
-  const { sceneId, frame, agents, times, names, runs, runNote, shownRun, pick, token, onPick, onSource, onPause, onJump, playheadUs } = props;
-  const [shown, setShown] = useState(false);
+  const { sceneId, library, scenes, frame, agents, times, names, runs, runNote, shownRun, pick, token, onPick: pickInViewer, onSource, onPause, onJump, playheadUs } = props;
+  const { ranking, handover } = library;
+  const notices = useSyncExternalStore(handover.subscribe, handover.notices);
+  // The card of the next scene is shown or closed as this one is.
+  const shown = useSyncExternalStore(handover.subscribe, handover.isShown);
+  // False once the scene was left: an answer that comes later must not touch the next one.
+  const alive = useRef(false);
+  const onPick = useCallback(
+    (made: PickRecord | null) => {
+      if (alive.current) pickInViewer(made);
+    },
+    [pickInViewer],
+  );
   // The answer to list request `n`; a newer request shows "Reading" until its answer arrives.
   const [answered, setAnswered] = useState<{ n: number; load: ListLoad } | null>(null);
   const [asked, setAsked] = useState(0);
@@ -155,6 +173,7 @@ export default function AnnotationEditPanel(props: Props) {
   const [note, setNote] = useState("");
   const [form, setForm] = useState<Form | null>(null);
   const [adding, setAdding] = useState<AddFields | null>(null);
+  const [queueOn, setQueueOn] = useState(false);
   const [addErrors, setAddErrors] = useState<FieldErrors>({});
   // The edit key of the box this card chose (its list, or a box just added), with the pick it
   // made: it names exactly one box, even among boxes that share a track id.
@@ -204,17 +223,42 @@ export default function AnnotationEditPanel(props: Props) {
     onSource(openId === null ? null : { sceneId, patchId: openId, revision: String(openEntries) });
   }, [onSource, openId, openEntries, sceneId]);
   useEffect(() => () => onSource(null), [onSource]);
+  // The list's numbers for another state of this patch are out of date.
+  useEffect(() => {
+    if (openId !== null) ranking.noteHistory(sceneId, openId, openEntries);
+  }, [ranking, sceneId, openId, openEntries]);
+
+  // What was typed and not applied stays with the patch when the scene is left.
+  const typed = useRef<{ patchId: string; left: Typed | null } | null>(null);
+  useEffect(() => {
+    typed.current = openId === null ? null : { patchId: openId, left: typedLeft(note, form, adding) };
+  });
+  useEffect(() => {
+    alive.current = true;
+    handover.arrived(sceneId);
+    return () => {
+      alive.current = false;
+      if (typed.current) handover.keepTyped(sceneId, typed.current.patchId, typed.current.left);
+    };
+  }, [handover, sceneId]);
+  /** A change was written: when its scene was left meanwhile, it is not kept as typed. */
+  const applied = (part: "form" | "adding" | null) => {
+    if (open && !alive.current) handover.applied(sceneId, open.patch_id, part);
+  };
 
   // The selected box is the one the 3D view highlights, or the one this card chose by its key.
   // Its fields start from its drawn values each time the box or the sample changes.
   const selectedAt = frame && pick ? selectedIndex(frame, pick, chosen && chosen.pick === pick ? chosen.key : null) : null;
   const selected = frame && selectedAt !== null ? (frame.boxes[selectedAt] ?? null) : null;
   const signature = selected && frame ? JSON.stringify([frame.time_us, selected]) : "";
+  const boxId = selected && frame ? boxName(frame.time_us, selected.agent_id, editKeyText(selected)) : "";
   const fresh = selected ? fieldsOf(selected) : null;
   const current: Form | null =
-    form && form.signature === signature ? form : fresh ? { signature, fields: fresh, initial: fresh, errors: {} } : null;
+    form && form.signature === signature ? form : fresh ? { box: boxId, signature, fields: fresh, initial: fresh, errors: {} } : null;
   const fields = current?.fields ?? null;
   const errors = current?.errors ?? {};
+  // Not while a change is on its way: the box is then drawn with the first of several values.
+  const outdated = busy ? null : outdatedText(form, boxId, signature);
   const setFields = (next: BoxFields) => {
     if (current) setForm({ ...current, fields: next });
   };
@@ -253,6 +297,22 @@ export default function AnnotationEditPanel(props: Props) {
     [frame],
   );
 
+  /** The patch has another log than the one last read: read it again and say so. */
+  const readAgain = async (detail: string): Promise<void> => {
+    if (!open || !alive.current) return;
+    const again = await readHistory(sceneId, open.patch_id, token);
+    if (!alive.current) return;
+    if (again.ok) setOpen(again.body);
+    if (pick && !pick.trackId) onPick(null);
+    setMessage({ kind: "conflict", text: conflictText(detail, again.ok ? null : again.message) });
+  };
+
+  /** A change or a new patch failed. The list's numbers can be old all the same: it was written
+   *  without an answer, or another program changed the patch. */
+  const recheck = ({ status }: { status: number }) => {
+    if (ranking.snapshot().shown && (status === 409 || !isRefused(status))) void ranking.check(token);
+  };
+
   /** Append, with the log length last read; a 409 reads the history again and says so. */
   const change = async (
     send: (expected: number) => Promise<Answer<PatchHistory>>,
@@ -260,17 +320,15 @@ export default function AnnotationEditPanel(props: Props) {
     if (!open) return null;
     const answer = await send(open.entries);
     if (answer.ok) {
+      ranking.noteHistory(sceneId, open.patch_id, answer.body.entries);
       setOpen(answer.body);
       return answer.body;
     }
-    if (answer.status === 409) {
-      const again = await readHistory(sceneId, open.patch_id, token);
-      if (again.ok) setOpen(again.body);
-      if (pick && !pick.trackId) onPick(null);
-      setMessage({ kind: "conflict", text: conflictText(answer.message, again.ok ? null : again.message) });
-    } else {
-      setMessage({ kind: "error", text: answer.message });
-    }
+    recheck(answer);
+    if (answer.status === 409) await readAgain(answer.message);
+    else setMessage({ kind: "error", text: answer.message });
+    // The scene was left before the answer, or before the patch was read again.
+    if (!alive.current) handover.notice(lateText("change", sceneId, open.patch_id, answer));
     return null;
   };
 
@@ -286,16 +344,89 @@ export default function AnnotationEditPanel(props: Props) {
     }
   };
 
+  /** Show the patch just read, with what was typed for it before. Another open patch keeps
+   *  what was typed for it. */
+  const enter = (body: PatchHistory): Typed | null => {
+    const switched = open !== null && open.patch_id !== body.patch_id;
+    if (switched) handover.keepTyped(sceneId, open.patch_id, typed.current?.left ?? null);
+    const kept = handover.takeTyped(sceneId, body.patch_id);
+    if (kept || switched) {
+      setNote(kept?.note ?? "");
+      setForm(kept?.form ?? null);
+      setAdding(kept?.adding ?? null);
+      setAddErrors({});
+      setLacking(null);
+    }
+    setOpen(body);
+    return kept;
+  };
+
   const openPatch = (patchId: string) =>
     void run(async () => {
       const answer = await readHistory(sceneId, patchId, token);
+      if (!alive.current) return;
       if (answer.ok) {
-        setOpen(answer.body);
+        const kept = enter(answer.body);
         focusNext.current = "list";
+        if (kept) setMessage({ kind: "done", text: typedText(kept) });
       } else {
         setMessage({ kind: "error", text: answer.message });
       }
     });
+
+  /** What the list of scenes asked for, now that its scene is on screen: its patch with the
+   *  queue, or only the scene. No patch is started. */
+  const openListed = ({ patchId, said, suggestedId }: Wanted) => {
+    const openNone = (why: string) => {
+      if (newId === "") setNewId(suggestedId);
+      focusNext.current = "head";
+      const has = suggestedId === "" ? "is on screen already" : `has no patch ${suggestedId}`;
+      setMessage({ kind: "done", text: openId === null ? why : `Scene ${sceneId} ${has}, and its patch ${openId} stays open.` });
+    };
+    if (patchId === null) {
+      openNone(said);
+      return;
+    }
+    if (patchId === openId) {
+      setQueueOn(true);
+      focusNext.current = "head";
+      setMessage({ kind: "done", text: said });
+      return;
+    }
+    void run(async () => {
+      const answer = await readHistory(sceneId, patchId, token);
+      if (!alive.current) return;
+      if (!answer.ok && answer.status === 404) {
+        openNone(noPatchText(sceneId, patchId));
+        void ranking.check(token); // its line may still say that the scene has the patch
+        return;
+      }
+      if (!answer.ok) {
+        focusNext.current = "head";
+        setMessage({ kind: "error", text: `Scene ${sceneId} is on screen, but patch ${patchId} was not opened: ${answer.message}` });
+        return;
+      }
+      const kept = enter(answer.body);
+      setQueueOn(true);
+      focusNext.current = "head";
+      setMessage({ kind: "done", text: kept ? `${said} ${typedText(kept)}` : said });
+    });
+  };
+  useEffect(() => {
+    const wanted = handover.take(sceneId);
+    // After this effect, not inside it: opening sets this panel's state.
+    if (wanted) queueMicrotask(() => openListed(wanted));
+  });
+  const openScene = (wanted: Wanted) => {
+    if (busy) return;
+    onPause();
+    if (wanted.sceneId === sceneId) {
+      openListed(wanted);
+      return;
+    }
+    handover.want(wanted);
+    goToViewLocation({ scene: wanted.sceneId });
+  };
 
   const start = (event: FormEvent) => {
     event.preventDefault();
@@ -305,7 +436,11 @@ export default function AnnotationEditPanel(props: Props) {
     if (problem) return;
     void run(async () => {
       const answer = await startPatch(sceneId, newId, token);
-      if (answer.ok) {
+      if (!answer.ok) recheck(answer);
+      if (!answer.ok && !alive.current) {
+        handover.notice(lateText("start", sceneId, newId, answer));
+      } else if (answer.ok) {
+        ranking.noteHistory(sceneId, answer.body.patch_id, answer.body.entries);
         setOpen(answer.body);
         focusNext.current = "list";
         setNewId("");
@@ -324,7 +459,9 @@ export default function AnnotationEditPanel(props: Props) {
     for (const edit of edits) {
       const body = await change(() => appendEdit(sceneId, open.patch_id, edit, expected, token));
       if (!body) {
-        if (written > 0) {
+        if (written > 0 && !alive.current) {
+          handover.notice(`${written} of the ${edits.length} changes made there together were written before that one.`);
+        } else if (written > 0) {
           setMessage((current) => ({
             kind: current?.kind ?? "error",
             text: `${written} of ${edits.length} changes were written before this one. ${current?.text ?? ""}`,
@@ -335,6 +472,7 @@ export default function AnnotationEditPanel(props: Props) {
       written += 1;
       expected = body.entries;
     }
+    applied("form");
     // Nothing is left to apply until the box is drawn again with the new values.
     setForm((kept) => (kept ? { ...kept, initial: kept.fields } : kept));
     setNote("");
@@ -360,8 +498,10 @@ export default function AnnotationEditPanel(props: Props) {
     if (!edit) return;
     void run(async () => {
       if (await change((expected) => appendEdit(sceneId, open?.patch_id ?? "", edit, expected, token))) {
+        applied("form");
         focusNext.current = "list";
         choose(null);
+        setForm(null); // what was typed for the deleted box is not kept for later
         setNote("");
         setMessage({ kind: "done", text: "Deleted the box. Undo puts it back." });
       }
@@ -378,6 +518,7 @@ export default function AnnotationEditPanel(props: Props) {
     void run(async () => {
       const body = await change((expected) => appendEdit(sceneId, open?.patch_id ?? "", edit, expected, token));
       if (body) {
+        applied("adding");
         focusNext.current = "list";
         setAdding(null);
         setNote("");
@@ -409,6 +550,7 @@ export default function AnnotationEditPanel(props: Props) {
   };
 
   const onDone = (text: string) => {
+    applied(null);
     setNote("");
     setMessage({ kind: "done", text });
   };
@@ -470,7 +612,8 @@ export default function AnnotationEditPanel(props: Props) {
     const redoText = stepText(open, "redo");
     const fieldsReady = selected && fields && frame && !identicalRow(frame, selected);
     body = (
-      <>
+      // Another patch is another set of plans, lists and fields.
+      <Fragment key={open.patch_id}>
         <p className="edit-summary">
           Patch <strong>{open.patch_id}</strong>: {patchSummary(open)} The 3D view shows the boxes with this patch applied.
         </p>
@@ -491,6 +634,8 @@ export default function AnnotationEditPanel(props: Props) {
         <AnnotationQueuePanel
           sceneId={sceneId}
           open={open}
+          on={queueOn}
+          onShow={setQueueOn}
           frame={frame}
           times={times}
           playheadUs={playheadUs}
@@ -532,6 +677,7 @@ export default function AnnotationEditPanel(props: Props) {
         ) : null}
         {fieldsReady && fields ? (
           <form className="edit-form" aria-label="Selected box" onSubmit={apply} noValidate>
+            {outdated ? <p className="edit-message">{outdated}</p> : null}
             <BoxInputs fields={fields} errors={errors} onChange={setFields} />
             <div className="edit-actions">
               <button type="submit" className="ghost" aria-disabled={busy}>
@@ -608,6 +754,7 @@ export default function AnnotationEditPanel(props: Props) {
           run={run}
           change={change}
           onDone={onDone}
+          onBehind={readAgain}
           onError={onError}
         />
         <AnnotationSuggestPanel
@@ -625,9 +772,10 @@ export default function AnnotationEditPanel(props: Props) {
           run={run}
           change={change}
           onDone={onDone}
+          onBehind={readAgain}
           onError={onError}
         />
-        <LabelExportPanel sceneId={sceneId} open={open} names={names} token={token} />
+        <LabelExportPanel sceneId={sceneId} open={open} names={names} token={token} busy={busy} />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
         {/* A stop of its own for Tab: a long history scrolls and holds no control. */}
@@ -641,7 +789,7 @@ export default function AnnotationEditPanel(props: Props) {
             </li>
           ))}
         </ol>
-      </>
+      </Fragment>
     );
   }
 
@@ -657,7 +805,12 @@ export default function AnnotationEditPanel(props: Props) {
             onClick={() => {
               if (busy) return;
               focusNext.current = "head";
+              // What was typed for this patch is back when it is opened again.
+              handover.keepTyped(sceneId, open.patch_id, typedLeft(note, form, adding));
+              setNote("");
+              setForm(null);
               setOpen(null);
+              setQueueOn(false);
               setAdding(null);
               setAsked((count) => count + 1);
             }}
@@ -671,7 +824,9 @@ export default function AnnotationEditPanel(props: Props) {
             aria-expanded={shown}
             onClick={() => {
               setMessage(null);
-              setShown((current) => !current);
+              handover.show(!shown);
+              // Nothing looked after the list of scenes while the card was closed.
+              if (!shown && ranking.snapshot().shown) void ranking.check(token);
             }}
           >
             {shown ? "Hide" : "Show"}
@@ -684,7 +839,36 @@ export default function AnnotationEditPanel(props: Props) {
             {message.text}
           </p>
         ) : null}
+        {notices.map((text, index) => (
+          <p key={index} className="edit-message" data-kind="error">
+            {text}
+          </p>
+        ))}
       </div>
+      {notices.length > 0 ? (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            focusNext.current = "head";
+            handover.clearNotices();
+          }}
+        >
+          Dismiss what was said about another scene
+        </button>
+      ) : null}
+      {shown || open ? (
+        <AnnotationLibraryPanel
+          ranking={ranking}
+          sceneId={sceneId}
+          scenes={scenes}
+          openId={openId}
+          unavailable={list.state === "ready" && !list.list.available}
+          busy={busy}
+          token={token}
+          onOpen={openScene}
+        />
+      ) : null}
       {body}
     </section>
   );

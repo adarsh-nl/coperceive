@@ -179,6 +179,8 @@ The server that `coperceive serve` starts reads and writes the patches of the sc
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/undo` | `{"expected_entries": 3}`, with an optional `note`: appends an `undo`. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/redo` | The same for a `redo`. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/queue` | The [review queue](#the-review-queue) of the scene with the patch applied, as `coperceive patches queue --json` gives it per scene; nothing is written. Optional: `kind=`, `unreviewed=true` and `max_entries=` (200; at most 1000). |
+| GET | `/api/scenes/{scene_id}/review-progress?patch_id=` | One scene of [Scenes to review](#scenes-to-review): `{directory, asked_patch_id, error, patch_id, log_entries, agents_with_boxes, score, stored_score, progress, thresholds, basis}`, with the numbers `coperceive patches queue` gives for it. `patch_id` in the answer is null where the scene has no patch of that id: the numbers are then for the boxes as stored. `error` is the command's reason for a scene it cannot read. |
+| GET | `/api/scenes/{scene_id}/review-basis?patch_id=` | `{scene, patch, thresholds}`: digests of what those numbers depend on now. A part that differs from the row's `basis` says that the row is out of date. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/reviews` | `{expected_entries, reviewed, kind, time_us, agent_a, agent_b, boxes, boxes_sha256, record_sha256}` as the queue listed the entry, and an optional `note`: marks it, or with `reviewed: false` takes the mark back. 409 when the queue holds it no more, or with other values; 400 when `boxes` cannot name an entry of that kind. |
 | GET | `/api/scenes/{scene_id}/patches/{patch_id}/copies?agent_id=&time_us=` | What copying one box to every other agent at its sample would add ([Copy and fill](#copy-and-fill)); nothing is written. Name the box with one of `track_id=`, `row=` or `added_by=`. `keep_track_id=true` or `false` overrides whether the copies keep the track id. |
 | POST | `/api/scenes/{scene_id}/patches/{patch_id}/copies` | `{expected_entries, agent_id, time_us, box, agents, keep_track_id}` and an optional `note`: adds the copies to the `agents` named, as one step. |
@@ -215,7 +217,7 @@ One writer at a time changes a patch file: it first creates `<patch id>.json.wri
 
 ## In the viewer
 
-The viewer's right panel has an **Edit boxes** card for the scene on screen. It starts closed: choose **Show**. To take the card away, turn off **Edit boxes** in the main window's Settings → Viewer (it is on by default).
+The viewer's right panel has an **Edit boxes** card for the scene on screen. It starts closed: choose **Show**. It then stays shown when you go to another scene, until you choose **Hide** (after **Close patch**, while a patch is open). To take the card away, turn off **Edit boxes** in the main window's Settings → Viewer (it is on by default).
 
 1. **Open a patch.** The card lists the scene's patches with their number of entries. A patch that no longer matches the scene's boxes, or that cannot be read, is listed with the reason and cannot be opened. To start one, type a patch id and choose **Start a patch** (the same as `coperceive patches new`). While a patch is open, everything the viewer draws from the scene's frames shows the scene with that patch applied: the 3D view, the scene card's counts, the Selected card, the map of agents and boxes around the selection, and the timeline's box count at each sample (read again for every sample after each change). What the server computes from the scene, such as scores, agent disagreement and payload sizes, still uses the boxes as stored. **Close patch** goes back to the scene as stored.
 2. **Choose a box**: click it in the 3D view or choose it in **Box at this sample**, which names each box by its class, track id, agent, place and key, so that two boxes with the same track id read apart. A click takes the drawn box nearest to you: where a prediction of the run chosen in the Predictions card stands in front, choose the box in the list, or hide the prediction's source in that card. The fields show the box's centre in metres in the world frame, its size in metres and its yaw in degrees, counter-clockwise about the world z axis, as the view draws it, and its class.
@@ -223,14 +225,14 @@ The viewer's right panel has an **Edit boxes** card for the scene on screen. It 
 4. **Add a box**: **Add a box…** opens a form at the sample on screen, filled with a copy of the selected box without its track id (move it), or, with no box selected, the place and heading of the scene's first agent; choose the agent the box belongs to, give the class and the size, and an optional track id. A new box is level and stored in the world frame.
 5. **Copy and fill** copies the selected box to the other agents and fills a track between two keyframes; see [Copy and fill](#copy-and-fill).
 6. **Suggestions from a run** lists the boxes a run predicted at the sample and adds the ones you accept; see [Suggestions from a run](#suggestions-from-a-run).
-7. **Review queue** lists where the agents' boxes disagree and leads to each place; see [The review queue](#the-review-queue).
+7. **Review queue** lists where the agents' boxes disagree and leads to each place; see [The review queue](#the-review-queue). **Scenes to review**, at the top of the card, does the same for the scenes of the library; see [Scenes to review](#scenes-to-review).
 8. **Undo** and **Redo** say which edit, or which edits of one step, they would act on, and append an undo or a redo to the patch (the file keeps everything; see [Undo, redo and history](#undo-redo-and-history)). The platform's undo keys are not used for this; they stay with the text fields.
 9. **Export labels…** writes the corrected label files in the dataset's own format into a new folder; see [Export from the viewer](#export-from-the-viewer).
 10. **History** lists every entry of the patch in order, the edits of one step in one line: what each edit did, with its numbers, agent and time, whether it is applied or undone (in words), each undo and redo with the edit it acted on, and the note. **Note for the next change** adds a note to the next change you make.
 
 The viewer writes nothing itself: every change is a request to the app's server, which appends one entry, or one step of entries, to the patch file with the checks above. Numbers are sent as world-frame values; for a box stored in an agent's body frame the server converts them with that agent's pose at that sample. Fields refuse what the patch format refuses (a size of 0 or less, a number that is not finite, an empty class, a class or track id over 200 characters, a note over 500, counting characters as the format does); a note or a track id of spaces only counts as none. Anything else the server refuses, such as a path in a note, is shown with the server's reason, and nothing is written.
 
-If the patch changed after the card read it (another window, a second Coperceive, or an editor), the change is refused and nothing is written. The card says so, reads the patch again and shows its history as it is now: check it, then make the change again. If that second read fails too, the card says so and that the history shown may be out of date: close the patch and open it again. A box whose stored values are identical to another box's cannot be named by any key, and the card says so instead of offering its fields. Scenes read from a cluster and opened result bundles have no patches; the card gives the reason.
+If the patch changed after the card read it (another window, a second Coperceive, or an editor), the change is refused and nothing is written. The card says so, reads the patch again and shows its history as it is now: check it, then make the change again. If that second read fails too, the card says so and that the history shown may be out of date: close the patch and open it again. Leaving a scene closes its patch in the card. What you typed there and did not apply is kept while the viewer is open on this library, and is back when you open that patch again; **Close patch** keeps it in the same way. If a box changed since you typed into its fields, the fields show its values as they are now, and the card says what you had typed. A box whose stored values are identical to another box's cannot be named by any key, and the card says so instead of offering its fields. Scenes read from a cluster and opened result bundles have no patches; the card gives the reason.
 
 ### The review queue
 
@@ -256,7 +258,26 @@ For all scenes of a folder in the order to work through them, or for a script:
 coperceive patches queue --scenes /data/demo/scenes --patch-id review-1 --unreviewed
 ```
 
-It prints the same entries, marks and order, the scene with the highest score first (`--json` for a program), with one scene id for that scene alone. `--center-m` and the other limits are those of `coperceive disagreement`; a mark made under other limits shows as stale. `--patch-id` stops with an error when no scene that could be read has a patch of that id. The viewer shows the queue of the scene on screen only. Entries are marked in the viewer; no command changes a patch's log.
+It prints the same entries, marks and order, the scene with the highest score first (`--json` for a program), with one scene id for that scene alone. `--center-m` and the other limits are those of `coperceive disagreement`; a mark made under other limits shows as stale. `--patch-id` stops with an error when no scene that could be read has a patch of that id. The viewer has the same order of scenes in [Scenes to review](#scenes-to-review). Entries are marked in the viewer; no command changes a patch's log.
+
+### Scenes to review
+
+**Show the scenes**, at the top of the **Edit boxes** card, lists the scenes of the library in the order to work through them: the highest score first, equal scores by folder name, as `coperceive patches queue` does. Nothing is compared until you ask:
+
+1. **Patch id to count with** says which patch the numbers are for. It starts with the patch that is open. Leave it empty to count the boxes as stored, without any marks.
+2. **Rank 12 scenes** reads the scenes one after another and says which one it is at. You can look at other scenes, and edit, meanwhile. **Stop** ends the run and keeps what is ranked; the button then ranks the rest. Hiding the list or the card does not stop a run.
+3. Each line says the score, how many entries are reviewed, and the patch it was counted with. A scene that has no patch of that id is counted **as stored**. A scene that cannot be compared is listed last; choose it to read why. The others go on.
+4. **Open scene**, or Enter in the list, goes to the scene, opens its patch of that id, also one that was started after the count, and shows its review queue. Where the scene has no such patch the card says so and opens none: open one of the scene's patches, or start one. The id is filled in for you, but only **Start a patch** creates it.
+
+The numbers are the command's for the same scenes and patch id, under the default limits of `coperceive disagreement`. The command also lists folders that have a `manifest.json` but no `COMPLETE.json`; the viewer does not show those scenes at all. And the command follows a scene folder that is a link to a place outside the scenes folder; the app reads nothing there, so the list says that the scene could not be compared, and why.
+
+The rows stay while the viewer is open on this library; they are not saved. A row is marked **out of date**, with the reason, when its patch changed (also by another program), when its scene was prepared again, or when the app compares with other limits. It keeps its old numbers and place until you rank again, which reads only the scenes without current numbers. Changes made outside this window are noticed when the list is shown, also with **Show** of the card, and when the window comes to the front while it is shown; during a run, when the run ends. Another patch id is another list: ranking with it starts from the beginning.
+
+What the list says in special cases:
+
+- **Fewer than two agents have boxes**: "nothing to compare", with score 0, so near the end.
+- **Scenes on a cluster, an opened result bundle, a single scene folder**: patches cannot be kept there, so the viewer ranks nothing, says why, and names the command to run on the computer that holds the scenes.
+- **A live ROS 2 session**: it has no patches, and the card is not shown while it is on screen. It is never in the list. A run stops when you open it, and keeps its rows.
 
 ### Copy and fill
 
@@ -346,7 +367,7 @@ print([row_digest(box) for box in scene.annotations if box.track_id is None][:3]
 
 `coperceive.patches.plan` holds what the viewer's copy and fill use: `copy_plan(patched, keys, agent_id, time_us, key)` and `fill_plan(patched, keys, agent_id, track_id, start_us, end_us)` give a `Plan` whose `places` each hold the box that would be added or the reason why none can be, and `plan_edits(plan)` the `add` edits to give to `append_step`.
 
-`coperceive.patches.queue` holds the review queue: `review_queue(analyse(scene, patch, DisagreementThresholds(), adapter), patch)` gives its entries, and `queue_document` the JSON of the command and the route.
+`coperceive.patches.queue` holds the review queue: `review_queue(analyse(scene, patch, DisagreementThresholds(), adapter), patch)` gives its entries, and `queue_document` the JSON of the command and the route. `folder_queue(scenes, folder, limits, patch_id=...)` does this for one folder; `coperceive patches queue` and the viewer's list of scenes both use it, the latter through `coperceive.patches.library`.
 
 `coperceive.patches.suggest` does the same for a run: `suggest(patched, keys, patch, scene, predictions_root, Ask(run_id, agent_id, source, time_us))` gives `Suggestions`, and `suggestion_edits(found, [(row, track_id)], boxes_sha256=found.boxes_sha256)` the edits of the accepted rows for `append_step`.
 

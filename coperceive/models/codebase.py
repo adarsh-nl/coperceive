@@ -207,7 +207,7 @@ BUILD_SUFFIX = ".build"
 MAX_SETUP = 200
 _SETUP = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.py")
 
-# Refusals of the build step and of the interpreter record (the CLI's own for now).
+# Refusals of the build step and of the interpreter record (shared with the app).
 BUILD_MESSAGES: Mapping[str, str] = {
     "clone_folder": "The code folder must be the clone folder that coperceive model clone "
     "printed: a full path ending in coperceive-models/<host>/<owner>/<repository>/<40-character "

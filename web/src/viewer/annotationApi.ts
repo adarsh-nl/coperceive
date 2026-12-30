@@ -10,6 +10,7 @@ import type { PatchEdit, PatchHistory, PatchList } from "./annotationEdit";
 import type { CopySource, KeyframePair, PatchPlan } from "./annotationPropagate";
 import type { PatchQueue, QueueAsk, ReviewMark } from "./annotationQueue";
 import type { Accepted, SuggestAsk, Suggestions } from "./annotationSuggest";
+import type { LibraryBasis, LibraryScene } from "./libraryRanking";
 
 /** An answer: the body, or the HTTP status (0: the server could not be reached) and the reason. */
 export type Answer<T> = { ok: true; body: T } | { ok: false; status: number; message: string };
@@ -66,6 +67,19 @@ function isQueue(value: unknown): value is PatchQueue {
   const body = value as Record<string, unknown>;
   const counted = typeof body.entries_total === "number" && typeof body.gone_total === "number";
   return counted && typeof body.progress === "object" && body.progress !== null && Array.isArray(body.entries) && Array.isArray(body.gone);
+}
+
+function isBasis(value: unknown): value is LibraryBasis {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  return typeof body.scene === "string" && typeof body.thresholds === "string";
+}
+
+function isLibraryScene(value: unknown): value is LibraryScene {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  const counted = typeof body.score === "number" && typeof body.progress === "object" && body.progress !== null;
+  return isBasis(body.basis) && typeof body.log_entries === "number" && (counted || typeof body.error === "string");
 }
 
 export async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
@@ -137,6 +151,22 @@ export function readQueue(sceneId: string, patchId: string, asked: QueueAsk, tok
 export function appendReview(sceneId: string, patchId: string, mark: ReviewMark, expected: number, token: string): Promise<Answer<PatchHistory>> {
   const body = JSON.stringify({ expected_entries: expected, ...mark });
   return ask(patchesPath(sceneId, patchId, "reviews"), { method: "POST", headers: changeHeaders(token), body }, isHistory);
+}
+
+/** A route of the list of scenes to review, which can be asked without a patch (""). */
+function libraryPath(sceneId: string, tail: string, patchId: string): string {
+  const query = patchId === "" ? "" : `?${new URLSearchParams({ patch_id: patchId })}`;
+  return `/api/scenes/${encodeURIComponent(sceneId)}/${tail}${query}`;
+}
+
+/** The score and the progress of one scene of the library. Nothing is written. */
+export function readLibraryScene(sceneId: string, patchId: string, token: string, signal: AbortSignal): Promise<Answer<LibraryScene>> {
+  return ask(libraryPath(sceneId, "review-progress", patchId), { headers: authHeaders(token), signal }, isLibraryScene);
+}
+
+/** What those numbers depend on now, to tell whether they are out of date. */
+export function readLibraryBasis(sceneId: string, patchId: string, token: string, signal: AbortSignal): Promise<Answer<LibraryBasis>> {
+  return ask(libraryPath(sceneId, "review-basis", patchId), { headers: authHeaders(token), signal }, isBasis);
 }
 
 /** What copying the box to the other agents would add; `keep` null: the server's rule for the

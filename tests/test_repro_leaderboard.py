@@ -78,8 +78,20 @@ REPORT = {
 def exported(preset_id: str = DEFAULT, *, key: str = "fusion-a", ap: float = 0.71) -> Capsule:
     """A capsule as ``repro export --capsule`` writes it, scored under a built-in preset:
     no fault, no noise, the mean AP ``ap`` at the first threshold and 0.1 less at each next,
-    one data argument and a pipeline report."""
+    one data argument and a pipeline report. The run was task 2 of a sweep's job array, so
+    every field the leaderboard form clears holds a value."""
     card = exported_fixture()
+    card["run"]["run_id"] = card["job"]["run_id"] = "fusion-a-test-0123456789"
+    card["run"]["scheduler"]["array_task_id"] = 2
+    card["job"]["script_sha256"] = None
+    card["job"]["array"] = {
+        "kind": "sweep",
+        "run_id": "fusion-a-test",
+        "task_index": 2,
+        "tasks": 4,
+        "job_id": "1000000",
+        "script_sha256": "ab" * 32,
+    }
     card["pipeline"]["arguments"] = [dict(ARGUMENT)]
     card["pipeline_report"] = json.loads(json.dumps(REPORT))
     preset = get_preset(preset_id)
