@@ -51,8 +51,9 @@ settings) is read **only to record what the checkpoint was trained with**
 never applied. The dataset's own ``__init__`` may copy the block into attributes, but upstream
 uses them only in ``retrieve_base_data`` (delay and localisation noise), which is overridden,
 so the block itself never delays or moves anything. Keys absent
-from the recorded block mean unknown, not "off". Models whose forward pass itself consumes delay or
-spatial correction (V2X-ViT/Where2comm style) are still not tested.
+from the recorded block mean unknown, not "off". A model whose forward pass itself reads the
+delay or the correction (V2X-ViT) is given those same values: no delay (or a fault spec's),
+and the identity.
 
 Ground truth is never fetched: ``params['vehicles']`` is empty, so the label generation that
 the dataset runs on a test item yields empty targets. ``COM_RANGE``, ``max_cav`` and the box
@@ -81,6 +82,8 @@ import numpy as np
 from opencood_convert import ConvertError, boxes_from_opencood
 
 SUPPORTED_FUSION = ("IntermediateFusionDataset", "EarlyFusionDataset")
+# OpenCOOD's post-processor whose predictions are bird's-eye rectangles, not 3D boxes.
+FLAT_BOX_POSTPROCESSOR = "BevPostprocessor"
 
 
 class EngineError(RuntimeError):
@@ -265,6 +268,24 @@ def _fusion_of(config: dict[str, object]) -> str:
             + ", ".join(SUPPORTED_FUSION)
         )
     return str(method)
+
+
+def _refuse_flat_boxes(config: dict[str, object]) -> None:
+    """Refuse a config whose post-processor returns bird's-eye rectangles (PIXOR's does).
+
+    Such a prediction has four ``(x, y)`` corners: no vertical position and no height. A box
+    here is three-dimensional, and the missing values are not made up. Without this check the
+    run would start and stop at its first frame with a box, after the wait for a GPU.
+    """
+    postprocess = config.get("postprocess")
+    method = postprocess.get("core_method") if isinstance(postprocess, dict) else None
+    if method == FLAT_BOX_POSTPROCESSOR:
+        raise EngineError(
+            f"the checkpoint config's postprocess.core_method is {method}: this model (for "
+            "example PIXOR) predicts bird's-eye rectangles without a height or a vertical "
+            "position, and predictions here are 3D boxes, so this plugin does not run it. Use "
+            "a checkpoint that predicts 3D boxes"
+        )
 
 
 CONFIG_LOADER_SAFE = "safe"
@@ -550,6 +571,7 @@ class OpenCOODEngine:
         self.config = config  # read by feature capture for the grid (opencood_features)
         self.fusion = _fusion_of(config)
         self.order = _order_of(config)
+        _refuse_flat_boxes(config)
         train_params = config.get("train_params")
         self.max_cav = int(
             (train_params or {}).get("max_cav", 7) if isinstance(train_params, dict) else 7

@@ -11,7 +11,7 @@ The plugin contract itself is [`docs/spec/model-plugin.md`](../../docs/spec/mode
 ## What it is
 
 - `model.yaml` — the manifest: plugin `opencood`, one entry per registered model (the
-  first, `cobevt-lidar-v2xset`, and five OPV2V-trained LiDAR models; `coperceive model list`
+  first, `cobevt-lidar-v2xset`, and twelve more LiDAR models; `coperceive model list`
   prints them, `docs/models/opencood.md` has the table), lidar input
   from every CAV, fused world-frame boxes attributed to the ego vehicle, `gpu: true`, the
   `checkpoint` option that names the archive (there is **no** default checkpoint path).
@@ -19,7 +19,8 @@ The plugin contract itself is [`docs/spec/model-plugin.md`](../../docs/spec/mode
 - `worker.py` — the protocol-1 child, run by the OpenCOOD conda environment's interpreter.
   It serves every model key of the `model.yaml` beside it, so a new model is a manifest
   entry and no code change. It reads the file of that name only: a manifest under another
-  file name is not read by the worker.
+  file name is not read by the worker. Its standard output carries protocol lines only; what
+  OpenCOOD or a model prints goes to standard error, and so to `plugin.log`.
 - `opencood_convert.py` / `opencood_batch.py` — pure schema-1 ↔ OpenCOOD conversions: the inverse of the
   ADR 0012 `diag(1, -1, 1)` reflection, OpenCOOD's `x_to_world` pose convention, both box
   formats, and the per-CAV `base_data_dict` OpenCOOD's datasets take.

@@ -335,7 +335,7 @@ over schema-1 scenes. Unlike Griffin, the checkpoint is **not pinned in the mani
 it at run time and the worker reads the checkpoint's own `config.yaml` for the architecture,
 fusion method, voxel size, anchor range, box order and score threshold.
 
-The plugin registers six LiDAR models (one trained on V2XSet, five on OPV2V; intermediate
+The plugin registers thirteen LiDAR models (three trained on V2XSet, ten on OPV2V; intermediate
 and early fusion). `coperceive model list` prints them with their dataset and fusion, the
 [OpenCOOD model page](models/opencood.md#registered-models) says what is and is not verified
 for each, and `--model <key>` chooses one (it is required, because there are several):

@@ -113,11 +113,55 @@ Either way, checkpoints without noise need neither, so the decision gates only #
 | later | 13–16 | SECOND ×4 | OPV2V | weight layout (above) |
 | not planned | 4, 5, 22–24 | CoSDH, FPVRCNN, CoBEVT camera ×2, v2vreal | — | other codebase, unbuilt ops, or camera |
 
+**What became of the "next" and "after the noise label" rows** is under
+[The second batch](#the-second-batch-2026-12-29).
+
 - **#2's train set:** "V2XSet" comes from the folder and file names. Its config's `root_dir`
   doesn't name a dataset.
 - **Unverified for every row:** whether each model's `forward` reads only what the plugin
   sends (no `time_delay`, identity correction), and the AP of any checkpoint here. Each new
   model's first plugin run on the cluster checks both.
+
+## The second batch (2026-12-29)
+
+The plugin treats all of them alike: strict weights, the safe config reader, noise-free
+frames. Status is this plugin's own run of one prepared V2XSet scene, not the review above.
+
+| # | Entry | Read from its archive | Status |
+|---|---|---|---|
+| 8 | `pointpillar-attentive-lidar-opv2v-compressed` | second model of #7's archive, `compression` 2 | @@STATUS_ATTENTIVE_COMPRESSED@@ |
+| 12 | `v2vnet-lidar-opv2v` | `config.yaml` and `eval.yaml`; the worker takes the first | @@STATUS_V2VNET@@ |
+| 17 | `voxelnet-attentive-lidar-opv2v` | shares its archive with #18 | @@STATUS_VOXELNET_ATTENTIVE@@ |
+| 18 | `voxelnet-attentive-lidar-opv2v-compressed` | `compression` 3 | @@STATUS_VOXELNET_ATTENTIVE_COMPRESSED@@ |
+| 19 | `voxelnet-early-lidar-opv2v` | early fusion | @@STATUS_VOXELNET_EARLY@@ |
+| 2 | `where2comm-lidar-v2xset` | `fully: true`: whole maps are shared, nothing is selected | @@STATUS_WHERE2COMM@@ |
+| 3 | `v2xvit-lidar-v2xset` | a folder, to be zipped by the user | @@STATUS_V2XVIT@@ |
+| 6 | none | PIXOR, early fusion, `BevPostprocessor` | not registered; @@STATUS_PIXOR@@ |
+
+- **#6 has no entry.** PIXOR's post-processor returns four `(x, y)` corners per object. A
+  prediction in Coperceive is a 3D box, so its vertical position and height would have to be
+  invented, and every 3D score would rest on them. The plugin now refuses that post-processor
+  before it builds the model; before, such a run stopped at its first frame with a box. A
+  bird's-eye prediction kind would be a change of the prediction format, not of this plugin.
+  The note in PIXOR's archive also says that its weights are not the ones of the paper.
+- **What the forward passes read** (in the code at `31ba160`). #19 reads points only; #8, #17
+  and #18 also the number of agents; #2 and #12 the pairwise transforms as well. #3 also reads
+  the delay, the agent type and the spatial correction: it is sent 0, vehicle or
+  infrastructure, and the identity.
+- **#2 prints a line while it is built.** The worker's standard output is its channel to
+  `coperceive`, and a line there that is no message ends the run. The strict-load review did
+  not show this, because it loaded the models outside the worker. The worker now keeps that
+  channel for its messages, and whatever a model prints goes to `plugin.log`, for every model.
+- **#3 as a folder.** Teaching the plugin to take folders would touch the archive hash, the
+  cache key and the staging of a job. One `zip` command does the same.
+- **#2 and #3 say it in their titles:** "trained with simulated noise". A chooser shows titles
+  and no noise record, and the choice is made before there is a run to label.
+- **Resources** are those of the first entry. VoxelNet with attentive fusion (#17, #18) builds
+  one dense grid per agent; with early fusion (#19) it builds one for the merged sweep. GPU
+  memory is measured in that run too (`docs/models/opencood.md`, "Archives of the second
+  batch").
+- **Still unverified:** AP on each model's own test split, frames with more than five agents
+  for #12, and any run of #2 or #3 under a fault spec.
 
 ## What this doesn't change
 

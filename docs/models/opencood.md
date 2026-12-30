@@ -3,7 +3,7 @@
 `plugins/opencood/` (`coperceive-opencood-model`) makes `coperceive model run opencood …`
 run an **OpenCOOD checkpoint** over Coperceive schema-1 scenes — the first model was
 `cobevt-lidar-v2xset`, CoBEVT LiDAR intermediate fusion on the V2XSet/OPV2V release layout,
-and five OPV2V-trained models are registered beside it
+and twelve more LiDAR models are registered beside it, trained on OPV2V or V2XSet
 ([Registered models](#registered-models)) —
 locally and through `model run --slurm`, writing an ordinary predictions format 1 run that
 `eval run`, `report`, `compare`, the viewer and `export bev` read unchanged.
@@ -24,11 +24,10 @@ prints the same list with each model's dataset and fusion, and `model list --jso
 to programs ([spec](../spec/model-plugin.md#cli)).
 
 Pass `--model` to `coperceive model check` as well whenever you give it a checkpoint.
-Without `--model`, `model check` goes through all six entries with the one archive you
-passed: it starts six workers that each load that archive, and it exits 1, because no
+Without `--model`, `model check` goes through every entry with the one archive you passed:
+it starts one worker per entry that each load that archive, and it exits 1, because no
 archive suits every entry (a single-model archive does not hold the default member paths of
-`pointpillar-attentive-lidar-opv2v`, and that entry's two-model archive is ambiguous for
-the other five).
+the entries of a two-model archive, and a two-model archive is ambiguous for the others).
 
 | Key (`--model`) | Model | Trained on | Fusion | OpenCOOD model | Training noise in the config | Weights load strictly | Ran end to end through this plugin |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -38,21 +37,29 @@ the other five).
 | `fcooper-lidar-opv2v` | F-Cooper on PointPillar | OPV2V | intermediate | `point_pillar_fcooper` | no block | yes | yes, on V2XSet scenes |
 | `pointpillar-attentive-lidar-opv2v` | PointPillar with attentive fusion | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | yes, on V2XSet scenes |
 | `pointpillar-early-lidar-opv2v` | PointPillar with early fusion | OPV2V | early | `point_pillar` | no block | yes | yes, on V2XSet scenes |
+| `pointpillar-attentive-lidar-opv2v-compressed` | PointPillar with attentive fusion and feature compression | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | @@STATUS_ATTENTIVE_COMPRESSED@@ |
+| `v2vnet-lidar-opv2v` | V2VNet on PointPillar | OPV2V | intermediate | `point_pillar_v2vnet` | no block | yes | @@STATUS_V2VNET@@ |
+| `voxelnet-attentive-lidar-opv2v` | VoxelNet with attentive fusion | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | @@STATUS_VOXELNET_ATTENTIVE@@ |
+| `voxelnet-attentive-lidar-opv2v-compressed` | VoxelNet with attentive fusion and feature compression | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | @@STATUS_VOXELNET_ATTENTIVE_COMPRESSED@@ |
+| `voxelnet-early-lidar-opv2v` | VoxelNet with early fusion | OPV2V | early | `voxel_net` | no block | yes | @@STATUS_VOXELNET_EARLY@@ |
+| `where2comm-lidar-v2xset` | Where2comm on PointPillar | V2XSet | intermediate | `point_pillar_where2comm` | delay 100 ms and location noise | yes | @@STATUS_WHERE2COMM@@ |
+| `v2xvit-lidar-v2xset` | V2X-ViT on PointPillar | V2XSet | intermediate | `point_pillar_transformer` | delay 100 ms and location noise | yes | @@STATUS_V2XVIT@@ |
 
 - **Where the table comes from.** The zoo design note (`docs/design/opencood-zoo.md` in the
   repository) gives the order, the train set, the strict-load result and the training-noise
   column; that the two OPV2V CoBEVT entries are the same model class as the first entry
   (which this plugin already described as `point_pillar_cobevt`, intermediate fusion);
-  F-Cooper's model name and "intermediate"; and "early fusion" for the last row. It records
-  a strict-load review of 2026-11-28 that read each checkpoint's weights and config with
-  OpenCOOD at commit `31ba160`, torch 1.12.1+cu113 and spconv-cu113 2.3.6. "Weights load
-  strictly" means `load_state_dict(strict=True)` succeeded there. It does not mean the
-  model ran.
-- **What is not in the note's text.** These were read from the archives themselves on
-  2026-12-22, when each of the five OPV2V entries was loaded strictly through this plugin
-  (OpenCOOD at the commit above) and its archive listed: the "OpenCOOD model" names of the
-  two PointPillar baselines (`point_pillar_intermediate`, `point_pillar`), which are also
-  what each run's `loaded:` line printed; that attentive fusion is an intermediate fusion
+  F-Cooper's model name and "intermediate"; and "early fusion" for
+  `pointpillar-early-lidar-opv2v`. For the last seven rows see "The second batch" below. The
+  note records a strict-load review of 2026-11-28 that read each checkpoint's weights and
+  config with OpenCOOD at commit `31ba160`, torch 1.12.1+cu113 and spconv-cu113 2.3.6.
+  "Weights load strictly" means `load_state_dict(strict=True)` succeeded there. It does not
+  mean the model ran.
+- **What is not in the note's text,** for the first six rows. These were read from the
+  archives themselves on 2026-12-22, when each of the five OPV2V entries was loaded strictly
+  through this plugin (OpenCOOD at the commit above) and its archive listed: the "OpenCOOD
+  model" names of the two PointPillar baselines (`point_pillar_intermediate`,
+  `point_pillar`), which are also what each run's `loaded:` line printed; that attentive fusion is an intermediate fusion
   (its config uses `IntermediateFusionDataset`); the compression values of the two OPV2V
   CoBEVT entries (`model.args.compression` 64 and 0); that the attentive-fusion archive
   also holds a compressed variant (`compression` 2), and both models' member paths; and the
@@ -62,18 +69,24 @@ the other five).
   archives apart. They say nothing about the V2XSet model: its title names no compression
   setting because the design note records none. Its config has `model.args.compression: 32`
   (read from the archive in the same check), so it is a compressed model too.
-- **What was run.** On 2026-12-22 each of the five OPV2V entries ran end to end through
-  this plugin (`model run`, then `eval run`) on two prepared V2XSet test scenes, 144
-  samples, on one NVIDIA A40: every run completed, wrote boxes for every sample and was
-  scored. The first entry ran the same two scenes on 2026-12-21. V2XSet scenes are not the
-  OPV2V models' test split, so those five runs show that the pieces work together (member
+- **The second batch** is the last seven rows. Their OpenCOOD model names, compression values,
+  agent limits and member paths were read from the archives. "Weights load strictly" is the
+  design note's review of 2026-11-28 for them; the last column is this plugin. The
+  [archives](#archives-of-the-second-batch) are listed below, with the checkpoint that was
+  left out, PIXOR.
+- **What was run: the first six rows.** The first entry ran end to end through this plugin
+  (`model run`, then `eval run`) on 2026-12-21, on two prepared V2XSet test scenes, 144
+  samples. On 2026-12-22 the five OPV2V entries among them ran the same two scenes, on one
+  NVIDIA A40: every run completed, wrote boxes for every sample and was scored. V2XSet scenes
+  are not the OPV2V models' test split, so those five runs show that the pieces work together (member
   choice, strict load, a forward pass on real sweeps, box conversion, scoring) and give no
   benchmark number: **AP on OPV2V is unverified for every OPV2V row.** The plugin sends
   every frame with `time_delay` 0 and an identity correction; a run that completes does not
   show that a model's output is independent of fields the plugin does not send.
 - **`model check` and these models.** The conformance check sends a small synthetic scene.
-  Its points give an empty voxel set, and the forward pass of each of the six entries then
-  fails (rule 3), while the other rules pass. Use a real scene to see a forward pass.
+  Its points give an empty voxel set, and the forward pass of each of the first six entries
+  then fails (rule 3), while the other rules pass. The check was not run for the second
+  batch. Use a real scene to see a forward pass.
 - **A key is a label.** The architecture, fusion class, voxel sizes and thresholds always
   come from the checkpoint's own `config.yaml`. The plugin does not check that the archive
   you pass is the one the key describes, so pass the matching archive. To see what a run
@@ -81,25 +94,33 @@ the other five).
   `model.core_method` and `fusion=` its dataset class, to compare with the "OpenCOOD model"
   and "Fusion" columns above (`IntermediateFusionDataset` is intermediate,
   `EarlyFusionDataset` is early). `run.json` records the key the run was given, its
-  options, the archive's MD5 and `provenance.trained_with_noise`; it does **not** record
-  the loaded model's name, so a run under the wrong key shows in `plugin.log` only.
+  options, the archive's MD5, `provenance.trained_with_noise` and the loaded model's name
+  as `provenance.loaded_model`: compare that with the "OpenCOOD model" column. The two
+  entries of a two-model archive have the same model name. There the member paths tell them
+  apart: `plugin.log` names the config and weights files that were read.
 - **Noise.** Every model is evaluated noise-free (`eval_noise: none`,
   [How the input is built](#how-the-input-is-built)), unless you ask for a fault spec with
   `--perturb` ([With a fault spec](#with-a-fault-spec)). The manifest's `trained_with_noise`
   repeats the two switches the design note records (`async`, `loc_err`), or `null` where the
-  config has no `wild_setting` block; a run's `run.json` records every allow-listed key of
-  the checkpoint it loaded, and that record is the one to trust.
+  config has no `wild_setting` block; for the two models trained with noise it holds every
+  recorded value (delay, noise strengths, seed). A run's `run.json` records every
+  allow-listed key of the checkpoint it loaded, and that record is the one to trust.
 - **Two models in one archive.** The archive reviewed for `pointpillar-attentive-lidar-opv2v`
   also holds a compressed variant, so the worker could not tell which config and weights to
   use. That entry therefore sets default values for `checkpoint_config` and
   `checkpoint_weights` ([The checkpoint](#the-checkpoint)). The weights path is the member
   the review read and the config path is the `config.yaml` beside it. Both members exist in
-  the archive as written, and the entry loaded strictly and ran with them (2026-12-22).
+  the archive as written, and the entry loaded strictly and ran with them (2026-12-22). The
+  compressed variant is now an entry of its own, and the two VoxelNet attentive-fusion
+  entries share one archive in the same way: pass the same file, and the key chooses the
+  model.
 - **Number of agents.** The configs reviewed for `fcooper-lidar-opv2v` and
   `pointpillar-attentive-lidar-opv2v` have no `train_params.max_cav`, so the plugin sends up
   to its default of 7 agents; the F-Cooper config builds its model with
   `model.args.max_cav: 5`. Whether a frame with more agents in range than that runs is
-  **unverified**.
+  **unverified**. In the second batch the attentive-fusion entries and VoxelNet with early
+  fusion have no such key either (7 agents); V2VNet's config lets the plugin send 7
+  while its model section says 5 (**unverified** above 5); Where2comm and V2X-ViT get at most 5.
 - **Adding a model** is a manifest entry only: the worker serves every key of the
   `model.yaml` beside it. Two limits:
     - The worker reads the file named `model.yaml` in its own folder and no other. A
@@ -111,6 +132,54 @@ the other five).
       it a run still works: the worker serves the one key it was started for and says so
       in its log. Any `model check` of the plugin then fails its rule 1 and names the keys
       `hello` did not list, with or without `--model`; install PyYAML in that environment.
+
+### Archives of the second batch
+
+Pass each file as its authors released it, except V2X-ViT's. Sizes are of the files that were
+read; compare yours before you trust a member path. MD5 is what `run.json` records as
+`environment.checkpoint_md5`. The peak GPU memory is the whole card's during one run of one
+scene, on the GPU named under the table.
+
+| Key | Archive | Size in bytes | MD5 | Peak GPU memory |
+| --- | --- | --- | --- | --- |
+| `pointpillar-attentive-lidar-opv2v-compressed` | `pointpillar_attentive_fusion.zip` (two models) | 45,188,266 | @@MD5_ATTENTIVE@@ | @@MEM_ATTENTIVE_COMPRESSED@@ |
+| `v2vnet-lidar-opv2v` | `pointpillar_v2vnet.zip` | 38,809,216 | @@MD5_V2VNET@@ | @@MEM_V2VNET@@ |
+| `voxelnet-attentive-lidar-opv2v` | `voxelnet_attentive_fusion.zip` (two models) | 48,300,329 | @@MD5_VOXELNET_ATTENTIVE@@ | @@MEM_VOXELNET_ATTENTIVE@@ |
+| `voxelnet-attentive-lidar-opv2v-compressed` | the same file | 48,300,329 | the same | @@MEM_VOXELNET_ATTENTIVE_COMPRESSED@@ |
+| `voxelnet-early-lidar-opv2v` | `voxelnet_early_fusion.zip` | 23,727,242 | @@MD5_VOXELNET_EARLY@@ | @@MEM_VOXELNET_EARLY@@ |
+| `where2comm-lidar-v2xset` | `point_pillar_where2comm_v2xset.zip` | 31,003,642 | @@MD5_WHERE2COMM@@ | @@MEM_WHERE2COMM@@ |
+| `v2xvit-lidar-v2xset` | a folder, not an archive: `net_epoch60.pth` | 56,839,201 | @@MD5_V2XVIT_WEIGHTS@@ (the weights file) | @@MEM_V2XVIT@@ |
+
+- **One run each.** @@RUN_SUMMARY@@ The OPV2V models ran on V2XSet scenes, which they were not
+  trained on, so their scores say nothing about the models. AP on each model's own test split
+  is **unverified**.
+- **V2X-ViT comes as a folder**, and the plugin takes one `.zip`. Make it once:
+
+    ```bash
+    zip -j v2x-vit.zip v2x-vit/config.yaml v2x-vit/net_epoch60.pth
+    ```
+
+    A zip also stores file times, so two zips of the same files can have different MD5s.
+    Runs made with different zips do not share cached results.
+- **Where2comm and V2X-ViT were trained with a simulated delay of 100 ms and location noise**
+  (standard deviation 0.2 m and, for the heading, 0.2 degrees), and OpenCOOD's own evaluation
+  applies the same noise. The plugin does not. Their runs are noise-free, `run.json` says so,
+  and the viewer labels them "noise-free (trained with delay + location noise)". **Do not
+  compare their scores with published numbers measured with that noise.**
+- **Where2comm here does not select what to share.** Its config sets `fully: true`: every
+  agent shares its whole feature map, and the selection by confidence that the method is
+  known for is off. That it was trained on V2XSet is taken from the archive's name; its config
+  names no dataset.
+- **VoxelNet needs a GPU:** OpenCOOD's VoxelNet moves tensors to the GPU itself, so
+  `--option device=cpu` cannot work. With attentive fusion it also builds one dense grid per
+  agent, so its memory grows with the number of agents. With early fusion it builds one grid
+  for the merged sweep, whatever the number of agents.
+- **PIXOR is not registered.** It predicts bird's-eye rectangles: four `(x, y)` corners, no
+  vertical position and no height. A Coperceive box is three-dimensional, and the missing
+  values are not made up. The plugin refuses its config with that reason before the model is
+  built.
+- **Licence.** The licence of these archives is **unknown**, as for the first batch. Ask their
+  authors before you publish, pass on or sell anything made with them.
 
 ## Licence
 
@@ -299,17 +368,18 @@ weight name containing `bestval`/`best`/`latest`/`epoch`. If the archive holds m
 YAML or more than one weights file, the worker's error lists the candidates and you choose with
 `--option checkpoint_config=<path inside the archive>` and
 `--option checkpoint_weights=<path inside the archive>`. A registered model can carry those
-two paths as defaults: `pointpillar-attentive-lidar-opv2v` does, because its archive holds
-two models ([Registered models](#registered-models)). `coperceive model inspect opencood`
+two paths as defaults: the attentive-fusion entries do, because each of their two archives
+holds two models ([Registered models](#registered-models)). `coperceive model inspect opencood`
 shows the defaults. If your copy of that archive is laid out differently, pass your own
 paths, or pass both options empty (`--option checkpoint_config= --option checkpoint_weights=`)
 for an archive with one model, which the worker then searches itself. A default that is not
 in the archive is an error that names the path. The worker extracts the archive
 into a **temporary directory under the run's work directory**, discovers the two files, loads
 the config and the weights into memory, deletes the extraction immediately, and logs which
-files it used (name and archive-relative path) to `<work_dir>/plugin.log`. The archive itself
-is never modified, and a multi-GB extraction does not stay under `<out>/.work` on a local run
-(in a Slurm job the temporary directory is on the job's scratch and disappears with it).
+files it used (name and archive-relative path) to `<work_dir>/plugin.log`. Whatever OpenCOOD
+or your own model code prints goes to that file too: the worker keeps its standard output for
+the messages to `coperceive`. The archive itself is never modified, and a multi-GB extraction
+does not stay under `<out>/.work` on a local run (in a Slurm job the temporary directory is on the job's scratch and disappears with it).
 
 Other options: `score_threshold` (float, negative means the checkpoint config's own value),
 `device` (torch device; empty uses the parent's choice, `cuda:0` when it exposes a GPU),
@@ -475,9 +545,10 @@ unknown**, not "off": the plugin does not fill in upstream defaults. The worker 
 in `run.json` `provenance` (see [Evaluate](#evaluate)); the viewer labels a run whose
 checkpoint reports `async: true` and/or `loc_err: true`, for example "noise-free (trained
 with delay + location noise)", or "fault spec applied (trained with delay + location
-noise)" for a run [with a fault spec](#with-a-fault-spec), and shows no label otherwise. Models that would *need* those
-priors to be non-trivial (V2X-ViT/Where2comm style) are **not tested**: they run with the
-priors fixed as above.
+noise)" for a run [with a fault spec](#with-a-fault-spec), and shows no label otherwise. Of the
+registered models only V2X-ViT uses the delay and the correction in its forward pass. It gets
+the values above, which for these two are what OpenCOOD itself computes when nothing is
+delayed. The speed reaches it too, but its layers do not use it (read in its code).
 
 ### With a fault spec
 
@@ -524,8 +595,9 @@ with a paper's noisy-setting numbers.
   geometry is always "delayed agent to current ego". A model whose forward pass reads the
   delay or the correction (V2X-ViT style), or whose config asks for delayed-ego geometry,
   therefore sees coperceive's latency fault, not the asynchronous setting it was trained
-  with; such models are still **not tested** here. The faulted pose is also what the
-  worker sends as the CAV's own pose, so OpenCOOD's range filter sees the faulted position.
+  with; no such model has been run with a fault spec (**not tested**). The faulted pose is
+  also what the worker sends as the CAV's own pose, so OpenCOOD's range filter sees the
+  faulted position.
 - **What the run records.** `run.json` `provenance.eval_noise` is `"coperceive-fault-spec"`
   in place of `"none"`, next to `trained_with_noise` (unchanged) and `perturbation` (the
   spec). The value is the name of the fault spec format for both versions of the spec; a
@@ -695,9 +767,10 @@ coperceive model run opencood \
     | --- | --- | --- |
     | the three CoBEVT entries, F-Cooper | the output of the last of `backbone`, `shrink_conv` and `naive_compressor` the model has, which is what its fusion module receives | the output of `fusion_net` |
     | PointPillar attentive fusion | the output of the backbone's first block (after its compression module, when the model has one) | the output of the backbone's first fusion module |
-    | PointPillar early fusion | not available: the sweeps are merged before the network, so there are no per-agent features | |
+    | PointPillar and VoxelNet early fusion | not available: the sweeps are merged before the network, so there are no per-agent features | |
 
-    Any other model class is reported as not available, by name: the plugin does not guess
+    Any other model class (V2VNet, VoxelNet attentive fusion, Where2comm, V2X-ViT) is
+    reported as not available, by name: the plugin does not guess
     from attribute names. So is a checkpoint whose config sets `fusion.args.proj_first` to
     false. [Config overrides](../guides/experiments.md#config-overrides) count: that setting
     and the grid are read from the config with the overrides set. The same class names are
@@ -773,9 +846,10 @@ against bytes per frame ([Communication budget](../guides/communication-budget.m
     | CoBEVT and F-Cooper entries whose config sets a compression | the output of the trained compressor's encoder |
     | the same models without compression | the features the fusion module is given |
     | PointPillar attentive fusion | one tensor per backbone scale, all added up: the block's output, or its compressor's encoder output |
-    | PointPillar early fusion | refused: the agents send raw points. The viewer's [What agents send](../guides/what-agents-send.md) measures those |
+    | PointPillar and VoxelNet early fusion | refused: the agents send raw points. The viewer's [What agents send](../guides/what-agents-send.md) measures those |
 
-    Any other model class is refused by name before a frame runs. Run it without the option.
+    Any other model class (V2VNet, VoxelNet attentive fusion, Where2comm, V2X-ViT) is refused
+    by name before a frame runs. Run it without the option.
     A class is recognised by its name and its modules, as OpenCOOD has them at the commit
     this page names. With your own code (`code_dir`), a class of the same name may send
     something else: compare the `layers` in `transmitted.json` with its forward pass.
@@ -789,8 +863,7 @@ against bytes per frame ([Communication budget](../guides/communication-budget.m
   therefore computes its next scale from the quantised form of what it sent, so the boxes
   carry that effect too, and not only a receiver's loss. Scales without compression do not
   have it: an agent goes on from its own unquantised features. Of the registered models, only
-  the archive of `pointpillar-attentive-lidar-opv2v` holds such a model, and its default is
-  the other one.
+  `pointpillar-attentive-lidar-opv2v-compressed` is such a model.
 - **Together with `--capture-features`,** below 32 bits: for CoBEVT and F-Cooper the captured
   agent maps show the quantised features, as the fusion received them. For attentive fusion
   they show the first scale before it is quantised, so the map does not show what the option
@@ -983,13 +1056,13 @@ checkpoint bytes in the repository).
    `preprocess.args.cav_lidar_range` and `model.core_method`, and note
    `postprocess.order`, `postprocess.target_args.score_threshold`, `train_params.max_cav`.
    `fusion.core_method` must be `IntermediateFusionDataset` or `EarlyFusionDataset` (the
-   plugin refuses late fusion and the V2 classes with a clear error; V2X-ViT/Where2comm-style
-   priors are not supported). The second grep shows the `wild_setting` block, if any: record
-   its keys and values in the PR and check that the run's `provenance.trained_with_noise`
-   reports the same values (keys outside the allow-list are not recorded). They are never
-   applied. If the first grep does not match the expected keys, the archive's
-   config is not the one this seam was written for: stop and report rather than editing the
-   code around it.
+   plugin refuses late fusion and the V2 classes with a clear error), and
+   `postprocess.core_method` must not be `BevPostprocessor` (its boxes have no height).
+   The second grep shows the `wild_setting` block, if any: record its keys and values in the
+   PR and check that the run's `provenance.trained_with_noise` reports the same values (keys
+   outside the allow-list are not recorded). They are never applied. If the first grep does
+   not match the expected keys, the archive's config is not the one this seam was written
+   for: stop and report rather than editing the code around it.
 
 4. **OpenCOOD environment** — the plugin's seam follows OpenCOOD `main`; record the checkout
    commit and that these imports exist in the environment the worker will use:
@@ -1104,8 +1177,10 @@ Checked by this repository's tests:
   before `torch.load` unless trusted; 2.6.0, `+cu` builds and newer keep `weights_only=True`).
 - `tests/test_opencood_zoo.py` and `tests/test_model_zoo.py`: every registered model's
   manifest entry (order, dataset, fusion, method, noise record, the same options and safety
-  defaults as the first model, member hints only where an archive holds two models), the
-  refusal of `model run` without `--model`, the worker serving exactly the manifest's keys
+  defaults as the first model, member hints only where an archive holds two models, the title
+  and the noise record of the models trained with noise), the refusal of a post-processor
+  whose boxes have no height, text that a model prints reaching `plugin.log` and never the
+  protocol, the refusal of `model run` without `--model`, the worker serving exactly the manifest's keys
   (and a key added to a copy of the manifest, with no code change), the member hints picking
   one model's config and weights out of a synthetic two-model archive (and the errors
   without them), the same entry through `model run` against `tests/fake_opencood`, the

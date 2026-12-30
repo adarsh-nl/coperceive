@@ -211,6 +211,45 @@
             "trained_with_noise": null
           }
         },
+        "pointpillar-attentive-lidar-opv2v-compressed": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "opv2v",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "point_pillar_intermediate",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "PointPillar attentive fusion LiDAR with feature compression (OPV2V)",
+            "trained_with_noise": null
+          }
+        },
         "pointpillar-early-lidar-opv2v": {
           "conversion_seconds": 60.0,
           "cpus": 8,
@@ -248,6 +287,256 @@
             ],
             "title": "PointPillar early fusion LiDAR (OPV2V)",
             "trained_with_noise": null
+          }
+        },
+        "v2vnet-lidar-opv2v": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "opv2v",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "point_pillar_v2vnet",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "V2VNet LiDAR (OPV2V)",
+            "trained_with_noise": null
+          }
+        },
+        "v2xvit-lidar-v2xset": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "v2xset",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "point_pillar_transformer",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "V2X-ViT LiDAR, trained with simulated noise (V2XSet)",
+            "trained_with_noise": {
+              "async": true,
+              "async_mode": "sim",
+              "async_overhead": 100,
+              "loc_err": true,
+              "ryp_std": 0.2,
+              "seed": 25,
+              "xyz_std": 0.2
+            }
+          }
+        },
+        "voxelnet-attentive-lidar-opv2v": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "opv2v",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "voxel_net_intermediate",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "VoxelNet attentive fusion LiDAR (OPV2V)",
+            "trained_with_noise": null
+          }
+        },
+        "voxelnet-attentive-lidar-opv2v-compressed": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "opv2v",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "voxel_net_intermediate",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "VoxelNet attentive fusion LiDAR with feature compression (OPV2V)",
+            "trained_with_noise": null
+          }
+        },
+        "voxelnet-early-lidar-opv2v": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "opv2v",
+            "eval_noise": "none",
+            "fusion": "early",
+            "method": "voxel_net",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "VoxelNet early fusion LiDAR (OPV2V)",
+            "trained_with_noise": null
+          }
+        },
+        "where2comm-lidar-v2xset": {
+          "conversion_seconds": 60.0,
+          "cpus": 8,
+          "depends_on": [],
+          "gpu": true,
+          "memory_gb": 16,
+          "options": [
+            "allow_partial_weights",
+            "checkpoint",
+            "checkpoint_config",
+            "checkpoint_weights",
+            "code_build",
+            "code_dir",
+            "code_package",
+            "config_overrides",
+            "device",
+            "ego_agent",
+            "max_checkpoint_bytes",
+            "score_threshold",
+            "transmit_bits",
+            "trust_checkpoint_pickle"
+          ],
+          "raw_inputs": false,
+          "seconds_per_sample": 0.08,
+          "slurm_constraint": null,
+          "staging_seconds": 180.0,
+          "transient_artifacts": [],
+          "zoo": {
+            "dataset": "v2xset",
+            "eval_noise": "none",
+            "fusion": "intermediate",
+            "method": "point_pillar_where2comm",
+            "modalities": [
+              "lidar"
+            ],
+            "title": "Where2comm LiDAR, trained with simulated noise (V2XSet)",
+            "trained_with_noise": {
+              "async": true,
+              "async_mode": "sim",
+              "async_overhead": 100,
+              "loc_err": true,
+              "ryp_std": 0.2,
+              "seed": 20,
+              "xyz_std": 0.2
+            }
           }
         }
       },
