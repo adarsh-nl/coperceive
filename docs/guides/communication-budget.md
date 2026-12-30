@@ -16,7 +16,7 @@ Run names, paths and every number in this example are made up.
     done
     ```
 
-2. Evaluate every run in the same way. Here `late` is a late-fusion run on the same scenes that you already have. It needs a `fused` output, which is scored, and the `single` boxes of every other agent, which are what is sent. The built-in plugins do not write such a run today: it comes from `coperceive predictions import` or from your own plugin.
+2. Evaluate every run in the same way. Here `late` is a late-fusion run on the same scenes that you already have. It needs a `fused` output, which is scored, and the `single` boxes of every other agent, which are what is sent. The built-in plugins do not write such a run today. Merge the boxes of your single-agent runs yourself and import them with `coperceive predictions import`: each agent's own boxes with source `single`, and the merged boxes with source `fused`. Your own plugin can write the same. A frame in which no agent has a `single` box leaves the whole run without a size, because the boxes do not say whether that frame was processed.
 
     ```bash
     for run in cobevt-32 cobevt-8 cobevt-2 late; do
@@ -61,6 +61,7 @@ A run on a cluster has its `transmitted.json` copied with the run when you choos
 - **A run whose plugin added noise to its own inputs** (`eval_noise` in `run.json`) is named in the caption, the table and the plot.
 - **A run with a fault spec** is labelled. Its features are what the model really used; its boxes and raw points are not measured, because the stored files are not what the faults left.
 - For boxes and raw points, every other agent with a pose at the frame counts, limited to those of `model run --agents` when the run records them. A model may have left out a distant agent that is counted here.
+- **Camera images are not a payload here.** Leave out a run that fuses the images of several agents. Do not pass `raw_points` for it: that measures lidar points.
 
 ## When the command refuses
 
