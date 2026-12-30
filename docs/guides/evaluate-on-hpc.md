@@ -151,7 +151,7 @@ After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) o
     - Unscored built-in run: `"Run finished. Not scored in the job: score it with coperceive eval run on the cluster."`
 - **Open predictions** (`PR #247` / `PR #250`):
   - Opens the run directly in the app's SSH stream viewer (`#/viewer?predictions=<plan>&scene=<first scene>`) with no Slurm viewer job and no separate remote session. If the dataset is already open in the viewer, that stream server is reused; otherwise the app starts one for the run's scenes.
-  - Copies only `run.json` and per-scene `boxes.parquet`, `metrics.json`, and `matches.parquet` over SSH (capped at `512 MiB`).
+  - Copies only `run.json`, `perturbation.json` and per-scene `boxes.parquet`, `metrics.json`, `matches.parquet`, `outcomes.json` and `transmitted.json` over SSH (capped at `512 MiB`).
   - For a custom pipeline (`predictions.jsonl`), the plan does not record which dataset it ran on: open that dataset in **Datasets** first so **Open predictions** can import `predictions.jsonl` into `<output_dir>/viewer-predictions` on the cluster before streaming. On success, shows `"Opened the viewer on run <run_id>."`
 
 ### Notifications when a job ends

@@ -6,11 +6,14 @@ import {
   CSV_COLUMNS,
   csvField,
   csvFileName,
+  featuresFromText,
   formatBytes,
   gapPath,
   indexAtRatio,
+  isPayloadKind,
   isPayloadSizes,
   largestTotal,
+  legendNote,
   markInk,
   patternFor,
   payloadCell,
@@ -30,9 +33,11 @@ function body(): PayloadSizes {
     scene_id: "scene-1",
     times_us: [0, 100_000, 200_000],
     boxes_from: { kind: "run", run_id: "det", source: "single" },
+    features_from: { run_id: "det", bits: 8, layers: ["fused", "head"] },
     serialisations: {
       raw_points: { bytes_per_item: 16, text: "points text" },
       boxes: { bytes_per_item: 46, text: "boxes text" },
+      features: { text: "features text" },
     },
     agents: [
       {
@@ -41,6 +46,7 @@ function body(): PayloadSizes {
         display_name: "RSU 1",
         raw_points: { note: null, bytes: [16, null, 32], points: [1, null, 2], sweeps: [1, null, 1] },
         boxes: { note: "Run det has no single boxes for this agent.", bytes: [null, null, null], boxes: [null, null, null], missing: [null, null, null] },
+        features: { note: null, bytes: [500, null, 0], missing: [null, "not_answered", null] },
       },
       {
         agent_id: "car",
@@ -48,6 +54,7 @@ function body(): PayloadSizes {
         display_name: "Vehicle 1",
         raw_points: { note: null, bytes: [48, 32_000, 0], points: [3, 2000, 0], sweeps: [2, 1, 1] },
         boxes: { note: null, bytes: [92, 0, 46], boxes: [2, 0, 1], missing: [null, null, null] },
+        features: { note: null, bytes: [null, null, null], missing: ["receiver", "not_answered", "receiver"] },
       },
     ],
   };
@@ -92,6 +99,12 @@ const FIELDS = [
   "serialisations.boxes",
   "serialisations.boxes.bytes_per_item",
   "serialisations.boxes.text",
+  "serialisations.features",
+  "serialisations.features.text",
+  "features_from",
+  "features_from.run_id",
+  "features_from.bits",
+  "features_from.layers",
   "agents",
   ...["0", "1"].flatMap((agent) =>
     [
@@ -108,6 +121,10 @@ const FIELDS = [
       "boxes.bytes",
       "boxes.boxes",
       "boxes.missing",
+      "features",
+      "features.note",
+      "features.bytes",
+      "features.missing",
     ].map((field) => `agents.${agent}.${field}`),
   ),
 ];
@@ -138,6 +155,12 @@ test("the guard refuses a field of the wrong type, so the section never renders 
   assert.equal(isPayloadSizes(changed("boxes_from.run_id", 7)), false);
   assert.equal(isPayloadSizes(changed("boxes_from.source", ["single"])), false);
   assert.equal(isPayloadSizes(changed("agents.0.display_name", 1)), false);
+  // A gap code belongs to its payload: only an agent's features can be missing because it received.
+  assert.equal(isPayloadSizes(changed("agents.0.boxes.missing", ["receiver", null, null])), false);
+  assert.equal(isPayloadSizes(changed("agents.0.features.missing", ["receiver", null, null])), true);
+  assert.equal(isPayloadSizes(changed("agents.0.features.missing", ["not_covered", null, null])), false);
+  assert.equal(isPayloadSizes(changed("features_from.layers", ["fused", 1])), false);
+  assert.equal(isPayloadSizes(changed("features_from", null)), true);
   // Null is the declared value of each of those three, and is taken.
   assert.equal(isPayloadSizes(changed("boxes_from.run_id", null)), true);
   assert.equal(isPayloadSizes(changed("boxes_from.source", null)), true);
@@ -168,6 +191,58 @@ test("a sample the source did not cover, or the agent was not recorded at, says 
   assert.equal(payloadCell(car, "boxes", 2, "run").missing, "not recorded at this sample");
   assert.equal(payloadCell(car, "boxes", 0, "run").missing, null);
   assert.deepEqual(sampleTotal(sparse, "boxes", 1), { bytes: 0, measured: 0, missing: 2 });
+});
+
+test("features have their bytes alone, and each missing one says why", () => {
+  const sizes = body();
+  const [car, rsu] = payloadOrder(sizes);
+  assert.deepEqual(payloadCell(rsu!, "features", 0, "run"), { bytes: 500, items: null, sweeps: null, missing: null });
+  assert.equal(payloadCell(rsu!, "features", 1, "run").missing, "the run has no transmitted sizes at this sample");
+  assert.equal(payloadCell(rsu!, "features", 2, "run").bytes, 0);
+  assert.equal(payloadCell(car!, "features", 0, "run").missing, "receives, so it sends nothing");
+  rsu!.features.missing = ["receiver", "not_recorded", null];
+  rsu!.features.bytes = [null, null, 0];
+  assert.equal(payloadCell(rsu!, "features", 0, "run").missing, "receives, so it sends nothing");
+  assert.equal(payloadCell(rsu!, "features", 1, "run").missing, "not recorded at this sample");
+  assert.equal(
+    readout(body(), "features", 0, NAMES),
+    "Features at 0.0 s, sample 1 of 3. Vehicle 1: receives, so it sends nothing. RSU 1: 500 bytes. Total of 1 measured agent: 500 bytes.",
+  );
+  assert.equal(
+    featuresFromText(body()),
+    "Features of run det, sent as codes of 8 bits a value, from fused, head. The bytes are those the run's plugin counted.",
+  );
+  assert.match(featuresFromText({ ...body(), features_from: { run_id: "det", bits: 32, layers: ["fused"] } }), /float32 \(32 bits a value\)/);
+  assert.match(featuresFromText({ ...body(), features_from: null }), /^No transmitted features can be read\./);
+  assert.equal(isPayloadKind("features"), true);
+  assert.equal(isPayloadKind("points"), false);
+});
+
+test("the agent that receives is not one that was not measured", () => {
+  const sizes = body(); // the car receives at samples 1 and 3; the run has no sizes at sample 2
+  const [car, rsu] = payloadOrder(sizes);
+  assert.equal(legendNote(car!, "features"), "receives");
+  assert.equal(legendNote(car!, "boxes"), null);
+  assert.equal(legendNote(rsu!, "features"), null);
+  assert.equal(legendNote(rsu!, "boxes"), "not measured");
+  // The total is complete without it, and only sample 2 gets a hollow mark.
+  assert.deepEqual(sampleTotal(sizes, "features", 0), { bytes: 500, measured: 1, missing: 0 });
+  assert.deepEqual(sampleTotal(sizes, "features", 1), { bytes: 0, measured: 0, missing: 2 });
+  const shown = () => tableRows(sizes, "features", [car!, rsu!]).map(({ cells, total }) => [...cells, total]);
+  assert.deepEqual(shown(), [["receives", "500", "500"], ["—", "—", "—"], ["receives", "0", "0"]]);
+  assert.equal(gapPath(sizes, "features", 300, 5), "M110.00 0.50h80.00v4.00h-80.00Z");
+  // A third agent that is not recorded makes the total one of two senders, not of three agents.
+  const three = body();
+  const features: PayloadSizes["agents"][number]["features"] = { note: null, bytes: [null, null, null], missing: ["not_recorded", "not_answered", "not_answered"] };
+  three.agents.push({ ...three.agents[0]!, agent_id: "rsu-2", features });
+  assert.equal(tableRows(three, "features", payloadOrder(three))[0]?.total, "500 (1 of 2 agents)");
+  // The receiver changes: it has values elsewhere, so the legend has nothing to say.
+  car!.features = { note: null, bytes: [null, 600, null], missing: ["receiver", null, "receiver"] };
+  assert.equal(legendNote(car!, "features"), null);
+  // An agent alone receives and nobody sends: that is a total of 0 bytes, not a gap.
+  const alone = { ...body(), agents: [body().agents[1]!] };
+  assert.equal(tableRows(alone, "features", alone.agents)[0]?.total, "0");
+  assert.match(readout(alone, "features", 0, NAMES), /No agent sends at this sample\.$/);
 });
 
 test("totals sum the measured agents only and count the others", () => {
@@ -253,16 +328,18 @@ test("the table has one row per sample and a dash where nothing is measured", ()
   assert.equal(tableRows(full, "raw_points", payloadOrder(full))[1]?.total, "—");
 });
 
-test("the CSV has the documented columns, both kinds, and empty cells for what is missing", () => {
+test("the CSV has the documented columns, every kind, and empty cells for what is missing", () => {
   const lines = payloadCsv(body()).split("\r\n");
   assert.equal(lines[0], CSV_COLUMNS.join(","));
-  assert.equal(lines[0], "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note");
-  assert.equal(lines.length, 1 + 3 * 2 * 2 + 1); // header, samples x kinds x agents, final line end
-  assert.equal(lines[1], "scene-1,1,0,car,raw_points,48,3,2,,");
-  assert.equal(lines[2], "scene-1,1,0,rsu,raw_points,16,1,1,,");
-  assert.equal(lines[3], "scene-1,1,0,car,boxes,92,2,,run:det,");
-  assert.equal(lines[4], "scene-1,1,0,rsu,boxes,,,,run:det,not measured: run det has no single boxes for this agent");
-  assert.equal(lines[6], "scene-1,2,100000,rsu,raw_points,,,,,no sweep at this sample");
+  assert.equal(lines[0], "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note,features_from,bits");
+  assert.equal(lines.length, 1 + 3 * 3 * 2 + 1); // header, samples x kinds x agents, final line end
+  assert.equal(lines[1], "scene-1,1,0,car,raw_points,48,3,2,,,,");
+  assert.equal(lines[2], "scene-1,1,0,rsu,raw_points,16,1,1,,,,");
+  assert.equal(lines[3], "scene-1,1,0,car,boxes,92,2,,run:det,,,");
+  assert.equal(lines[4], "scene-1,1,0,rsu,boxes,,,,run:det,not measured: run det has no single boxes for this agent,,");
+  assert.equal(lines[5], 'scene-1,1,0,car,features,,,,,"receives, so it sends nothing",run:det,8');
+  assert.equal(lines[6], "scene-1,1,0,rsu,features,500,,,,,run:det,8");
+  assert.equal(lines[8], "scene-1,2,100000,rsu,raw_points,,,,,no sweep at this sample,,");
   assert.equal(lines.at(-1), "");
 });
 
