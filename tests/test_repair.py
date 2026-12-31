@@ -44,6 +44,7 @@ from coperceive.models.slurm import (
 )
 from coperceive.models.spec import load_manifest, select_model
 from coperceive.repro.capsule_export import CapsuleRequest, export_capsule
+from coperceive.repro.experiment import JobSpec
 from coperceive.repro.schema import ReproError
 from coperceive.robustness import repair
 from coperceive.robustness.repair import (
@@ -572,9 +573,12 @@ def test_a_repaired_run_sends_corrected_poses_and_records_the_repair(tmp_path: P
         assert agent["agent_id"] == "cav" and agent["changed"] is True
         assert agent["error_before"]["xy_m"] == pytest.approx(math.hypot(1.2, 0.8))
         assert agent["error_after"]["xy_m"] <= CELL * math.sqrt(2.0) + 1e-6
-    # Nothing in the repository's capsule format can hold a repair: no capsule of this run.
+    # Only a job spec names a repair in a capsule, and this run was not planned: no capsule.
+    request = CapsuleRequest(run_id="r1", scenes_root=scenes, predictions_root=out)
+    with pytest.raises(ReproError, match="No job spec for run r1"):
+        export_capsule(request)
     with pytest.raises(ReproError, match="was made with --repair"):
-        export_capsule(CapsuleRequest(run_id="r1", scenes_root=scenes, predictions_root=out))
+        export_capsule(replace(request, allow_no_job_spec=True))
 
 
 def test_a_repaired_run_never_reuses_a_cache_filled_without_repair(tmp_path: Path) -> None:
@@ -716,7 +720,14 @@ def test_the_slurm_script_passes_the_repair_through_as_given(
     words = [word.replace("$STAGING", "0") for word in shlex.split(line)]
     assert repair_selection(run_arguments(words[words.index("run") + 1 :])) == selection
     files = write_plan_files(plan, out, "r1")
-    assert files.job_spec is None and "this run uses --repair" in files.job_spec_note
+    assert files.job_spec is not None and files.job_spec_note == ""
+    job = cast(dict[str, Any], json.loads(files.job_spec.read_text(encoding="utf-8")))
+    assert job["repair"] == {
+        "name": "echo-test",
+        "version": "0",
+        "options": [{"name": name, "value": value} for name, value in sorted(ODD)],
+        "given": [{"name": name, "value": value} for name, value in ODD],
+    }
     if shutil.which("bash") is not None:
         done = subprocess.run(["bash", "-n", str(files.script)], capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
@@ -798,7 +809,9 @@ def test_a_sweep_repairs_every_cell_and_records_the_method(tmp_path: Path) -> No
     )
     (files,) = emit_slurm_files(replace(options, slurm=slurm, out=tmp_path / "jobs"))
     assert f"--repair={BEV_GRID_SEARCH}" in files.script.read_text(encoding="utf-8")
-    assert files.job_spec is None
+    assert files.job_spec is not None
+    job = JobSpec.from_json(json.loads(files.job_spec.read_text(encoding="utf-8")))
+    assert job.repair is not None and job.repair.record() == record.record()
 
 
 def _model_run_words(script: Path) -> list[str]:

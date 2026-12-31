@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hpc::ServerProfile;
-use crate::job_spec::sha256_hex;
+use crate::job_spec::{sha256_hex, RepairRecord};
 use crate::job_submit::{load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions};
 use crate::model_code::register;
 use crate::model_code_plan::{CheckedCode, CodeChoice, CodeRun};
@@ -960,9 +960,10 @@ fn repair_note(repair: &RepairChoice) -> String {
         "that it can read what this model's frames carry".to_string()
     };
     format!(
-        "the app does not check that the cluster has the repair method {}, that the method takes \
-         these options, {reads}, or that faults reach this model; coperceive model run checks \
-         these when the job starts, and a refusal ends the job before the model runs",
+        "the cluster's coperceive checks, when the plan is built, that it has the repair method \
+         {} and that the method takes these options, unless it is too old to say; the app does \
+         not check {reads}, or that faults reach this model; coperceive model run checks these \
+         when the job starts, and a refusal ends the job before the model runs",
         repair.name
     )
 }
@@ -1168,6 +1169,36 @@ struct Job {
     slurm: JobSlurm,
     bindings: Vec<JobBinding>,
     script_sha256: Option<String>,
+    /// `--repair`, absent without it.
+    #[serde(default)]
+    repair: Option<JobRepair>,
+}
+
+/// The repair of a job: what the run recorded of the method, and the options it was `given`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobRepair {
+    name: String,
+    version: String,
+    options: Vec<TextRow>,
+    given: Vec<TextRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TextRow {
+    name: String,
+    value: String,
+}
+
+impl JobRepair {
+    fn record(&self) -> RepairRecord {
+        let options = self.options.iter().map(|row| (row.name.clone(), row.value.clone()));
+        RepairRecord {
+            name: self.name.clone(),
+            version: self.version.clone(),
+            options: options.collect(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1514,6 +1545,11 @@ pub fn rerun_plan_request(
                 .to_string(),
         );
     }
+    let repair = job.repair.as_ref().map(|repair| RepairChoice {
+        name: repair.name.clone(),
+        options: repair.given.iter().map(|row| format!("{}={}", row.name, row.value)).collect(),
+    });
+    notes.extend(repair.as_ref().map(repair_note));
     let request = RunPlanRequest {
         profile_id: profile_id.to_string(),
         pipeline: pipeline.spec.clone(),
@@ -1534,8 +1570,7 @@ pub fn rerun_plan_request(
         evaluate: job.flags.evaluate,
         scene_ids,
         perturb,
-        // A run with a repair method has no job spec, so no capsule's job names one.
-        repair: None,
+        repair,
         record_protocol,
         capture_features: job.flags.capture.is_some(),
         capture_max_bytes: job.flags.capture.as_ref().and_then(|capture| capture.max_bytes),
@@ -1640,6 +1675,20 @@ fn rerun_preset(
     }
 }
 
+/// Whether `text` is a fault spec as coperceive writes it, for a text that comes with no
+/// `fault` object to hold it against ([`fault_matches`]): the canonical layout and, for
+/// version 2, the format's own header around its agents. The CLI reads it again.
+pub fn is_fault_text(text: &str) -> bool {
+    canonical_fault_text(text)
+        && (!text.starts_with('{')
+            || serde_json::from_str::<Value>(text).is_ok_and(|fault| {
+                fault["format"] == "coperceive-fault-spec"
+                    && fault["format_version"] == 2
+                    && fault["seed"].is_u64()
+                    && fault["agents"].is_object()
+            }))
+}
+
 /// Whether `text` is laid out as coperceive writes a `--perturb` text: version 2 JSON or
 /// the version 1 pairs (as [`fault_matches`] reads them). The text is passed on unchanged.
 pub(crate) fn canonical_fault_text(text: &str) -> bool {
@@ -1650,10 +1699,19 @@ pub(crate) fn canonical_fault_text(text: &str) -> bool {
     }
 }
 
+/// A repair in words, as the exporter names one (`_repair_text`, coperceive/repro/capsule_export.py).
+fn repair_text(repair: &RepairRecord) -> String {
+    let options: Vec<String> =
+        repair.options.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let options = if options.is_empty() { "no options".to_string() } else { options.join(", ") };
+    format!("the repair {} version {} ({options})", repair.name, repair.version)
+}
+
 /// What the plan and its script must keep of the capsule's job, once the app has built the
 /// plan and rendered the script: the checkpoint the cluster hashed is the one the capsule
-/// records, and the script asks the scheduler for what the job asked for, with the same
-/// modules and the profile's scratch folder the job used. One sentence for each difference.
+/// records, the repair method is the one the run used, and the script asks the scheduler for
+/// what the job asked for, with the same modules and the profile's scratch folder the job used.
+/// One sentence for each difference.
 pub fn rerun_plan_problems(
     card: &Value,
     profile: &ServerProfile,
@@ -1675,6 +1733,20 @@ pub fn rerun_plan_problems(
                 "The checkpoint at {} has sha256 {found}, but the capsule's run loaded one of \
                  sha256 {wanted}. Bind option-checkpoint to the file the run loaded.",
                 plan.checkpoint.path
+            ));
+        }
+    }
+    if let Some(wanted) = job.repair.as_ref().map(JobRepair::record) {
+        let found = plan.job_facts.as_ref().and_then(|facts| facts.repair.as_ref());
+        if found != Some(&wanted) {
+            problems.push(format!(
+                "The capsule's run used {}, and the cluster's coperceive {}. Install there the \
+                 version of the method's package that the run used, or run it again on the \
+                 cluster with coperceive repro rerun.",
+                repair_text(&wanted),
+                found.map_or("does not say what it has".to_string(), |found| {
+                    format!("has {}", repair_text(found))
+                })
             ));
         }
     }
@@ -2799,8 +2871,10 @@ mod tests {
             assert_eq!(planned.request.repair, Some(repair));
             let (note, others) = planned.notes.split_last().unwrap();
             assert_eq!(others, before.notes);
-            let has =
-                format!("the app does not check that the cluster has the repair method {name}, ");
+            let has = format!(
+                "the cluster's coperceive checks, when the plan is built, that it has the repair \
+                 method {name} and "
+            );
             assert!(note.starts_with(&has), "{note}");
             for fact in [
                 "that the method takes these options",
@@ -3311,6 +3385,62 @@ mod tests {
         .map(str::to_string)
         .to_vec();
         (profile, plan)
+    }
+
+    #[test]
+    fn a_rerun_repeats_the_jobs_repair_and_holds_the_cluster_to_its_version() {
+        let row = |name: &str, value: &str| json!({"name": name, "value": value});
+        let mut card = rerun_card();
+        card["job"]["perturbation"] = json!("{\"agents\":{\"a\":{\"drop\":true}},\"seed\":3}");
+        let plain = rerun_of(&card, rerun_paths()).unwrap();
+        assert_eq!(plain.request.repair, None);
+        card["job"]["repair"] = json!({
+            "name": "grid", "version": "1",
+            "options": [row("cell_m", "0.5"), row("window_m", "1.6")],
+            "given": [row("window_m", "1.6"), row("cell_m", "0.50")]
+        });
+        let planned = rerun_of(&card, rerun_paths()).unwrap();
+        let repair = RepairChoice {
+            name: "grid".to_string(),
+            options: vec!["window_m=1.6".to_string(), "cell_m=0.50".to_string()],
+        };
+        assert_eq!(planned.request.repair, Some(repair.clone()), "as given, in its order");
+        assert_eq!(planned.notes.len(), plain.notes.len() + 1);
+        assert_eq!(planned.notes.last(), Some(&repair_note(&repair)));
+
+        let (profile, mut plan) = rerun_profile_and_plan();
+        plan.checkpoint.sha256 = None;
+        let script = rerun_script();
+        let found = |version: &str| RepairRecord {
+            name: "grid".to_string(),
+            version: version.to_string(),
+            options: [("cell_m", "0.5"), ("window_m", "1.6")]
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .into(),
+        };
+        let mut facts = crate::job_spec::JobFacts::default();
+        for (repair, said) in [
+            (Some(found("1")), None),
+            (Some(found("2")), Some("has the repair grid version 2 (cell_m=0.5, window_m=1.6). Install")),
+            (None, Some("does not say what it has. Install")),
+        ] {
+            facts.repair = repair;
+            plan.job_facts = Some(facts.clone());
+            let problems = rerun_plan_problems(&card, &profile, &plan, &script);
+            let repairs: Vec<&String> =
+                problems.iter().filter(|problem| problem.contains("repair")).collect();
+            assert_eq!(repairs.len(), usize::from(said.is_some()), "{problems:?}");
+            for (problem, said) in repairs.iter().zip(said) {
+                let used = "The capsule's run used the repair grid version 1 (cell_m=0.5, window_m=1.6), ";
+                assert!(problem.starts_with(used) && problem.contains(said), "{problem}");
+                // The command does not take a job the app wrote, so no message names it there.
+                let app = json!({"job": {"renderer": {"name": "app"}}});
+                let words = app_words(&app, problem.to_string());
+                assert!(words.ends_with("package that the run used."), "{words}");
+            }
+        }
+        card["job"]["repair"]["more"] = json!(1);
+        assert!(rerun_of(&card, rerun_paths()).is_err(), "a field this app does not know");
     }
 
     #[test]

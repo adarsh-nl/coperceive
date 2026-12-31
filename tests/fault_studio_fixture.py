@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A synthetic scene and two evaluated runs for the fault studio's browser test.
+"""A synthetic scene and evaluated runs for the fault studio's browser test.
 
 Scene ``studio``: the ego ``car-1`` at the origin, ``car-2`` 10 m ahead along world +x and
 a roadside unit ``rsu`` 20 m to the left, each with one LiDAR ``lidar`` 1.5 m up and a sweep
 of four points at each of the three samples. The ego's ground truth is one car 15 m ahead.
 Run ``clean`` has no fault spec and run ``faulted`` a pose offset on car-2; both are written
-as ``model run`` leaves them and evaluated. Scene ``studio-b`` has the ego ``car-1`` and
-``car-3`` but no ``car-2``, for faults that belong to the scene they were set on. Every number
-is made up for the test.
+as ``model run`` leaves them and evaluated. Run ``late`` has a latency of every cooperating
+agent, a fault that fits any scene. Run ``stopped`` has another offset on car-2 and is partial.
+Run ``repaired`` is a day newer than the others and has the faults of ``faulted`` and a repair.
+Scene ``studio-b`` has the ego ``car-1`` and ``car-3`` but no ``car-2``, for faults that belong
+to the scene they were set on, and no run. Every number is made up for the test.
 """
 
 from __future__ import annotations
@@ -39,8 +41,16 @@ from coperceive.store import write_scene
 SCENE = "studio"
 OTHER_SCENE = "studio-b"
 TIMES = (0, 100_000, 200_000)
-CLEAN, FAULTED = "clean", "faulted"
+CLEAN, FAULTED, LATE, STOPPED = "clean", "faulted", "late", "stopped"
+REPAIRED = "repaired"
+REPAIR: dict[str, object] = {
+    "name": "bev-grid-search",
+    "version": "1",
+    "options": {"cell_m": "0.4"},
+}
 FAULT = '{"agents": {"car-2": {"pose_offset_x": 1.0}}, "seed": 0}'
+LATE_FAULT = "latency_ms=100,seed=0"
+STOPPED_FAULT = '{"agents": {"car-2": {"pose_offset_x": 3.0}}, "seed": 0}'
 CAR = (4.0, 2.0, 1.5)
 PLACES = {"car-1": (0.0, 0.0, AgentType.VEHICLE), "car-2": (10.0, 0.0, AgentType.VEHICLE)}
 PLACES["rsu"] = (0.0, 20.0, AgentType.INFRASTRUCTURE)
@@ -80,13 +90,22 @@ def scene(scene_id: str, places: dict[str, tuple[float, float, AgentType]]) -> S
     )
 
 
-def _run(root: Path, run_id: str, faulted: bool) -> None:
-    provenance: dict[str, object] = {"plugin": "fake", "model": "default", "status": "complete"}
-    if faulted:
-        provenance["perturbation"] = load_perturbation(FAULT).to_json()
+def _run(
+    root: Path,
+    run_id: str,
+    fault: str | None = None,
+    status: str = "complete",
+    repair: dict[str, object] | None = None,
+) -> None:
+    provenance: dict[str, object] = {"plugin": "fake", "model": "default", "status": status}
+    if fault is not None:
+        provenance["perturbation"] = load_perturbation(fault).to_json()
+    if repair is not None:
+        provenance["repair"] = repair
     sources = (("fused", "cooperative"),)
-    meta = RunMeta(run_id, "studio 1.0", "constant", ("car",), sources, "2026-12-26T00:00:00Z")
-    x = 15.5 if faulted else 15.0
+    made = "2026-12-26T00:00:00Z" if repair is None else "2026-12-27T00:00:00Z"
+    meta = RunMeta(run_id, "studio 1.0", "constant", ("car",), sources, made)
+    x = 15.0 if fault is None or repair is not None else 15.5
     turn, at = SE3.identity(), BoxFrame.WORLD
     rows = [
         PredictionBox(SCENE, "car-1", "fused", t, "car", 0.9, None, (x, 0.0, 0.0), CAR, turn, at)
@@ -97,9 +116,12 @@ def _run(root: Path, run_id: str, faulted: bool) -> None:
 
 
 def write_set(root: Path) -> None:
-    """The two scenes and the two evaluated runs under ``root`` (the server's scenes root)."""
+    """The two scenes and the first one's runs under ``root`` (the server's scenes root)."""
     for scene_id, places in ((SCENE, PLACES), (OTHER_SCENE, OTHER_PLACES)):
         write_scene(scene(scene_id, places), root / scene_id)
         (root / scene_id / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
-    _run(root, CLEAN, faulted=False)
-    _run(root, FAULTED, faulted=True)
+    _run(root, CLEAN)
+    _run(root, FAULTED, FAULT)
+    _run(root, REPAIRED, FAULT, repair=REPAIR)
+    _run(root, LATE, LATE_FAULT)
+    _run(root, STOPPED, STOPPED_FAULT, status="partial")

@@ -74,7 +74,7 @@ export default function OpenExperimentFile({ onFill }: { onFill: (found: Experim
             Not taken from the file {filled.name}: choose these in the steps yourself if you want the
             same experiment. The plan runs what this page shows, not what the file says. What is not
             listed is empty in the file: without fault it has no faults, without eval.preset no preset.
-            {filled.found.capsule ? " The capsule's record of its own run (job, environment, scores) is not read." : ""}
+            {filled.found.capsule ? " The capsule's record of its own run (job, any repair of the poses, environment, scores) is not read." : ""}
           </span>
           <ul
             aria-label="Not taken from the file"

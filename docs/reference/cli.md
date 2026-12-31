@@ -781,11 +781,11 @@ options:
 
 ```text
 usage: coperceive model [-h]
-       {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+       {list,inspect,check,overrides,run,train,checkpoints,curve,package,perturb-inputs,clone,build,cache}
        ...
 
 positional arguments:
-  {list,inspect,check,overrides,run,train,checkpoints,package,perturb-inputs,clone,build,cache}
+  {list,inspect,check,overrides,run,train,checkpoints,curve,package,perturb-inputs,clone,build,cache}
     list                Installed model plugins and the models each one registers.
     inspect             Print the validated manifest and interpreter.
     check               Run the conformance rules over a synthetic scene.
@@ -794,6 +794,7 @@ positional arguments:
     train               Train a model through a plugin that declares training; keep its log and
                         curves.
     checkpoints         List a training run's checkpoints and name the best one.
+    curve               Show the loss and validation values of a training run, also while it runs.
     package             Package one checkpoint of a training run as the archive model run loads.
     perturb-inputs      Write perturbed poses and the unchanged ground truth for an external
                         script.
@@ -1093,6 +1094,32 @@ options:
   --manifest MANIFEST  Manifest file instead of a name.
   --out OUT  Folder that holds training runs.
   --run-id RUN_ID  The run id given to model train.
+  --json  One JSON document; no paths.
+```
+
+## `coperceive model curve`
+
+```text
+usage: coperceive model curve [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--points N]
+       [--json] [plugin]
+
+Reads the curve file of the run folder <out>/<run-id> once and prints its training values per step
+and its validation values per epoch. A long training is thinned: the steps are cut into equal
+parts and each part keeps its lowest and highest value; the first, the last and the best
+validation point always stay, a value that is not a finite number keeps a place between the points
+around it, and nothing is averaged. A last line that is still being written is left out. Reads
+only; needs no GPU.
+
+positional arguments:
+  plugin               Plugin name (entry point).
+
+options:
+  -h, --help  show this help message and exit
+  --manifest MANIFEST  Manifest file instead of a name.
+  --out OUT  Folder that holds training runs.
+  --run-id RUN_ID  The run id given to model train.
+  --points N  At most N training points and N validation points, 10 to 5000 (default
+                       500).
   --json  One JSON document; no paths.
 ```
 
@@ -1834,7 +1861,8 @@ options:
                         the array kept no job specs, was planned again since, or its record is
                         gone or holds no job number. --time-limit, --gpus and --memory then record
                         the scheduler request; a job spec that is there is still used and its
-                        request wins.
+                        request wins. A run made with --repair always needs its job spec, which
+                        alone names the repair.
 ```
 
 ## `coperceive repro check`
@@ -1887,8 +1915,9 @@ options:
                         folder.
   --accept-changed NAME
                         Plan the job although what is bound to NAME does not match what the
-                        capsule records; NAME is a binding, or evaluation for how the job scores
-                        the run. Each change is printed and written into the new run's rerun
+                        capsule records; NAME is a binding, evaluation for how the job scores the
+                        run, or repair for the job's repair method (its version and checked
+                        options). Each change is printed and written into the new run's rerun
                         record.
   --submit  Submit the written script with sbatch. Without it nothing is submitted.
                         Refused when a folder of the run id already exists under the bound out

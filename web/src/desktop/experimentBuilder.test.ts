@@ -248,17 +248,31 @@ test("a repair that cannot be passed is refused with what to do", () => {
   }
 });
 
-test("the confirmation says in words what a repair does, and that the run has no capsule", () => {
+test("the confirmation says in words what a repair does, and names the capsule only when the job spec gives one", () => {
   const faultText = "latency_ms=100.0,seed=3";
   const plain = confirmationFacts(choices({ faultText }), []).join("\n");
   assert.ok(!/repair/i.test(plain) && plain.includes("the run's capsule records them"), plain);
   const repair = { name: BUILTIN_REPAIR, options: [{ name: "cell_m", value: "0.5" }, { name: "window_m", value: "1" }] };
   const facts = confirmationFacts(choices({ faultText, repair }), []);
   assert.ok(facts.includes("Repair: bev-grid-search corrects the faulted poses before the model sees them, with cell_m=0.5, window_m=1."));
-  assert.ok(facts.includes("A repaired run has no capsule: the capsule format has no field for a repair."));
-  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+  // Without a job spec a repaired run gets no capsule, so the dialog does not promise one.
+  assert.ok(!/capsule/.test(facts.join("\n")), facts.join("\n"));
+  assert.ok(facts.join("\n").includes("Its size and hashes are not checked before the run."));
+  const planned = confirmationFacts(choices({ faultText, repair }), [], null, null, '{"repair": {}}');
+  assert.ok(planned.join("\n").includes("not checked before the run; the run's capsule records them."));
+  assert.deepEqual(planned.slice(2), facts.slice(2), "nothing else changes");
   const bare = confirmationFacts(choices({ faultText, repair: { name: "m", options: [] } }), []);
   assert.ok(bare.includes("Repair: m corrects the faulted poses before the model sees them, with its default options."));
+});
+
+test("faults that name agents warn before a job over several scenes", () => {
+  const named: string = parity.cases.find((item: any) => item.name === "experiment_fault_v2").perturbation;
+  const warned = (overrides: Partial<BuilderChoices>) =>
+    confirmationFacts(choices(overrides), []).some((fact) => fact.includes("(-rsu 'a' $HOME `id`)") && fact.includes("refuses the whole job"));
+  assert.equal(warned({ faultText: named }), true);
+  assert.equal(warned({ faultText: named, sceneIds: ["s1"] }), false);
+  assert.equal(warned({ faultText: "latency_ms=100,seed=0" }), false);
+  assert.equal(warned({}), false);
 });
 
 test("missing choices are refused, each with what to do", () => {
@@ -402,9 +416,9 @@ test("overrides and a repair together are the parity case's, and the repair need
     assert.ok(found >= 0, `${start} in ${facts.join("\n")}`);
     return found;
   };
-  const places = ["Faults for", "Repair: ", "A repaired run has no capsule", "post.score: 0.25 -> 0.5", "Note: n."].map(at);
+  const places = ["Faults for", "Repair: ", "The time estimate does not include the repair", "post.score: 0.25 -> 0.5", "Note: n."].map(at);
   assert.deepEqual(places, [...places].sort((a, b) => a - b));
-  assert.ok(!facts.join("\n").includes("the run's capsule records them"));
+  assert.ok(!facts.join("\n").includes("the run's capsule records them"), "no job spec was given");
 });
 
 test("registered code and overrides together: any change of the code is another check, and the confirmation says both", () => {

@@ -51,8 +51,9 @@ Each part is its own pull request and can merge alone.
 | a4a2 | Second half, split off to keep a4a reviewable (this pull request, after a4a and its follow-up merged): the curve file with its follower and reader, the checkpoint list and best-checkpoint rule (`coperceive model checkpoints`), the `writes.curve` patterns of the train block. | a4a |
 | a4b | `coperceive experiment train`: a training block in the experiment and capsule format, mapped onto a4a's request; the run record; a checkpoint packaged for evaluation without hand work (`coperceive model package`). This pull request; see "a4b in detail". | a4a2, the experiment commands (a3d), the capsule writer (a1b) |
 | a4c | The app's training screen, first half (this pull request): start a training and resume one through the shared confirmation dialog, the checkpoint table with Resume, the job's state, the trainings kept on this computer; the app's renderer of the training's command and its side of the parity cases (`tests/fixtures/plan_parity/train_cases.json`). See "a4c in detail". | a4b, the dialog (a3c) |
-| a4c2 | The training screen's second half, split off before a4c was written to keep it reviewable: loss and validation curves read while the job runs over the existing SSH path, and Evaluate for a checkpoint (packaged, then planned as an evaluation). Until it lands the app shows neither. | a4c |
-| a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c2 |
+| a4c2 | The training screen's second half, split off before a4c was written to keep it reviewable (this pull request): loss and validation curves read while the job runs over the existing SSH path (`coperceive model curve`), and a notification when a training ends. See "a4c2 in detail". | a4c |
+| a4c3 | Evaluate for a checkpoint in the app (packaged, then planned as an evaluation), split off from a4c2 to keep both reviewable. Until it lands the app does not evaluate a checkpoint. | a4c2 |
+| a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c3 |
 
 **The app cannot start a training before a4c.** The parts before it change no app code.
 `model run --slurm` scripts are byte-identical before and after.
@@ -281,7 +282,47 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
   value. A listing with a hostile name, or over 1 MiB, is refused whole. A job that ended
   without a run folder has no `train.log`, so the page then names the job's Slurm log alone.
 - **Kept on this computer:** the last 20 submitted trainings, checked when they are read.
-- **Not in a4c:** live curves and Evaluate (a4c2); a list of trainings started elsewhere.
+- **Not in a4c:** live curves (a4c2) and Evaluate (a4c3); a list of trainings started elsewhere.
+
+## a4c2 in detail
+
+- **The cluster's coperceive reads the curve, once per request.** No command printed the curve
+  before, so there is one more read-only command, `coperceive model curve`. Fetching the file
+  whole was the alternative: up to 64 MiB a minute, and a second reader of the format in the
+  app. The command opens the file, reads it and ends. A last line without its end is left out,
+  and a file whose first line is not complete yet counts as no curve so far.
+- **Thinned, never averaged.** The app asks for at most 400 training steps and 400 validation
+  epochs. The steps are cut into equal parts; each part keeps its lowest and its highest value
+  (the earliest of equal ones), and the first and the last point stay. So a spike of the loss
+  stays visible, and the best validation value is always among the points. Where the steps
+  between two kept points have a value that is not a finite number, the first of them stays
+  too, so no line hides one; a curve with such values has half as many parts to make room. The
+  answer and the page say how many points there are in all. An answer over 1 MiB, or one with
+  more than 16 names of training values, is refused.
+- **The loss and the validation value are two charts over one epoch axis**, because their
+  scales differ. The training line is solid; the validation line is dashed with a mark at each
+  epoch, and the best one has a ring. Both break at a value that is not a finite number, and a
+  note counts those of the two drawn values only. Tables below hold the same numbers. The app
+  draws no conclusion from them.
+- **A resumed run's curve starts at its checkpoint.** A resume in the app is a run of its own
+  with a curve file of its own; the page names the checkpoint, and the earlier epochs stay with
+  the earlier run.
+- **The pace.** While a job has not ended, its state is read once a minute, also behind another
+  page: a notification needs it, and Job watch does the same. The checkpoints and the curve are
+  read along while the job runs and its section is on screen, and once more when the job is seen
+  to have ended, whichever page is in front, because the notification leads to them. After that
+  only Refresh reads. A connection that is lost does not end the reads; a job that the
+  scheduler answers it has forgotten does. These reads follow one another, one training after the other; Refresh does
+  not wait for them.
+- **One read is shown at once.** The state, the checkpoints and the curve of a read appear
+  together. When only the state was read, or a part failed, "no run folder" and "nothing
+  written" are dropped unless the job still waits, since it may have written in between.
+- **A training's end goes through the notifier of the other jobs** with the same setting. An
+  ended training is marked on this computer and not asked about again after a restart; one that
+  ended while the app was closed is not announced, as for every job.
+- **Not in a4c2:** evaluating a checkpoint from the app (a4c3; until then it is packaged on the
+  server with `coperceive model package`), cancelling a training from the app, its log on the
+  page, and trainings that were started elsewhere.
 
 ## Risks
 
@@ -334,3 +375,6 @@ In general terms; commands, job ids, hardware and measured values go into the pu
 3. a4c: the app's commands run against a4a2's and a4b's run folders and compared with
    the command line's script and checkpoint list; a start from the desktop app on a Mac stays
    **unverified** here, with steps for the maintainer.
+4. a4c2: the app's curve reader run on a copy of a real training's run folder and compared with
+   the curve file number by number, also with a copy cut in the middle of a line and one that
+   grows between two reads. Its pull request says what ran.

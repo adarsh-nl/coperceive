@@ -51,7 +51,7 @@ export type FaultModel = {
   summary: string;
   repairs: string[];
 };
-export type FaultRepair = { name: string; source: "builtin" | "package"; version: string | null; modalities: string[] | null };
+export type FaultRepair = { name: string; source: "builtin" | "package"; version: string | null; modalities: string[] | null; options: Record<string, string> | null };
 export type FaultModels = { plugins: { name: string; error: string | null; models: FaultModel[] }[]; repairs: FaultRepair[] };
 
 const STATES = new Set<string>(["ego", "sent", "packet_lost", "left_out", "no_pose"]);
@@ -134,7 +134,8 @@ function isFaultRepair(value: unknown): value is FaultRepair {
     typeof value.name === "string" &&
     (value.source === "builtin" || value.source === "package") &&
     isTextOrNull(value.version) &&
-    (value.modalities === null || isTexts(value.modalities))
+    (value.modalities === null || isTexts(value.modalities)) &&
+    (value.options === null || (isRecord(value.options) && isTexts(Object.values(value.options))))
   );
 }
 
@@ -356,7 +357,7 @@ export function modelChoices(models: FaultModels | null): ModelChoice[] {
 export function repairChoices(models: FaultModels | null, choice: ModelChoice | null): FaultRepair[] {
   if (!models || !choice) return [];
   return choice.model.repairs.map(
-    (name): FaultRepair => models.repairs.find((row) => row.name === name) ?? { name, source: "package", version: null, modalities: null },
+    (name): FaultRepair => models.repairs.find((row) => row.name === name) ?? { name, source: "package", version: null, modalities: null, options: null },
   );
 }
 

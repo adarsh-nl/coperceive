@@ -109,6 +109,7 @@ def capsule_problems(card: Mapping[str, object]) -> list[str]:
         *_split_problems(_object(experiment.get("split"))),
         *training_problems(experiment, _object(card.get("run"))),
         *_override_problems(card.get("job"), experiment),
+        *_repair_problems(card.get("job")),
     ]
     metrics = card.get("metrics")
     summary = _object(card.get("results")).get("summary")
@@ -282,6 +283,30 @@ def _override_problems(job: object, experiment: Mapping[str, object]) -> list[st
         f"experiment.config.overrides gives {canonical_json(wanted)}: the job would not run "
         "the overrides the experiment states. Export the capsule again instead of editing it."
     ]
+
+
+def _repair_problems(job: object) -> list[str]:
+    """A job's repair corrects the poses of a faulted run, so the job has a fault spec, and
+    each option is listed once."""
+    block = _object(job)
+    repair = _object(block.get("repair"))
+    if not repair:
+        return []
+    problems: list[str] = []
+    if block.get("perturbation") is None:
+        problems.append(
+            "job.repair names a repair method, but job.perturbation is null: a repair corrects "
+            "the poses of a faulted run, and model run refuses --repair without --perturb. "
+            "Export the capsule again instead of editing it."
+        )
+    for key in ("options", "given"):
+        names = [_object(row).get("name") for row in _list(repair.get(key))]
+        for name in sorted({str(name) for name in names if names.count(name) > 1}):
+            problems.append(
+                f"job.repair.{key} lists the option {name} more than once, so its value cannot "
+                "be told. Export the capsule again instead of editing it."
+            )
+    return problems
 
 
 def _split_problems(split: Mapping[str, object]) -> list[str]:

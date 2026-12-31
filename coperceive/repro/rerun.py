@@ -54,7 +54,8 @@ from coperceive.models.spec import ModelSpec, check_options, select_model
 from coperceive.repro.capsule_export import CHECKPOINT_LIMIT, FileDigest, digest_file
 from coperceive.repro.experiment import ArrayTaskRef, Binding, BindingRef, JobSpec, scratch_text
 from coperceive.repro.export import check_card, repo_commit
-from coperceive.repro.schema import CAPSULE_VERSION, ReproError
+from coperceive.repro.schema import CAPSULE_VERSION, ReproError, fits
+from coperceive.robustness.repair import RepairSelection
 from coperceive.robustness.spec import load_perturbation
 from coperceive.viewdata import pose_times
 
@@ -88,14 +89,16 @@ _LISTINGS = ("scenes", "raw")
 _KINDS = {"file": "a file", "dir": "a folder", "interpreter": "an interpreter"}
 # Not a binding: the name `--accept-changed` takes for how the job scores the run.
 EVALUATION = "evaluation"
+# The same for the repair method of the job, as it is installed here.
+REPAIR = "repair"
 DATASET_FILE = "dataset.json"
 
 
 @dataclass(frozen=True)
 class RerunRequest:
     """What ``repro rerun`` was given: the capsule, a path for each binding name (as typed),
-    the run id (``None``: a new one) and the names accepted as changed (bindings, or
-    ``evaluation``)."""
+    the run id (``None``: a new one) and the names accepted as changed (bindings,
+    ``evaluation`` or ``repair``)."""
 
     capsule: Path
     bindings: Mapping[str, str]
@@ -157,7 +160,7 @@ class Rerun:
                     "binding": check.binding,
                     "field": check.field,
                     "recorded": check.recorded,
-                    "found": check.found,
+                    "found": _storable(check),
                 }
                 for check in self.accepted
             ],
@@ -231,12 +234,15 @@ def _plan(request: RerunRequest) -> Rerun:
             "write it again byte for byte. Run it again from the app."
         )
     bound = _bind(job, request.bindings)
-    unknown = sorted(request.accept_changed - set(bound) - {EVALUATION})
+    unknown = sorted(
+        request.accept_changed - set(bound) - {EVALUATION} - ({REPAIR} if job.repair else set())
+    )
     if unknown:
+        method = f", and {REPAIR} for its repair method" if job.repair else ""
         raise ReproError(
             f"--accept-changed {unknown[0]}: the capsule's job has no binding of that name. "
             f"Its names are: {', '.join(bound)}, and {EVALUATION} for how the job scores "
-            "the run."
+            f"the run{method}."
         )
     manifest = resolve_manifest(None, manifest=Path(bound["manifest"]))
     spec = select_model(manifest, job.model)
@@ -406,6 +412,10 @@ def _options(job: JobSpec, bound: Mapping[str, str]) -> RunOptions:
                 "job.perturbation reads back as another fault spec in this coperceive, so the "
                 "job would not run the same faults. Use the coperceive the job was planned with."
             )
+    repair = None
+    if job.repair is not None:
+        given = tuple((row.name, str(row.value)) for row in job.repair.given)
+        repair = RepairSelection(job.repair.name, given)
     flags = job.flags
     return RunOptions(
         model=job.model,
@@ -423,6 +433,7 @@ def _options(job: JobSpec, bound: Mapping[str, str]) -> RunOptions:
         hash_inputs=flags.hash_inputs,
         force=flags.force,
         perturbation=perturbation,
+        repair=repair,
         eval_protocol=flags.eval_protocol,
         evaluate=flags.evaluate,
         eval_config=path("eval_config"),
@@ -607,8 +618,9 @@ def _plan_checks(
     samples: int,
 ) -> list[Check]:
     """What the new plan says beside what the capsule records: the listings of the staged
-    files, the sample count, and the header values that come from the manifest and the
-    interpreter (the others are passed in from the capsule)."""
+    files, the sample count, the header values that come from the manifest and the
+    interpreter (the others are passed in from the capsule), and the repair method as the
+    one installed here checked its options."""
     slurm = job.slurm
     split = cast(dict[str, object], experiment["split"])
     listings = {"scenes": _listing(plan.scene_files), "raw": _listing(plan.raw_files)}
@@ -638,6 +650,12 @@ def _plan_checks(
             ),
         ]
     )
+    if job.repair is not None:
+        was, now = job.repair.record(), plan.repair or {}
+        checks.extend(
+            Check(REPAIR, f"job.repair.{key}", was[key], now.get(key))
+            for key in ("version", "options")
+        )
     return checks
 
 
@@ -652,17 +670,28 @@ def _refuse(checks: Sequence[Check], accepted: frozenset[str]) -> None:
         f"{_source(check.binding)}{'' if check.why is None else f' ({check.why})'}"
         for check in refused
     )
-    names = " ".join(f"--accept-changed {name}" for name in sorted({c.binding for c in refused}))
+    bindings = {check.binding for check in refused}
+    names = " ".join(f"--accept-changed {name}" for name in sorted(bindings))
+    differs = "The bound files are not the ones the capsule records"
+    remedy, anyway = "Bind the files the job was planned with", "with these files anyway"
+    version = "the version of the repair method's package that the run used"
+    if bindings == {REPAIR}:  # no file is bound for a repair
+        differs = "The repair method installed here is not the one the capsule records"
+        remedy, anyway = f"Install {version}", "with the installed method"
+    elif REPAIR in bindings:
+        differs = "What is bound and installed here is not what the capsule records"
+        remedy, anyway = f"{remedy} and install {version}", "with what is here anyway"
     raise ReproError(
-        f"The bound files are not the ones the capsule records: {found}. Nothing was "
-        f"written. Bind the files the job was planned with, or pass {names} to plan the job "
-        "with these files anyway; the new run's rerun record then lists each change."
+        f"{differs}: {found}. Nothing was written. {remedy}, or pass {names} to plan the job "
+        f"{anyway}; the new run's rerun record then lists each change."
     )
 
 
 def _source(binding: str) -> str:
     if binding == EVALUATION:
         return "for how the job scores the run"
+    if binding == REPAIR:
+        return "for the repair method installed here"
     return f"for what is bound to {binding}"
 
 
@@ -758,6 +787,19 @@ def _lines(files: Sequence[str]) -> str:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _storable(check: Check) -> object:
+    """``check.found`` as the rerun record holds it: an option value of a changed repair
+    method that is not free text, such as a path, is left out as null."""
+    found = check.found
+    if check.binding != REPAIR or not isinstance(found, dict):
+        return found
+    options = cast(dict[str, object], found)
+    return {
+        name: value if value == "" or fits(value, "label") else None
+        for name, value in options.items()
+    }
 
 
 def _shown(value: object) -> str:

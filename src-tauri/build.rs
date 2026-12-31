@@ -40,6 +40,8 @@ fn main() {
                     "viewer_update_preferences",
                     "viewer_check_update",
                     "viewer_install_update",
+                    "viewer_studio_job",
+                    "viewer_studio_jobs",
                 ])
                 .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands),
         ),

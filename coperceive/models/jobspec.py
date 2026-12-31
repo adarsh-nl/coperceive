@@ -42,6 +42,7 @@ from coperceive.repro.experiment import (
     EstimateModel,
     Flags,
     JobOption,
+    JobRepair,
     JobSpec,
     Renderer,
     Slurm,
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 JOB_SPEC_SUFFIX = ".job.json"
 _STEP = re.compile(r"\.([A-Za-z0-9_]+)|\[([0-9]+)\]")
 _OPTION = re.compile(r"options\[([0-9]+)\]")
+_REPAIR_OPTION = re.compile(r"repair\.(options|given)\[([0-9]+)\]")
 _TEXT, _MISSING = "text", "missing"
 _MISMATCH = "does not match "
 
@@ -77,6 +79,7 @@ def plan_job_spec(
     """The text of ``<run_id>.job.json`` for ``plan``, or ``None`` and one line that says
     which value does not fit the format, why, and what to change. It never raises for a
     plan that was rendered."""
+    repaired = options.repair is not None
     try:
         return _job_spec(
             plan,
@@ -97,13 +100,14 @@ def plan_job_spec(
         )
     except OSError as error:
         reason = f"a file it needs could not be read ({_one_line(error)})"
-        return None, _note(run_id, reason, "make that file readable and plan again")
+        return None, _note(run_id, repaired, reason, "make that file readable and plan again")
     except ModelSpecError as error:
         reason = f"the plugin manifest could not be hashed ({_one_line(error)})"
-        return None, _note(run_id, reason, "load the manifest from its file and plan again")
+        remedy = "load the manifest from its file and plan again"
+        return None, _note(run_id, repaired, reason, remedy)
     except ReproError as error:
         reason = f"the capsule format in this coperceive could not be used ({_one_line(error)})"
-        return None, _note(run_id, reason, "install coperceive again and plan again")
+        return None, _note(run_id, repaired, reason, "install coperceive again and plan again")
 
 
 def _job_spec(
@@ -115,16 +119,12 @@ def _job_spec(
     repo_root: Path,
     bindings: list[Binding],
 ) -> tuple[str | None, str]:
-    if options.repair is not None:
-        return None, _note(
-            run_id,
-            "this run uses --repair, and the capsule format has no field for a repair method",
-            "plan it without --repair",
-        )
+    repaired = options.repair is not None
     segments = scratch_segments(plan.scratch_template)
     if segments is None or "" in segments or "." in segments:
         return None, _note(
             run_id,
+            repaired,
             f"the scratch template {plan.scratch_template!r} cannot be stored as path "
             "segments with the first '/' implied: it has to start with '/' and have no "
             "empty or '.' segment (no doubled '/' and none at the end)",
@@ -136,7 +136,7 @@ def _job_spec(
     ):
         if seconds is not None and not math.isfinite(seconds):
             reason = f"{flag} is {seconds!r}, which is not a finite number"
-            return None, _note(run_id, reason, "pass a number of seconds and plan again")
+            return None, _note(run_id, repaired, reason, "pass a number of seconds and plan again")
     staged = {option for option, _source, _staged in plan.checkpoints}
     rows: list[JobOption] = []
     for name, value in options.options.items():
@@ -144,6 +144,7 @@ def _job_spec(
         if kind == _MISSING:
             return None, _note(
                 run_id,
+                repaired,
                 f"option {name} is {value!r}, a path that does not exist on this machine, so "
                 "it cannot be recorded as a file or as a folder",
                 "pass a path that exists here, or a value that is not spelled as an absolute "
@@ -154,6 +155,9 @@ def _job_spec(
             continue
         rows.append(JobOption(name, BindingRef(f"option-{name}")))
         bindings.append(_binding(f"option-{name}", kind, Path(value)))
+    repair: JobRepair | None = None
+    if options.repair is not None and plan.repair is not None:
+        repair = JobRepair.of(plan.repair, options.repair.options)
     job = JobSpec(
         renderer=Renderer(name="cli", coperceive_commit=_checkout_commit(repo_root)),
         run_id=run_id,
@@ -204,10 +208,12 @@ def _job_spec(
         ),
         bindings=tuple(bindings),
         script_sha256=hashlib.sha256(plan.script.encode("utf-8")).hexdigest(),
+        repair=repair,
     )
     problems = job.problems()
     if problems:
-        return None, _note(run_id, _unfit(job, problems), "change that value and plan again")
+        reason = _unfit(job, problems)
+        return None, _note(run_id, repaired, reason, "change that value and plan again")
     return json.dumps(job.to_json(), indent=2, sort_keys=True, allow_nan=False) + "\n", ""
 
 
@@ -302,6 +308,10 @@ def _unfit(job: JobSpec, problems: Sequence[str]) -> str:
     option = _OPTION.match(subject)
     if option is not None:
         subject = f"option {job.options[int(option.group(1))].name}"
+    repair_option = _REPAIR_OPTION.match(subject)
+    if repair_option is not None and job.repair is not None:
+        rows = job.repair.given if repair_option.group(1) == "given" else job.repair.options
+        subject = f"repair option {rows[int(repair_option.group(2))].name}"
     rule = rule_text(words.removeprefix(_MISMATCH)) if words.startswith(_MISMATCH) else None
     detail = words if rule is None else f"the rule: {rule.rstrip('.')}"
     count = len(problems)
@@ -317,7 +327,9 @@ def _step(current: object, name: str, index: str) -> object:
     return items[int(index)] if int(index) < len(items) else None
 
 
-def write_job_spec(path: Path, run_id: str, text: str | None, note: str) -> tuple[Path | None, str]:
+def write_job_spec(
+    path: Path, run_id: str, text: str | None, note: str, *, repaired: bool
+) -> tuple[Path | None, str]:
     """Write the job spec ``text`` to ``path``. Without one, remove the file an earlier plan
     of the run id left there: it would describe another script.
 
@@ -331,9 +343,8 @@ def write_job_spec(path: Path, run_id: str, text: str | None, note: str) -> tupl
             path.write_text(text, encoding="utf-8")
         except OSError as error:
             reason = f"the file could not be written ({_one_line(error)})"
-            note = _note(
-                run_id, reason, "make that path writable, or move what is there, and plan again"
-            )
+            remedy = "make that path writable, or move what is there, and plan again"
+            note = _note(run_id, repaired, reason, remedy)
         else:
             return path, ""
     return None, " ".join(part for part in (note, _remove(path)) if part)
@@ -357,9 +368,14 @@ def _one_line(error: Exception) -> str:
     return " ".join(str(error).split())
 
 
-def _note(run_id: str, reason: str, remedy: str) -> str:
+def _note(run_id: str, repaired: bool, reason: str, remedy: str) -> str:
+    """``repaired``: the run has a repair method, which the exporter takes from the job spec
+    alone, so without one it refuses the run instead of describing it without its job."""
+    name = f"{run_id}{JOB_SPEC_SUFFIX}"
+    loss = "only a capsule of this run cannot be used to run it again"
+    if repaired:
+        loss = f"no capsule of this run can be written: a capsule takes the repair from {name}"
     return (
-        f"no {run_id}{JOB_SPEC_SUFFIX} written: {reason}. The script is complete and is not "
-        "affected; only a capsule of this run cannot be used to run it again. To get one, "
-        f"{remedy}."
+        f"no {name} written: {reason}. The script is complete and is not affected; {loss}. "
+        f"To get one, {remedy}."
     )

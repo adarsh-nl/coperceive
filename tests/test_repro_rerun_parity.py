@@ -52,6 +52,7 @@ from tests.test_plan_parity import (
     _cli_script,
     _code_root,
     _entry_matches,
+    _fixture_repair_installed,
     _logical,
     _one_sided_lines,
     _parse,
@@ -170,37 +171,33 @@ def _binds(job: dict[str, Any], planned: dict[str, Any]) -> list[str]:
 
 def _rerun(capsule_path: Path, binds: list[str], *more: str) -> str:
     captured = io.StringIO()
-    with contextlib.redirect_stdout(captured):
+    with contextlib.redirect_stdout(captured), _fixture_repair_installed():
         main(["repro", "rerun", str(capsule_path), *binds, *more])
     text = captured.getvalue()
     return text[text.index("#!/bin/bash") :]
 
 
 def test_the_rerun_cases_are_every_plan_parity_case() -> None:
-    """A case added to ``cases.json`` is held by the rerun too, or this fails. The only
-    exceptions are the cases of ``no_job_spec``, each with its reason; the next test holds
-    each of them to it."""
-    excepted = {item["case"] for item in RERUN["no_job_spec"]}
-    names = [item["name"] for item in CASES["cases"]]
-    assert excepted <= set(names)
-    assert [item["case"] for item in RERUN["cases"]] == [n for n in names if n not in excepted]
+    """A case added to ``cases.json`` is held by the rerun too, or this fails: every case
+    has a job spec."""
+    assert [item["case"] for item in RERUN["cases"]] == [i["name"] for i in CASES["cases"]]
 
 
-@pytest.mark.parametrize(
-    "item", RERUN["no_job_spec"], ids=[i["case"] for i in RERUN["no_job_spec"]]
-)
-def test_a_case_without_a_rerun_really_has_no_job_spec(
-    item: dict[str, Any], tmp_path: Path
-) -> None:
-    """An excepted case is one whose plan writes the job script and no job spec, for the
-    reason the exception gives; once such a run has a job spec, the case must move to
-    ``cases``."""
-    case = _case(item["case"])
-    assert "repair" in case and "--repair" in item["why"], item
+@pytest.mark.parametrize("name", [item["name"] for item in CASES["cases"] if "repair" in item])
+def test_the_job_spec_of_a_case_with_a_repair_holds_it_as_given(name: str, tmp_path: Path) -> None:
+    """The plan of a repaired run writes the job script and a job spec, whose ``repair`` is
+    the case's: the options in the order of the command, and the ones the method checked."""
+    case = _case(name)
     _cli_script(case, tmp_path)
     (script,) = tmp_path.rglob("*.sbatch")
     assert script.name == f"{CASES['run_id']}.sbatch"
-    assert not list(tmp_path.rglob("*.job.json")), item
+    (spec,) = tmp_path.rglob("*.job.json")
+    repair = json.loads(spec.read_text(encoding="utf-8"))["repair"]
+    given = [f"{row['name']}={row['value']}" for row in repair["given"]]
+    assert given == case["repair"]["options"]
+    assert sorted(given) != given
+    assert [f"{row['name']}={row['value']}" for row in repair["options"]] == sorted(given)
+    assert (repair["name"], repair["version"]) == (case["repair"]["name"], "0")
 
 
 def test_every_rerun_case_has_its_app_column() -> None:

@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import shlex
 import socket
 import struct
 import threading
@@ -109,8 +110,12 @@ from tests.dataset_stats_fixture import agreeing_scene, known_scene, write_root
 from tests.disagreement_fixture import disagreement_scene
 from tests.eval_fixture import synthetic_predictions
 from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
+from tests.fault_studio_fixture import FAULTED as STUDIO_FAULTED
+from tests.fault_studio_fixture import LATE as STUDIO_LATE
 from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
+from tests.fault_studio_fixture import REPAIRED as STUDIO_REPAIRED
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
+from tests.fault_studio_fixture import STOPPED as STUDIO_STOPPED
 from tests.fault_studio_fixture import write_set as write_studio_set
 from tests.label_releases import RELEASES
 from tests.opencood_plugin import load
@@ -7423,6 +7428,8 @@ def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
         # A block left on needs a scene on disk: nothing is asked of it for the live steps.
         assert blocks() == [1, 1]
         studio.click()
+        detections = page.get_by_role("group", name="Detections of these faults")
+        session.wait_for(lambda: detections.count() == 1, "the fault studio's job block")
         _turn_disagreement_on(session)
         session.wait_for(
             lambda: any("/run-1/disagreement" in url for url in session.requests), "its answer"
@@ -7432,6 +7439,7 @@ def test_a_live_session_grows_the_timeline_and_is_recorded_with_the_keyboard(
         session.wait_status("live:ros2 at")
         page.wait_for_timeout(500)
         assert blocks() == [0, 0]
+        assert detections.count() == 0
         needs_disk = ("/disagreement", "/fault-preview", "/patches")
         asked = [url for url in session.requests if any(part in url for part in needs_disk)]
         assert [url for url in asked if "/run-1/" not in url] == []
@@ -7462,8 +7470,10 @@ def test_live_detections_are_drawn_as_predictions_and_open_with_their_recording(
     motion, so that the change to bird's-eye snaps and the camera is still for the click."""
     page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
     live_boxes_viewer.feed(0, 100, 200)
+    page.add_init_script('window.__COPERCEIVE_INITIAL_STATE__ = {"fault_studio": true};')
     session = _open_live(page, live_boxes_viewer)
     panel = page.get_by_role("region", name="Live session")
+    studio = page.get_by_role("switch", name="Show fault studio")
     status = page.get_by_role("list", name="Status legend")
 
     def drawn() -> str:
@@ -7477,6 +7487,8 @@ def test_live_detections_are_drawn_as_predictions_and_open_with_their_recording(
         truth = "RSU 1, ground truth (/rsu1/objects): 3 messages with 6 boxes. 6 boxes on"
         assert truth in panel.inner_text()
         assert "/car1/image: its images are recorded, and not shown" in panel.inner_text()
+        # A detector's boxes are no run on a scene on disk, which a job for faults would need.
+        assert studio.count() == 0
         source = page.get_by_role("group", name="Sources").get_by_role("button", name="single")
         source.focus()
         page.keyboard.press("Enter")
@@ -7514,6 +7526,7 @@ def test_live_detections_are_drawn_as_predictions_and_open_with_their_recording(
         chosen = page.locator("#prediction-run")
         session.wait_for(lambda: "mine (not evaluated)" in chosen.inner_text(), "its run chosen")
         session.wait_for(lambda: drawn() == "Prediction, not evaluated 2", "the recorded boxes")
+        session.wait_for(lambda: studio.count() == 1, "the fault studio of the recorded scene")
 
         thumb = page.locator(".cam-thumb[data-camera='car1/front']")
         session.wait_for(lambda: thumb.locator("canvas").count() == 1, "the recorded picture")
@@ -9525,6 +9538,307 @@ def test_the_fault_studio_keeps_faults_with_the_scene_they_were_set_on(
         page.get_by_role("option", name=SCENE_STUDIO, exact=True).click()
         session.wait_status(f"{SCENE_STUDIO} at")
         session.wait_for(lambda: offset.input_value() == "1.5", "the first scene's faults again")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+# The app's viewer window: the bridge commands are answered here and kept on record. The shell's
+# own checks and the main window are not played (studio_job.rs, newExperimentScreen.test.ts).
+STUDIO_DESKTOP_JS = """
+(() => {
+  window.__COPERCEIVE_VIEWER_WINDOW__ = true;
+  window.__STUDIO_TEST__ = { calls: [], notes: { planned: null, jobs: [] }, refuse: "" };
+  const test = window.__STUDIO_TEST__;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: () => 1,
+    unregisterCallback: () => {},
+    metadata: { currentWindow: { label: "viewer" }, currentWebview: { label: "viewer" } },
+    invoke: async (cmd, args) => {
+      const name = cmd.replace("plugin:viewer-bridge|", "");
+      if (name.startsWith("viewer_studio")) test.calls.push([name, args ?? null]);
+      if (name === "viewer_get_preferences") return { fault_studio: true };
+      if (name === "viewer_studio_jobs") return test.notes;
+      if (name === "viewer_studio_job") {
+        if (test.refuse) throw test.refuse;
+        if (args.request) test.notes = { ...test.notes, planned: args.request };
+        return true;
+      }
+      return null;
+    },
+  };
+})();
+"""
+
+
+def _studio_calls(page: Page, name: str) -> list[Any]:
+    calls = cast(list[list[Any]], page.evaluate("() => window.__STUDIO_TEST__.calls"))
+    return [args for called, args in calls if called == name]
+
+
+def _studio_notes(page: Page, notes: dict[str, Any]) -> None:
+    """The shell noted a job: it holds the new notes and sends its fixed event, nothing more."""
+    page.evaluate(
+        """(notes) => {
+            window.__STUDIO_TEST__.notes = notes;
+            window.dispatchEvent(new Event('coperceive-studio-jobs'));
+        }""",
+        notes,
+    )
+
+
+def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_one(
+    browser: Browser, studio_url: str
+) -> None:
+    """In the app's viewer window, from the keyboard: a fault, the request to the main window
+    exactly as the server wrote the spec, each state of the job from the notes with no polling,
+    and the run with exactly these faults compared with its clean run."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
+    page.add_init_script(STUDIO_DESKTOP_JS)
+    session = _Session(page, studio_url)
+    try:
+        page.goto(f"{studio_url}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_STUDIO} at 0 µs")
+        toggle = page.get_by_role("switch", name="Show fault studio")
+        toggle.wait_for()
+        assert page.evaluate("() => window.__STUDIO_TEST__.calls") == []
+
+        def press(name: str) -> None:
+            page.get_by_role("button", name=name, exact=True).focus()
+            page.keyboard.press("Enter")
+
+        def turn_on() -> None:
+            toggle.focus()
+            page.keyboard.press("Enter")
+
+        _preview_after(session, turn_on, "")
+        block = page.get_by_role("group", name="Detections of these faults")
+        job_button = page.get_by_role("button", name="Set up a job for these faults…")
+        assert job_button.is_disabled()
+        assert "The preview above is instant and runs no model" in block.inner_text()
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        offset.focus()
+        answer = _preview_after(session, lambda: page.keyboard.type("1"), '"pose_offset_x":1')
+        session.wait_for(job_button.is_enabled, "the job button")
+
+        # Reached with Tab, used with Enter.
+        page.get_by_role("button", name="Copy fault spec").focus()
+        page.keyboard.press("Tab")
+        assert job_button.evaluate("node => node === document.activeElement")
+        page.keyboard.press("Enter")
+        session.wait_for(lambda: "Planned: a faulted job" in block.inner_text(), "the plan")
+        request = {
+            "scene_id": SCENE_STUDIO,
+            "plugin": None,
+            "model": None,
+            "spec": answer["spec"],
+            "repair": None,
+        }
+        assert _studio_calls(page, "viewer_studio_job") == [{"request": request}]
+        assert "New experiment is open in the main window." in block.inner_text()
+
+        job: dict[str, Any] = {
+            "request": {**request, "plugin": "fake", "model": "default"},
+            "repair_options": [],
+            "job_id": "4242",
+            "plan_id": "plan-7",
+            "server_name": "Cluster A",
+            "queue_reason": "Priority",
+            "exit_code": None,
+            "read_at": int(time.time() * 1000),
+            "followed": True,
+        }
+        line = block.locator("li")
+        states = (("pending", "queued (Priority), read at "), ("running", "running, read at "))
+        for state, said in states:
+            _studio_notes(page, {"planned": None, "jobs": [{**job, "state": state}]})
+            words = f"Faulted job 4242 (fake default) on Cluster A: {said}"
+            session.wait_for(lambda words=words: words in line.inner_text(), state)
+        assert "Planned:" not in block.inner_text()
+
+        # A later reading of the same state changes the line and is not announced.
+        news = block.locator("[aria-live=polite]")
+        assert (news.text_content() or "").endswith("Faulted job 4242: running.")
+        page.evaluate(
+            """() => {
+                window.__STUDIO_TEST__.told = 0;
+                const count = (changes) => { window.__STUDIO_TEST__.told += changes.length; };
+                const region = document.querySelector('.fault-jobs');
+                const every = { childList: true, subtree: true, characterData: true };
+                new MutationObserver(count).observe(region, every);
+            }"""
+        )
+        before = line.inner_text()
+        later = {**job, "state": "running", "read_at": job["read_at"] + 60_000}
+        _studio_notes(page, {"planned": None, "jobs": [later]})
+        session.wait_for(lambda: line.inner_text() != before, "the time of the later reading")
+        assert page.evaluate("() => window.__STUDIO_TEST__.told") == 0
+        closed = {**job, "state": "running", "followed": False}
+        _studio_notes(page, {"planned": None, "jobs": [closed]})
+        session.wait_for(lambda: "It is not followed now" in line.inner_text(), "the closed page")
+        assert "Run history in the main window has the job." in line.inner_text()
+        read = len(_studio_calls(page, "viewer_studio_jobs"))
+        page.wait_for_timeout(1200)
+        assert len(_studio_calls(page, "viewer_studio_jobs")) == read, "the page polls nothing"
+        _studio_notes(page, {"planned": None, "jobs": [{**job, "state": "completed"}]})
+        session.wait_for(lambda: "Choose Open predictions" in line.inner_text(), "the end")
+        assert (news.text_content() or "").endswith("Faulted job 4242: finished.")
+        assert page.evaluate("() => window.__STUDIO_TEST__.told") > 0
+        press("Show the job page")
+        session.wait_for(
+            lambda: _studio_calls(page, "viewer_studio_job")[-1] == {"request": None}, "the page"
+        )
+
+        # The library's run with these faults, never the partial one with others.
+        found = f"Run {STUDIO_FAULTED} (studio 1.0) has exactly these faults. It had no repair."
+        assert found in block.inner_text()
+        assert STUDIO_STOPPED not in block.inner_text()
+        # The repaired run is newer: it comes second, says so, and has its own button.
+        text = block.inner_text()
+        fixed = f"Run {STUDIO_REPAIRED} (studio 1.0) has exactly these faults. Its poses were"
+        assert text.index(found) < text.index(f"{fixed} repaired with bev-grid-search 1"), text
+        serious = cast(list[dict[str, Any]], _serious_axe(page, ".fault-body"))
+        assert serious == [], [(v["id"], [n["target"] for n in v["nodes"]]) for v in serious]
+        run = page.locator("#prediction-run")
+        other = page.locator("#prediction-compare")
+        for kind, shown in (("repaired", STUDIO_REPAIRED), ("faulted", STUDIO_FAULTED)):
+            press(f"Show the {kind} run beside the clean run")
+            session.wait_for(lambda: run.inner_text().strip() == STUDIO_CLEAN, "the clean run")
+            session.wait_for(lambda shown=shown: other.inner_text().strip() == f"B: {shown}", shown)
+        comparing = page.get_by_role("switch", name="Show model comparison")
+        assert comparing.get_attribute("aria-checked") == "true"
+
+        # Another seed is another spec: no result, and the job says so and gives its faults back.
+        seed = page.get_by_label("Seed (a whole number ≥ 0)")
+        _preview_after(session, lambda: seed.fill("5"), '"seed":5')
+        changed = "It is not for what is on screen: its faults differ."
+        session.wait_for(lambda: changed in line.inner_text(), "the change")
+        assert "No finished, scored run on this scene has exactly these faults" in (
+            block.inner_text()
+        )
+        _preview_after(session, lambda: press("Load the faults of job 4242"), '"seed":0')
+        session.wait_for(lambda: found in block.inner_text(), "the run again")
+        assert (offset.input_value(), seed.input_value()) == ("1", "0")
+        # The button has done its work and is gone; the focus is on the job's line, not lost.
+        assert page.get_by_role("button", name="Load the faults of job 4242").count() == 0
+        assert line.evaluate("node => node === document.activeElement")
+
+        _preview_after(session, lambda: offset.fill("3"), '"pose_offset_x":3')
+        stopped = f"Run {STUDIO_STOPPED} has these faults but is not shown as their result"
+        session.wait_for(lambda: stopped in block.inner_text(), "the partial run")
+        page.evaluate("() => { window.__STUDIO_TEST__.refuse = 'No job was set up: a reason.'; }")
+        press("Set up a job for these faults…")
+        session.wait_for(lambda: "No job was set up: a reason." in block.inner_text(), "refused")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_run_and_a_job_of_one_scene_are_never_shown_for_the_same_faults_on_another(
+    browser: Browser, studio_url: str
+) -> None:
+    """A latency of every cooperating agent is the same spec on both scenes, and only the first
+    one has a run and a job with it: the second scene names, compares and lists neither."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
+    page.add_init_script(STUDIO_DESKTOP_JS)
+    session = _Session(page, studio_url)
+    try:
+        page.goto(f"{studio_url}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_STUDIO} at 0 µs")
+        toggle = page.get_by_role("switch", name="Show fault studio")
+        toggle.wait_for()
+        _preview_after(session, toggle.click, "")
+        block = page.get_by_role("group", name="Detections of these faults")
+        latency = page.get_by_label("Latency (ms, ≥ 0)")
+        answer = _preview_after(session, lambda: latency.fill("100"), "latency_ms")
+        request = {
+            "scene_id": SCENE_STUDIO,
+            "plugin": "fake",
+            "model": "default",
+            "spec": answer["spec"],
+            "repair": None,
+        }
+        job: dict[str, Any] = {
+            "request": request,
+            "repair_options": [],
+            "job_id": "4242",
+            "plan_id": STUDIO_LATE,
+            "server_name": "Cluster A",
+            "state": "completed",
+            "queue_reason": None,
+            "exit_code": 0,
+            "read_at": int(time.time() * 1000),
+            "followed": True,
+        }
+        _studio_notes(page, {"planned": {**request, "spec": None}, "jobs": [job]})
+        found = f"Run {STUDIO_LATE} (studio 1.0) has exactly these faults."
+        compare = block.get_by_role("button", name="Show the faulted run beside")
+
+        def shown_here() -> bool:
+            text = block.inner_text()
+            return found in text and "Faulted job 4242" in text and "Planned: a clean job" in text
+
+        session.wait_for(shown_here, "the first scene's run and job")
+        assert compare.is_enabled()
+
+        session.choose_scene(SCENE_STUDIO_B)
+        session.wait_for(lambda: latency.input_value() == "", "the other scene's own fields")
+        latency.fill("100")
+        nothing = "No finished, scored run on this scene has exactly these faults"
+        session.wait_for(lambda: nothing in block.inner_text(), "the other scene's answer")
+        spec = page.locator("code.fault-spec")
+        session.wait_for(lambda: spec.inner_text() == answer["spec"], "the same spec")
+        page.wait_for_timeout(500)  # a late answer of the first scene would show by now
+        text = block.inner_text()
+        assert nothing in text and f"Run {STUDIO_LATE}" not in text, text
+        assert "4242" not in text and "Planned:" not in text, text
+        assert compare.count() == 0
+
+        page.locator("#scene-id").click()
+        page.get_by_role("option", name=SCENE_STUDIO, exact=True).click()
+        session.wait_status(f"{SCENE_STUDIO} at")
+        session.wait_for(shown_here, "the first scene's run and job again")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_fault_studio_without_the_app_shows_the_command_and_no_job_button(
+    browser: Browser, studio_url: str
+) -> None:
+    session = _studio(browser, studio_url, setting=True)
+    page = session.page
+    try:
+        _preview_after(session, page.get_by_role("switch", name="Show fault studio").click, "")
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        answer = _preview_after(session, lambda: offset.fill("1"), '"pose_offset_x":1')
+        block = page.get_by_role("group", name="Detections of these faults")
+        page.get_by_text("The same run as a command", exact=True).click()
+        shown = block.locator("code.fault-command")
+        session.wait_for(lambda: shown.count() == 1, "the command")
+        assert shlex.split(shown.inner_text()) == [
+            "coperceive",
+            "model",
+            "run",
+            "PLUGIN",
+            "--model=MODEL",
+            "--scenes=SCENES_FOLDER",
+            f"--scene-ids={SCENE_STUDIO}",
+            "--out=RUNS_FOLDER",
+            "--run-id=RUN_ID",
+            "--option=checkpoint=CHECKPOINT_FILE",
+            f"--perturb={answer['spec']}",
+            "--evaluate",
+        ]
+        assert "This page cannot set up a job" in block.inner_text()
+        assert block.get_by_role("button", name="Set up").count() == 0
+        # The run is in the served library, so the compare works here too.
+        assert block.get_by_role("button", name="Show the faulted run beside").is_enabled()
         assert session.errors == [], session.errors
     finally:
         page.close()

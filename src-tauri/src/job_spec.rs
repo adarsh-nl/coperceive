@@ -83,6 +83,18 @@ pub struct JobFacts {
     /// cluster: `dir`, `file` or `missing`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_paths: Vec<(String, String)>,
+    /// What the run will record of its repair; None without one, or when the cluster's
+    /// coperceive did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<RepairRecord>,
+}
+
+/// `provenance.repair` of a run: the method, its version and all its options as it checked them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RepairRecord {
+    pub name: String,
+    pub version: String,
+    pub options: BTreeMap<String, String>,
 }
 
 /// The seconds one model's manifest states (`resources`).
@@ -101,11 +113,17 @@ const REBUILD: &str = "plan the run again in New evaluation or New experiment wi
 const CHANGE: &str = "change that value and plan the run again";
 
 /// The one line of a run without a job spec, in the words of `_note` in
-/// coperceive/models/jobspec.py.
-pub(crate) fn no_spec_note(run_id: &str, reason: &str, remedy: &str) -> String {
+/// coperceive/models/jobspec.py. Without its spec a run with a repair gets no capsule at all.
+fn no_spec_note(plan: &RunPlan, reason: &str, remedy: &str) -> String {
+    let name = format!("{}.job.json", plan.id);
+    let loss = if plan.repair.is_some() {
+        format!("no capsule of this run can be written: a capsule takes the repair from {name}")
+    } else {
+        "only a capsule of this run cannot be used to run it again".to_string()
+    };
     format!(
-        "no {run_id}.job.json written: {reason}. The script is complete and is not affected; \
-         only a capsule of this run cannot be used to run it again. To get one, {remedy}."
+        "no {name} written: {reason}. The script is complete and is not affected; {loss}. To \
+         get one, {remedy}."
     )
 }
 
@@ -118,7 +136,7 @@ pub(crate) fn job_spec(
     preview: &SubmissionPreview,
 ) -> Result<(String, String), String> {
     build(profile, plan, options, preview)
-        .map_err(|NoSpec(reason, remedy)| no_spec_note(&plan.id, &reason, remedy))
+        .map_err(|NoSpec(reason, remedy)| no_spec_note(plan, &reason, remedy))
 }
 
 fn no<T>(reason: impl Into<String>, remedy: &'static str) -> Result<T, NoSpec> {
@@ -131,11 +149,29 @@ struct RunLine<'a> {
     options: Vec<(&'a str, &'a str)>,
     /// The run saves feature maps, within this budget in bytes (None is the default one).
     capture: Option<Option<u64>>,
+    /// The repair method and its options in their order.
+    repair: Option<(&'a str, Vec<(&'a str, &'a str)>)>,
 }
 
 impl<'a> RunLine<'a> {
     fn get(&self, flag: &str) -> &'a str {
         self.flags.get(flag).copied().unwrap_or("")
+    }
+
+    /// Takes one word of `repair_words`: the method once, then each option once, as a rerun
+    /// writes them again.
+    fn push_repair(&mut self, word: &'a str) -> bool {
+        if let Some(name) = word.strip_prefix("--repair=") {
+            return self.repair.replace((name, Vec::new())).is_none();
+        }
+        let option = word.strip_prefix("--repair-option=").and_then(|text| text.split_once('='));
+        match (&mut self.repair, option) {
+            (Some((_, given)), Some((name, value))) if given.iter().all(|(known, _)| *known != name) => {
+                given.push((name, value));
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -146,27 +182,29 @@ fn run_line(argv: &[String]) -> Result<RunLine<'_>, NoSpec> {
     let mut words = argv[start.map_or(argv.len(), |at| at + 2)..]
         .iter()
         .map(String::as_str);
-    let mut line = RunLine { flags: BTreeMap::new(), options: Vec::new(), capture: None };
+    let mut line =
+        RunLine { flags: BTreeMap::new(), options: Vec::new(), capture: None, repair: None };
     let mut no_record = 0;
     while let Some(word) = words.next() {
         if word == NO_RECORDED_PYTHON_FLAG {
             no_record += 1;
             continue;
         }
-        if word.starts_with("--repair") {
-            return no(
-                "this run uses --repair, and the capsule format has no field for a repair method",
-                "plan it without --repair",
-            );
-        }
-        // The capture is where `push_capture` puts it: once, its budget right behind it, and
-        // only the interpreter's words after it. A rerun writes it there again.
+        // The repair follows the fault spec, and the capture is where `push_capture` puts it:
+        // once, its budget right behind it, and only the interpreter's words after it. A rerun
+        // writes both there again.
         let ended = no_record > 0 || line.flags.contains_key("--plugin-python");
+        let repair = word.starts_with("--repair");
+        let faulted = line.flags.contains_key("--perturb");
+        if repair && faulted && line.capture.is_none() && !ended && line.push_repair(word) {
+            continue;
+        }
         let placed = match word {
+            _ if repair => false,
             CAPTURE_FLAG => line.capture.is_none() && !ended,
             CAPTURE_MAX_BYTES_FLAG => line.capture == Some(None) && !ended,
             "--plugin-python" => true,
-            _ => line.capture.is_none(),
+            _ => line.capture.is_none() && line.repair.is_none(),
         };
         let known =
             matches!(word, "--option" | CAPTURE_MAX_BYTES_FLAG) || RUN_FLAGS.contains(&word);
@@ -412,6 +450,36 @@ fn build(
         bindings.push(binding(&key, kind, value));
     }
 
+    let repair = match &line.repair {
+        None => None,
+        Some((name, given)) => {
+            let Some(found) = facts.repair.as_ref().filter(|found| found.name == *name) else {
+                return no(
+                    format!(
+                        "this run uses --repair, and the plan does not record the version and the \
+                         checked options of {name:?} (an earlier version of the app saved it, or \
+                         the cluster's coperceive did not say)"
+                    ),
+                    "update coperceive on the cluster if it is older, and plan the run again",
+                );
+            };
+            let row = |name: &str, value: &str| -> Result<Value, NoSpec> {
+                fitting("the name of a repair option", name, is_name)?;
+                let value = fitting(&format!("repair option {name}"), value, is_option_text)?;
+                Ok(json!({"name": name, "value": value}))
+            };
+            let options: Result<Vec<Value>, NoSpec> =
+                found.options.iter().map(|(name, value)| row(name, value)).collect();
+            let given: Result<Vec<Value>, NoSpec> =
+                given.iter().map(|(name, value)| row(name, value)).collect();
+            Some(json!({
+                "name": fitting("the repair method", name, is_name)?,
+                "version": fitting("the repair method's version", &found.version, is_label)?,
+                "options": options?,
+                "given": given?,
+            }))
+        }
+    };
     let mut flags = json!({
         "evaluate": plan.evaluate,
         "eval_protocol": line.flags.get("--protocol"),
@@ -464,7 +532,7 @@ fn build(
                    "conversion_s": part.conversion_s, "per_sample_s": part.per_sample_s})
         })
         .collect();
-    let job = json!({
+    let mut job = json!({
         "kind": "model-run",
         "renderer": {"name": "app", "coperceive_commit": commit},
         "run_id": plan.id,
@@ -494,6 +562,10 @@ fn build(
         "bindings": bindings,
         "script_sha256": sha256_hex(preview.script.as_bytes()),
     });
+    // Absent without a repair, as in the CLI's spec.
+    if let Some(repair) = repair {
+        job["repair"] = repair;
+    }
     let text = match serde_json::to_string_pretty(&job) {
         Ok(text) if text.len() < SPEC_LIMIT => format!("{text}\n"),
         _ => return no("it would be over 1 MiB, which no capsule reads", "select fewer scenes"),
@@ -584,7 +656,7 @@ pub(crate) fn files_note(plan: &RunPlan, stdout: &str) -> Option<String> {
         .find_map(|line| line.trim().strip_prefix("JOB_SPEC_NOTE="))
         .unwrap_or("the cluster did not say that it was written");
     Some(no_spec_note(
-        &plan.id,
+        plan,
         &format!("the cluster refused or could not write it ({})", reason.trim_end_matches('.')),
         "correct that and submit the plan again",
     ))
@@ -898,6 +970,52 @@ mod tests {
             let reason = read(&more).expect_err("a capture that is not the app's own");
             assert!(reason.contains(named), "{more:?}: {reason}");
         }
+    }
+
+    /// The repair is read only in the form and the place the run line has it in: behind the
+    /// fault spec, the method once, each option once, before the capture and the interpreter.
+    #[test]
+    fn a_repair_is_read_only_as_the_run_line_writes_it() {
+        let words = |more: &[&str]| -> Vec<String> {
+            ["python", "-m", "coperceive", "model", "run", "--option", "code_dir=/c"]
+                .iter()
+                .chain(more)
+                .map(|word| word.to_string())
+                .collect()
+        };
+        let (on, method) = (CAPTURE_FLAG, "--repair=grid");
+        let (option, fault) = ("--repair-option=a=x=1 y", ["--perturb", "{}"]);
+        let afters: [&[&str]; 4] =
+            [&[], &[on], &["--plugin-python", "/p"], &["--no-recorded-python"]];
+        for after in afters {
+            let argv = words(&[&fault[..], &[method, option, "--repair-option=b="], after].concat());
+            let line = run_line(&argv).ok().expect("the app's own words");
+            assert_eq!(line.repair, Some(("grid", vec![("a", "x=1 y"), ("b", "")])), "{argv:?}");
+            let argv = words(&[&fault[..], &[method], after].concat());
+            assert_eq!(run_line(&argv).ok().expect("no options").repair, Some(("grid", vec![])));
+        }
+        assert_eq!(run_line(&words(&fault)).ok().expect("no repair").repair, None);
+        for more in [
+            vec![option, method],
+            vec![method, method],
+            vec![method, option, "--repair-option=a=2"],
+            vec![method, "--repair-option=a"],
+            vec!["--repair", "grid"],
+            vec![method, "--repair-option", "a=1"],
+            vec![method, "--repairs=x"],
+            vec![on, method],
+            vec!["--plugin-python", "/p", method],
+            vec!["--no-recorded-python", method],
+        ] {
+            let argv = words(&[&fault[..], more.as_slice()].concat());
+            let Err(NoSpec(reason, _)) = run_line(&argv) else {
+                panic!("{more:?} was dropped");
+            };
+            assert!(reason.contains("--repair"), "{more:?}: {reason}");
+        }
+        // Another selection word behind the repair, which the app never writes.
+        let argv = words(&[&fault[..], &[method, "--scene-ids", "a"]].concat());
+        assert!(run_line(&argv).is_err());
     }
 
     /// Run by the machine's own `sh`, with no coperceive to import: an earlier spec is moved

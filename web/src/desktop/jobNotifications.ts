@@ -3,8 +3,8 @@
  * Native notifications for the cluster jobs the app is already watching
  * (Settings → General → "Notify me when a cluster job finishes", off by default).
  *
- * The two job watchers (JobWatch for run jobs, the dataset view for prepare
- * jobs) hand every state they read to `observeJob`. This module alone decides
+ * The job watchers (JobWatch for run jobs, the dataset view for prepare jobs,
+ * trainingWatch for trainings) hand every state they read to `observeJob`. This module alone decides
  * whether that is news: one notification per job, when a job that was seen
  * pending or running reaches finished, failed or cancelled. It starts no timer
  * and reads nothing from the cluster; with the setting off it calls nothing of
