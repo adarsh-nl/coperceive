@@ -399,11 +399,17 @@ coperceive experiment grid ... --run-id <run-id> --submit --files-sha256 <the 64
 When the script or the task map would now be another one, for example because the manifest
 changed, nothing is submitted and the command says so. The hash covers the text of the two files:
 the paths, the resources, the number of samples and the cells. It does not cover the list of
-staged scene files (`.scenes.txt` beside them), what a checkpoint holds, or the coperceive code
-the tasks run: a task uses the checkout as it is when the task starts. Each cell's run records the
-checkpoint's MD5 and, when it is known, the coperceive commit
+staged scene files (`.scenes.txt` beside them), what those files and a checkpoint hold, or the
+coperceive code the tasks run: a task uses the checkout as it is when the task starts. Each
+cell's run records the checkpoint's MD5 and, when it is known, the coperceive commit
 ([Provenance](../spec/model-plugin.md#provenance-in-runjson)). `grid-scores` does not compare
 the commits.
+
+Prepare the scenes before you write a grid, and not again while it runs, so that every cell reads
+the same ones. `experiment grid` gives no warning about scenes that were prepared with other
+conversion rules than the installed version has, such as OPV2V, V2XSet and V2V4Real scenes from
+before v0.2.0, which have LiDAR intensity 0. Each task does, in its log
+([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)).
 
 ### A grid from the desktop app
 
@@ -431,6 +437,11 @@ fault field, with the server's own `coperceive experiment grid`.
    as one task has completed; the cells then show their numbers, and a cell without one says
    why. Collect again when more tasks have completed. When tasks failed, the page says how many
    and where their logs are.
+7. **Open run** on a completed cell opens it in the viewer. It copies the files that **Open
+   predictions** copies, with the cell's `contribution.json`
+   ([agent contribution](agent-contribution.md#a-run-on-a-cluster)) and `capsule.json`
+   ([capsule](../eval.md#capsule-in-the-viewer)) when you wrote them into its run folder on the
+   server.
 
 The page takes at most 64 cells and 1 to 8 tasks at once. Models that need another GPU
 request, CPUs, memory or sensors cannot share one array, and coperceive then writes nothing.

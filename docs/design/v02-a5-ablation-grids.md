@@ -671,8 +671,11 @@ Written on 2026-12-31. A comparison of fusion methods needed a grid file and the
 Everything here ran on one real Slurm cluster, from 2026-12-23 to 2026-12-26, through the
 command line of the part named, on two prepared V2XSet test scenes per run. Every GPU task had
 one NVIDIA A40-class GPU, 8 CPU cores and 16 GB. The scores are for checking that the cells
-run what they record; they are not benchmark results. The pull requests of the parts have the
-commands and the full tables.
+run what they record; they are not benchmark results. The scenes were prepared before LiDAR
+intensity was read from the files, so every point had intensity 0 and the scores are not
+comparable with runs on scenes prepared now
+([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). The pull requests of the parts
+have the commands and the full tables.
 
 **The 2 × 2 sweep (a5a).** Pose noise 0 and 0.4 m × latency 0 and 1 frame, one seed, the zoo's
 CoBEVT LiDAR model. A job array counts one job per task, so the grid ran as two 2-task arrays
