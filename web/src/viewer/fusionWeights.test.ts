@@ -31,6 +31,8 @@ function index(frames: FeatureFrame[]): FeatureIndex {
     status: "complete",
     stop: null,
     reason: null,
+    saved_frames: frames.length,
+    saved_bytes: 1000,
     max_bytes: 1000,
     model_class: "PointPillarIntermediate",
     agent_layer: "backbone.blocks.0",

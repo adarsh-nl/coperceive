@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A robustness sweep as one Slurm job array, from the app (ADR 0030).
+//! A robustness sweep as one Slurm job array, from the app (ADR 0030). For a sweep over
+//! several models (a grid of experiments) only the command differs (`crate::sweep_grid`).
 //!
 //! The app renders the command `coperceive robustness sweep <definition> ... --slurm
 //! --slurm-array`; the cluster's own coperceive writes the script, the task map and the
@@ -20,6 +21,7 @@ use crate::hpc::{
     coperceive_argv, normalise_path, validate_constraint_override, validate_gres_override,
     ServerProfile,
 };
+use crate::job_spec::sha256_hex;
 use crate::run_plan::{validate_path_in_roots, validate_plugin_python, PLUGIN_PYTHON_FLAG};
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::{quote_remote_argv, shell_quote, CommandResult};
@@ -41,6 +43,9 @@ pub const ARRAY_LIMIT_MAX: u32 = 8;
 pub const SWEEPS_FOLDER: &str = "sweeps";
 /// The first line of a task map (`ARRAY_TASKS_HEADER` in coperceive/models/slurm.py).
 pub const TASKS_HEADER: &str = "coperceive-array-tasks 1";
+/// The first line when each task also has a line for the checkpoint file it stages, as in a
+/// sweep over models that take one (`ARRAY_TASKS_HEADER_2`).
+pub const TASKS_HEADER_2: &str = "coperceive-array-tasks 2";
 
 /// Planning reads every selected scene to list the files a task stages.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
@@ -58,7 +63,8 @@ const CHANGED: &str = "The command changed after it was shown (the sweep or the 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SweepArrayRequest {
-    /// The sweep's run id, `sweep-<digits>`; each cell's run id is `<run id>-<10 hex>`.
+    /// The sweep's run id, `sweep-<digits>`; each cell's run id is `<run id>-<10 hex>`. A
+    /// sweep over models has `grid-<digits>` and `<run id>-<12 hex>`.
     pub run_id: String,
     /// The plugin's manifest, as the cluster's `coperceive model list --json` names it.
     pub manifest: String,
@@ -79,6 +85,7 @@ pub struct SweepArrayRequest {
     pub plugin_python: String,
     /// Fault field name to its values, each the number as typed (`0.5`).
     pub axes: BTreeMap<String, Vec<String>>,
+    /// The fault seeds; not used by a sweep over models without a fault field.
     pub seeds: Vec<String>,
     /// How many tasks run at once, 1 to 8.
     pub limit: u32,
@@ -87,6 +94,35 @@ pub struct SweepArrayRequest {
     pub gres: String,
     #[serde(default)]
     pub constraint: String,
+    /// The models a sweep compares, all of the plugin of `manifest`. Empty: a robustness sweep
+    /// of `model`. With models the run id is `grid-<digits>`, `model` is the first of them, and
+    /// `axes` and `seeds` may be empty; the command is `crate::sweep_grid`'s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<GridModel>,
+    /// The plugin's name in the cluster's list; empty without `models`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
+    /// Only in the submission of a grid: `files_sha256` of the written plan.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub files_sha256: String,
+}
+
+impl SweepArrayRequest {
+    /// Whether this sweep compares models, as a grid of experiments.
+    pub fn is_grid(&self) -> bool {
+        !self.models.is_empty()
+    }
+}
+
+/// One model of a sweep over models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridModel {
+    /// The model's key in the manifest.
+    pub key: String,
+    /// Its checkpoint file on the cluster; empty for a model that takes none.
+    #[serde(default)]
+    pub checkpoint: String,
 }
 
 /// The three lines coperceive prints before it writes an array, kept as printed, with the
@@ -129,6 +165,9 @@ pub struct SweepArrayPlan {
     /// The `warning: ...` lines coperceive printed on standard error, as printed (the
     /// command line shows them too).
     pub warnings: Vec<String>,
+    /// For a grid: SHA-256 of `script` followed by `task_map`, for its submission.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub files_sha256: String,
 }
 
 pub(crate) fn pattern(text: &str) -> Regex {
@@ -142,7 +181,11 @@ pub(crate) fn no_control(text: &str) -> bool {
 /// A folder on the cluster that the command names: absolute, inside the profile's data or
 /// code folders, one line. `~` is refused: the command quotes every word, so it would not
 /// be expanded.
-fn cluster_folder(profile: &ServerProfile, path: &str, what: &str) -> Result<String, String> {
+pub(crate) fn cluster_folder(
+    profile: &ServerProfile,
+    path: &str,
+    what: &str,
+) -> Result<String, String> {
     if path.starts_with('~') {
         return Err(format!(
             "Give the {what} as an absolute path that starts with /: the sweep's command \
@@ -166,10 +209,11 @@ fn number_text(axis: &str, text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// The sweep definition the command takes in place of a file: a JSON mapping of each
-/// varied field to its values, then `seeds`, the fields in coperceive's order. The numbers
-/// are passed as typed; coperceive parses them and writes each cell's fault spec itself.
-pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
+/// The varied fault fields in coperceive's order, each with its values as a JSON list. The
+/// numbers are passed as typed.
+pub(crate) fn axis_lists(
+    request: &SweepArrayRequest,
+) -> Result<Vec<(&'static str, String)>, String> {
     if let Some(unknown) = request
         .axes
         .keys()
@@ -180,7 +224,7 @@ pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
             AXES.join(", ")
         ));
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut lists: Vec<(&'static str, String)> = Vec::new();
     for axis in AXES {
         let Some(values) = request.axes.get(axis) else {
             continue;
@@ -198,14 +242,13 @@ pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
             }
             seen.push(number);
         }
-        parts.push(format!("\"{axis}\":[{}]", seen.join(",")));
+        lists.push((axis, format!("[{}]", seen.join(","))));
     }
-    if parts.is_empty() {
-        return Err(format!(
-            "The sweep varies no field. Give values for at least one of {}.",
-            AXES.join(", ")
-        ));
-    }
+    Ok(lists)
+}
+
+/// The fault seeds as a JSON list.
+pub(crate) fn seed_list(request: &SweepArrayRequest) -> Result<String, String> {
     if request.seeds.is_empty() {
         return Err("The sweep needs at least one seed, for example 0.".to_string());
     }
@@ -224,8 +267,24 @@ pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
         }
         seeds.push(seed.to_string());
     }
-    parts.push(format!("\"seeds\":[{}]", seeds.join(",")));
-    Ok(format!("{{{}}}", parts.join(",")))
+    Ok(format!("[{}]", seeds.join(",")))
+}
+
+/// The sweep definition the command takes in place of a file: a JSON mapping of each
+/// varied field to its values, then `seeds`, the fields in coperceive's order. coperceive
+/// parses the numbers and writes each cell's fault spec itself.
+pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
+    let lists = axis_lists(request)?;
+    if lists.is_empty() {
+        return Err(format!(
+            "The sweep varies no field. Give values for at least one of {}.",
+            AXES.join(", ")
+        ));
+    }
+    let seeds = seed_list(request)?;
+    let field = |(name, values): &(&str, String)| format!("\"{name}\":{values},");
+    let fields: String = lists.iter().map(field).collect();
+    Ok(format!("{{{fields}\"seeds\":{seeds}}}"))
 }
 
 /// The sweep's `--out`: `<results_root>/sweeps/<run id>`, inside the results folder.
@@ -255,8 +314,8 @@ pub struct CellPaths {
 }
 
 /// The paths of the cell `cell_run_id` of the sweep `request`: the cell must be one of this
-/// sweep's (`<sweep run id>-<10 hex>`, the digest coperceive gives each cell); any other
-/// name is refused before anything runs. Reads nothing on the cluster.
+/// sweep's (`<sweep run id>-<10 hex>`, or 12 hex for a sweep over models); any other name is
+/// refused before anything runs. Reads nothing on the cluster.
 pub fn cell_paths(
     profile: &ServerProfile,
     request: &SweepArrayRequest,
@@ -265,7 +324,7 @@ pub fn cell_paths(
     let store = sweep_out(profile, &request.run_id)?;
     let own = cell_run_id
         .strip_prefix(&format!("{}-", request.run_id))
-        .is_some_and(|digest| pattern(r"^[0-9a-f]{10}$").is_match(digest));
+        .is_some_and(|digest| digest.len() == digest_len(&request.run_id));
     if !own || !crate::run_predictions::is_sweep_cell(cell_run_id) {
         return Err(format!(
             "{cell_run_id:?} is not a cell of sweep {}. Refresh the sweep's task states and \
@@ -286,25 +345,28 @@ pub fn cell_paths(
     })
 }
 
+/// Whether a run id is that of a sweep over models: a grid of experiments.
+pub(crate) fn is_grid_id(run_id: &str) -> bool {
+    run_id.starts_with("grid-")
+}
+
+/// How many hex digits coperceive adds to the run id for a cell's.
+fn digest_len(run_id: &str) -> usize {
+    10 + 2 * usize::from(is_grid_id(run_id))
+}
+
 fn check_run_id(run_id: &str) -> Result<(), String> {
-    if !pattern(r"^sweep-[0-9]{1,20}$").is_match(run_id) {
+    if !pattern(r"^(sweep|grid)-[0-9]{1,20}$").is_match(run_id) {
         return Err(format!(
-            "{run_id:?} is not a sweep run id the app makes (sweep-<digits>). Start the sweep \
-             again from the Sweeps page."
+            "{run_id:?} is not a sweep run id the app makes (sweep-<digits>, or grid-<digits> for \
+             a sweep over models). Start the sweep again from the Sweeps page."
         ));
     }
     Ok(())
 }
 
-/// The argv of the sweep's command, with the profile's coperceive command first. With
-/// `submit` it is the same command with `--submit` at the end. Runs nothing.
-pub fn sweep_argv(
-    profile: &ServerProfile,
-    request: &SweepArrayRequest,
-    submit: bool,
-) -> Result<Vec<String>, String> {
-    let out = sweep_out(profile, &request.run_id)?;
-    let definition = definition_text(request)?;
+/// The plugin's manifest as the cluster listed it.
+pub(crate) fn manifest_file(request: &SweepArrayRequest) -> Result<&str, String> {
     let manifest = request.manifest.trim();
     if !manifest.starts_with('/')
         || !no_control(manifest)
@@ -315,13 +377,117 @@ pub fn sweep_argv(
              model again from the cluster's list."
         ));
     }
-    if !pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").is_match(&request.model) {
+    Ok(manifest)
+}
+
+pub(crate) fn check_model(model: &str) -> Result<(), String> {
+    if !pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").is_match(model) {
         return Err(format!(
-            "The model name {:?} is not one a manifest declares. Choose the model again from \
-             the cluster's list.",
-            request.model
+            "The model name {model:?} is not one a manifest declares. Choose the model again from \
+             the cluster's list."
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn check_scene_ids(request: &SweepArrayRequest) -> Result<(), String> {
+    for id in &request.scene_ids {
+        if id.is_empty() || id.starts_with('-') || id.contains(',') || !no_control(id) {
+            return Err(format!(
+                "The scene id {id:?} cannot be passed: a scene id is not empty, does not start \
+                 with -, and has no comma or control character. Correct the scene ids."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The key of a `key=value` model option.
+pub(crate) fn option_key(option: &str) -> Result<&str, String> {
+    let (key, _) = option.split_once('=').unwrap_or((option, ""));
+    if !option.contains('=')
+        || !pattern(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$").is_match(key)
+        || !no_control(option)
+    {
+        return Err(format!(
+            "The model option {option:?} is not key=value with a key of letters, digits, _, . \
+             and - and no control character. Correct the model options."
+        ));
+    }
+    Ok(key)
+}
+
+/// The plugin's own interpreter; None when the request names none.
+pub(crate) fn interpreter(request: &SweepArrayRequest) -> Result<Option<&str>, String> {
+    if request.plugin_python.trim().is_empty() {
+        return Ok(None);
+    }
+    validate_plugin_python(&request.plugin_python).map_err(|_| {
+        format!(
+            "The plugin interpreter {:?} is not a full path on one line. Give the full path of \
+             the plugin's python on the cluster.",
+            request.plugin_python
+        )
+    })?;
+    Ok(Some(&request.plugin_python))
+}
+
+/// The Slurm words a sweep and a grid share: the partition, the scratch template and the
+/// array's own GPU request and node features.
+pub(crate) fn slurm_words(
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+) -> Result<Vec<(&'static str, String)>, String> {
+    if !(1..=ARRAY_LIMIT_MAX).contains(&request.limit) {
+        return Err(format!(
+            "{} tasks at once is outside 1 to {ARRAY_LIMIT_MAX}. Choose a number in that range.",
+            request.limit
+        ));
+    }
+    let partition = profile.defaults.partition.as_deref().map(str::trim);
+    let partition = partition.filter(|text| !text.is_empty()).ok_or_else(|| {
+        "The server has no default partition, and coperceive never guesses one. Set the \
+         partition in the server's settings, then try again."
+            .to_string()
+    })?;
+    let scratch = profile.scratch_template.to_string();
+    let mut words = vec![
+        ("--slurm-partition", partition.to_string()),
+        ("--slurm-scratch-template", scratch),
+    ];
+    let gres = request.gres.trim();
+    if !gres.is_empty() {
+        words.push(("--slurm-gres", validate_gres_override(gres)?.to_string()));
+    }
+    let constraint = request.constraint.trim();
+    if !constraint.is_empty() {
+        let constraint = validate_constraint_override(constraint)?;
+        words.push(("--slurm-constraint", constraint.to_string()));
+    }
+    Ok(words)
+}
+
+/// The argv of the sweep's command, with the profile's coperceive command first. With
+/// `submit` it is the same command with `--submit` at the end. Runs nothing.
+pub fn sweep_argv(
+    profile: &ServerProfile,
+    request: &SweepArrayRequest,
+    submit: bool,
+) -> Result<Vec<String>, String> {
+    if request.is_grid() {
+        return crate::sweep_grid::grid_argv(profile, request, submit);
+    }
+    if is_grid_id(&request.run_id) {
+        return Err(format!(
+            "{} is the run id of a sweep over models, and this one names none. Start the sweep \
+             again from the Sweeps page.",
+            request.run_id
+        ));
+    }
+    let out = sweep_out(profile, &request.run_id)?;
+    let definition = definition_text(request)?;
+    let manifest = manifest_file(request)?;
+    check_model(&request.model)?;
     let scenes = cluster_folder(profile, request.scenes.trim(), "scenes folder")?;
     let mut args: Vec<String> = vec![
         "robustness".into(),
@@ -334,15 +500,8 @@ pub fn sweep_argv(
         "--scenes".into(),
         scenes,
     ];
+    check_scene_ids(request)?;
     if !request.scene_ids.is_empty() {
-        for id in &request.scene_ids {
-            if id.is_empty() || id.starts_with('-') || id.contains(',') || !no_control(id) {
-                return Err(format!(
-                    "The scene id {id:?} cannot be passed: a scene id is not empty, does not \
-                     start with -, and has no comma or control character. Correct the scene ids."
-                ));
-            }
-        }
         args.push("--scene-ids".into());
         args.push(request.scene_ids.join(","));
     }
@@ -355,47 +514,15 @@ pub fn sweep_argv(
         )?);
     }
     for option in &request.options {
-        let (key, _) = option.split_once('=').unwrap_or((option.as_str(), ""));
-        if !option.contains('=')
-            || !pattern(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$").is_match(key)
-            || !no_control(option)
-        {
-            return Err(format!(
-                "The model option {option:?} is not key=value with a key of letters, digits, \
-                 _, . and - and no control character. Correct the model options."
-            ));
-        }
+        option_key(option)?;
         args.push("--option".into());
         args.push(option.clone());
     }
-    if !request.plugin_python.trim().is_empty() {
-        validate_plugin_python(&request.plugin_python).map_err(|_| {
-            format!(
-                "The plugin interpreter {:?} is not a full path on one line. Give the full path \
-                 of the plugin's python on the cluster.",
-                request.plugin_python
-            )
-        })?;
+    if let Some(python) = interpreter(request)? {
         args.push(PLUGIN_PYTHON_FLAG.into());
-        args.push(request.plugin_python.clone());
+        args.push(python.to_string());
     }
-    if !(1..=ARRAY_LIMIT_MAX).contains(&request.limit) {
-        return Err(format!(
-            "{} tasks at once is outside 1 to {ARRAY_LIMIT_MAX}. Choose a number in that range.",
-            request.limit
-        ));
-    }
-    let partition = profile
-        .defaults
-        .partition
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .ok_or_else(|| {
-            "The server has no default partition, and coperceive never guesses one. Set the \
-             partition in the server's settings, then try again."
-                .to_string()
-        })?;
+    let slurm = slurm_words(profile, request)?;
     let results = normalise_path(&profile.results_root, "results_root")?;
     args.extend(
         [
@@ -410,26 +537,11 @@ pub fn sweep_argv(
         .map(str::to_string),
     );
     args.push(request.limit.to_string());
-    args.extend(
-        [
-            "--slurm-partition",
-            partition,
-            "--slurm-results",
-            results.as_str(),
-            "--slurm-scratch-template",
-            profile.scratch_template.as_str(),
-        ]
-        .map(str::to_string),
-    );
-    let gres = request.gres.trim();
-    if !gres.is_empty() {
-        args.push("--slurm-gres".into());
-        args.push(validate_gres_override(gres)?.to_string());
-    }
-    let constraint = request.constraint.trim();
-    if !constraint.is_empty() {
-        args.push("--slurm-constraint".into());
-        args.push(validate_constraint_override(constraint)?.to_string());
+    for (flag, value) in slurm {
+        args.extend([flag.to_string(), value]);
+        if flag == "--slurm-partition" {
+            args.extend(["--slurm-results".to_string(), results.clone()]);
+        }
     }
     if submit {
         args.push("--submit".into());
@@ -516,11 +628,15 @@ pub fn parse_task_map(text: &str, run_id: &str) -> Result<Vec<ArrayCell>, String
         .strip_suffix('\n')
         .ok_or_else(|| damaged("its last line has no line break"))?;
     let mut lines = body.split('\n');
-    if lines.next() != Some(TASKS_HEADER) {
+    let header = lines.next();
+    // Only the tasks of a grid can stage a checkpoint each.
+    let staged = is_grid_id(run_id) && header == Some(TASKS_HEADER_2);
+    if !staged && header != Some(TASKS_HEADER) {
         return Err(damaged("its first line is not the task map header"));
     }
     let task_line = pattern(r"^task\t(0|[1-9][0-9]{0,5})\t([^\t]+)\t([1-9][0-9]{0,3})$");
-    let cell_id = pattern(&format!(r"^{}-[0-9a-f]{{10}}$", regex::escape(run_id)));
+    let digits = digest_len(run_id);
+    let cell_id = pattern(&format!(r"^{}-[0-9a-f]{{{digits}}}$", regex::escape(run_id)));
     let mut cells: Vec<ArrayCell> = Vec::new();
     while let Some(line) = lines.next() {
         let found = task_line
@@ -548,6 +664,13 @@ pub fn parse_task_map(text: &str, run_id: &str) -> Result<Vec<ArrayCell>, String
                 return Err(damaged("an argument has a control character"));
             }
             argv.push(argument.to_string());
+        }
+        if staged {
+            // Shown with the rest of the task map; the page keeps no copy of its own.
+            let file = lines.next().unwrap_or_default();
+            if !file.starts_with('/') || file.ends_with('/') || !no_control(file) {
+                return Err(damaged("a task's checkpoint file is missing or damaged"));
+            }
         }
         cells.push(ArrayCell {
             index,
@@ -586,9 +709,14 @@ pub(crate) fn sentence(line: &str) -> String {
     }
 }
 
-fn is_too_old(result: &CommandResult) -> bool {
-    result.stderr.contains("unrecognized arguments")
-        || result.stderr.contains("invalid choice: 'robustness'")
+/// The message for a coperceive that does not know the command; None for any other failure.
+fn too_old(request: &SweepArrayRequest, result: &CommandResult) -> Option<String> {
+    let says = |text: &str| result.stderr.contains(text);
+    if request.is_grid() {
+        return crate::sweep_grid::too_old(result);
+    }
+    let old = says("unrecognized arguments") || says("invalid choice: 'robustness'");
+    old.then(|| TOO_OLD.to_string())
 }
 
 /// `<out>/.slurm/<run id>.array.<suffix>`, read back unchanged and at most 1 MiB.
@@ -664,7 +792,10 @@ fn written(
             limits.tasks
         ));
     }
+    let shown = format!("{script}{task_map}");
+    let grid = request.is_grid();
     Ok(SweepArrayPlan {
+        files_sha256: if grid { sha256_hex(shown.as_bytes()) } else { String::new() },
         command,
         out,
         limits,
@@ -704,8 +835,8 @@ pub fn write_array(
 ) -> Result<SweepArrayPlan, String> {
     let (command, result) = run_confirmed(runner, profile, request, false, confirmed)?;
     if !result.success {
-        if is_too_old(&result) {
-            return Err(TOO_OLD.to_string());
+        if let Some(old) = too_old(request, &result) {
+            return Err(old);
         }
         return Err(format!(
             "The cluster's coperceive did not write the job array: {} When the cause is fixed, \
@@ -729,19 +860,29 @@ pub fn submit_array(
     let (command, result) = run_confirmed(runner, profile, request, true, confirmed)?;
     let job_id = job_id_in(&result.stdout, "job ");
     if !result.success {
-        if is_too_old(&result) {
-            return Err(TOO_OLD.to_string());
+        if let Some(old) = too_old(request, &result) {
+            return Err(old);
+        }
+        let last = last_error_line(&result);
+        // The answer to an earlier submission was lost: the array is there to be followed.
+        let sent = pattern("already submitted as job array ([0-9]{1,20});");
+        if let Some(known) = sent.captures(&last) {
+            return Err(format!(
+                "Job array {} was already submitted for this sweep, and nothing was submitted \
+                 again. Choose Write job array… once more: the page then follows that array.",
+                &known[1]
+            ));
         }
         return Err(match job_id {
             Some(id) => format!(
                 "Job array {id} was submitted, but coperceive stopped after that: {} Do what it \
                  says before you submit this sweep again.",
-                sentence(&last_error_line(&result))
+                sentence(&last)
             ),
             None => format!(
                 "The cluster's coperceive did not submit the job array: {} When the cause is \
                  fixed, submit the job array again.",
-                sentence(&last_error_line(&result))
+                sentence(&last)
             ),
         });
     }
@@ -1375,6 +1516,16 @@ mod tests {
         );
         let error = submit_array(&fake, &profile, &request, &submit_command).unwrap_err();
         assert!(error.starts_with("Job array 4244 was submitted"), "{error}");
+        // The answer to an earlier submission was lost, and the user submits again.
+        let again = "This sweep was already submitted as job array 4243; a second submission \
+             would run every cell again.\n";
+        let fake = Fake::default().answer("--submit", false, "", again);
+        let error = submit_array(&fake, &profile, &request, &submit_command).unwrap_err();
+        assert!(
+            error.starts_with("Job array 4243 was already submitted for this sweep")
+                && error.ends_with("the page then follows that array."),
+            "{error}"
+        );
         let fake = Fake::default().answer("--submit", true, &limits_text(2), "");
         assert!(submit_array(&fake, &profile, &request, &submit_command)
             .unwrap_err()

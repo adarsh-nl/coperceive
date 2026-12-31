@@ -701,11 +701,19 @@ class FeatureStore:
             pass  # a folder that still has content stays
 
 
-def describe(block: Mapping[str, object], *, budget_reached: bool = False) -> str:
-    """One line for the command's output about a run's ``feature_capture`` block."""
+def describe(
+    block: Mapping[str, object], *, budget_reached: bool = False, only_skipped: bool = False
+) -> str:
+    """One line for the command's output about a run's ``feature_capture`` block.
+    ``only_skipped``: every selected scene already had its boxes, so none ran."""
     status, reason = block.get("status"), block.get("reason")
     if status == "unavailable":
         return f"feature capture not available for this model: {reason}"
+    if not block.get("scenes"):
+        none = "feature capture: no scene was captured, because"
+        if only_skipped:
+            return f"{none} every selected scene already had its boxes; run them again with --force"
+        return f"{none} no scene ran to its end" + (f" ({reason})" if reason else "")
     kept = f"{block.get('frames')} frames, {block.get('bytes')} bytes"
     if status == "complete":
         return f"feature capture complete: {kept}"

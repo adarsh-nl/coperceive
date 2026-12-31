@@ -7,7 +7,10 @@ is the format; it holds no paths and no cluster names.
 
 ## The grid file
 
-YAML or JSON, one mapping, format `coperceive-experiment-grid` version 1:
+YAML or JSON, one mapping, format `coperceive-experiment-grid` version 1. The command also
+takes the same mapping as its argument, as JSON text: an argument that starts with `{` is
+always the grid itself, never a file name, and a file its `experiment` names is then relative
+to the current folder.
 
 ```yaml
 format: coperceive-experiment-grid
@@ -130,3 +133,20 @@ The record names no path but the two files relative to `out`, so it can be share
 results. `coperceive experiment fetch` reads it to bring the cells' results home
 ([Experiments](../guides/experiments.md#fetch)); a record whose cell ids are not this grid's is
 refused.
+
+## The grid's scores
+
+`<out>/<run-id>.scores.json`, written by `coperceive experiment grid-scores`, format
+`coperceive-experiment-grid-scores` version 1:
+
+| Key | Meaning |
+| --- | --- |
+| `run_id` | The grid's run id. |
+| `eval` | One entry, the evaluation config every scored cell shares: `name` (`default`, the preset's id, or `config`), `path` (the config file the runs were scored with, or null) and the resolved `config`. |
+| `preset` | The evaluation preset (`id` and `sha256`), or null. |
+| `cells` | One per cell of the grid, in order: `index`, `run_id`, `eval` and `reason`. |
+
+A scored cell's `eval` holds, under the config's `name`, the `criterion` and `mAP`: one
+`mAP@<threshold> all` per threshold, pooled over the cell's scenes as `eval report` pools
+them, or null when no class has ground truth. Its `reason` is null. A cell without a complete
+scored run has an empty `eval`, and its `reason` says why in one line of printable text.

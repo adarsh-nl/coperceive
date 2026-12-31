@@ -34,7 +34,6 @@ import {
   type ThemeChoice,
 } from "../viewer/themeSetting";
 import { useViewerDefaults } from "../viewer/viewerDefaults";
-import { useFeatureMaps } from "../viewer/featureMapsSetting";
 import type { Viewpoint } from "../viewer/viewpoints";
 import { saveCinemaDrift, saveViewerStyle } from "../viewer/viewerStyle";
 import { ViewerStyleSettings } from "../viewer/ViewerStyleSettings";
@@ -148,7 +147,6 @@ export function DesktopPreferences() {
   const [boxEditing, setBoxEditing] = useAnnotationEditing();
   const [faultStudio, setFaultStudio] = useFaultStudioSetting();
   const [viewerDefaults, setViewerDefaults] = useViewerDefaults();
-  const [featureMaps, setFeatureMaps] = useFeatureMaps();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(initialThemeChoice);
   const [reopenLast, setReopenLast] = useState<boolean>(D.general.reopen_last_session);
   const [autoUpdate, setAutoUpdate] = useState<boolean>(D.updates.auto_download_updates);
@@ -242,10 +240,9 @@ export function DesktopPreferences() {
     setViewerDefaults({ pointSize: D.viewer.viewer_point_size });
     setViewerDefaults({ defaultViewpoint: D.viewer.default_viewpoint });
     saveThemeChoice(D.viewer.theme_choice);
-    // Only the main window may change these three (the viewer window shows no rows for them).
+    // Only the main window may change these two (the viewer window shows no rows for them).
     if (!isViewerWindow()) setBoxEditing(D.viewer.annotation_editing);
     if (!isViewerWindow()) setFaultStudio(D.viewer.fault_studio);
-    if (!isViewerWindow()) setFeatureMaps(D.viewer.feature_maps);
   };
 
   const resetDatasets = () => {
@@ -491,16 +488,6 @@ export function DesktopPreferences() {
               title="Fault studio (preview)"
               description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment (needs Experiment builder). ${defaultNote(onOff(D.viewer.fault_studio))}`}
               onChange={setFaultStudio}
-            />
-          </div>
-        )}
-        {isViewerWindow() ? null : (
-          <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
-            <SettingRow
-              checked={featureMaps}
-              title="Feature maps (preview)"
-              description={`Adds a Feature maps panel to the viewer: the maps a run saved with coperceive model run --capture-features, drawn under the scene for each sample. The app does not copy them from a cluster: a cluster run's maps show once its run folder, with the features folders, is on this computer. ${defaultNote(onOff(D.viewer.feature_maps))}`}
-              onChange={setFeatureMaps}
             />
           </div>
         )}
