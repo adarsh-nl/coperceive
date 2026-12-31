@@ -1076,14 +1076,29 @@ where
     false
 }
 
-/// Shows the main window and puts it in front. It stays: a question about feature maps that
-/// was to hide it again after the answer no longer does (that question notes its own hiding
-/// after this call).
-fn present_main_window(main: &tauri::WebviewWindow) -> bool {
+/// The main window is wanted for itself: a question about feature maps that was to hide it
+/// again after the answer no longer does.
+fn main_window_stays(main: &tauri::WebviewWindow) {
     use tauri::Manager;
     if let Some(state) = main.try_state::<Arc<AppState>>() {
         state.feature_fetch.main_goes_back();
     }
+}
+
+/// Shows the main window, to stay. Every place that shows it goes through here or through
+/// `present_main_window`; only the question about feature maps uses `raise_main_window`.
+fn show_main_window(main: &tauri::WebviewWindow) {
+    main_window_stays(main);
+    let _ = main.show();
+}
+
+/// Shows the main window, to stay, and puts it in front. False: it is not on screen.
+fn present_main_window(main: &tauri::WebviewWindow) -> bool {
+    main_window_stays(main);
+    raise_main_window(main)
+}
+
+fn raise_main_window(main: &tauri::WebviewWindow) -> bool {
     let _ = main.unminimize();
     let _ = main.show();
     let visible = wait_until_window_visible(
@@ -5527,7 +5542,7 @@ fn receive_view_links(app: &tauri::AppHandle, urls: &[&str]) {
     if let Some(main) = app.get_webview_window("main") {
         if forward {
             let _ = main.unminimize();
-            let _ = main.show();
+            show_main_window(&main);
             let _ = main.set_focus();
         }
         let _ = app.emit_to("main", "view-link", kind);
@@ -6559,7 +6574,7 @@ fn main() {
                         cleared._legacy_timestamp_ns = None;
                     });
                     if let Some(main) = app.get_webview_window("main") {
-                        let _ = main.show();
+                        show_main_window(&main);
                     }
                 } else if state::validate_dataset_root(&root_path).is_ok() {
                     let h = handle.clone();
@@ -6596,7 +6611,7 @@ fn main() {
                                     eprintln!("[auto-connect] Error connecting to last root: {err}");
                                     let _ = std::io::Write::flush(&mut std::io::stderr());
                                     if let Some(main) = h.get_webview_window("main") {
-                                        let _ = main.show();
+                                        show_main_window(&main);
                                     }
                                 }
                             }
@@ -6610,13 +6625,13 @@ fn main() {
                         serde_json::json!({ "root": root_str }),
                     );
                     if let Some(main) = app.get_webview_window("main") {
-                        let _ = main.show();
+                        show_main_window(&main);
                     }
                     write_test_marker_file(&state, None);
                 }
             } else {
                 if let Some(main) = app.get_webview_window("main") {
-                    let _ = main.show();
+                    show_main_window(&main);
                 }
                 write_test_marker_file(&state, None);
             }
@@ -6645,7 +6660,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-hpc-workspace", ());
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6653,7 +6668,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-library", ());
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6661,7 +6676,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-get-data", ());
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6669,7 +6684,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-open-folder", ());
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6677,7 +6692,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-hpc-workspace", ());
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6698,7 +6713,7 @@ fn main() {
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("navigate-get-data", ());
                         // The main window is hidden while a viewer is open.
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                     }
                 }
@@ -6800,7 +6815,7 @@ fn main() {
                     use tauri::Emitter;
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.unminimize();
-                        let _ = main.show();
+                        show_main_window(&main);
                         let _ = main.set_focus();
                         let _ = main.emit("coperceive-open-demo", ());
                     }
@@ -6963,7 +6978,7 @@ fn main() {
                             }
                             if window.app_handle().get_webview_window("viewer").is_none() {
                                 if let Some(main) = window.app_handle().get_webview_window("main") {
-                                    let _ = main.show();
+                                    show_main_window(&main);
                                     let _ = main.set_focus();
                                 }
                             }

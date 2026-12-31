@@ -14,7 +14,7 @@ use coperceive_desktop::run_predictions::{check_stream_root, run_bytes_bounded};
 use coperceive_desktop::server_profiles::ServerEntry;
 use coperceive_desktop::ssh::build_ssh_command_for;
 
-use crate::{find_server_entry, present_main_window, ssh_bin, stream_predictions_dir, stream_session_key, AppState};
+use crate::{find_server_entry, raise_main_window, ssh_bin, stream_predictions_dir, stream_session_key, AppState};
 
 /// Where the open run came from: its server, its store there and the runs' folder here.
 struct Origin {
@@ -84,13 +84,14 @@ pub fn ask_in_main_window(
     state.feature_fetch.ask(run_id, scene_id)?;
     // Opening a run hides the main window; one the user minimized is not hidden.
     let shown = main.is_visible().unwrap_or(true) || main.is_minimized().unwrap_or(false);
-    // Asked again before the answer: the window is shown now, but the first question showed it.
-    let was_hidden = state.feature_fetch.main_goes_back() || !shown;
-    present_main_window(&main);
-    state.feature_fetch.main_comes_forward(was_hidden);
+    // Noted before the window is shown, so that whatever else shows it meanwhile can undo it.
+    state.feature_fetch.main_comes_forward(!shown);
+    raise_main_window(&main);
     let asked = serde_json::json!({ "run_id": run_id, "scene_id": scene_id });
-    main.emit_to("main", "fetch-feature-maps", asked)
-        .map_err(|error| format!("The main window could not be asked: {error}. Try again."))
+    main.emit_to("main", "fetch-feature-maps", asked).map_err(|error| {
+        state.feature_fetch.main_goes_back(); // no question, so no answer that hides it
+        format!("The main window could not be asked: {error}. Try again.")
+    })
 }
 
 /// The question is answered: the viewer comes back to the front, and the main window is hidden
