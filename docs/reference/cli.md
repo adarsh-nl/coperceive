@@ -1981,11 +1981,12 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
        [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
-       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option
-       K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit]
-       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
-       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--work WORK] [--force] [--score-only] [--config [NAME=]FILE] [--preset ID] [--repair NAME]
+       [--repair-option K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit
+       N] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres
+       SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT] [--slurm-time HH:MM:SS] [--slurm-logs
+       SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE]
+       definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -2024,6 +2025,10 @@ options:
   --force  Re-emit every cell even when its run exists, reusing the per-scene cache;
                         the model runs for every scene the cache cannot answer. Leave it out to
                         only score.
+  --score-only  Score the finished cells and write sweep.json; never run the model.
+                        Refused while a cell has no complete run under --out, and with --force.
+                        With --slurm: write one short job without a GPU that does this on the
+                        cluster.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
   --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
@@ -2048,7 +2053,8 @@ options:
                         the capsules of their runs (coperceive repro export --capsule).
   --slurm-array-limit N
                         With --slurm-array: how many cells run at once; default 1, at most 8.
-  --submit  With --slurm-array: also sbatch the array and record its job id.
+  --submit  With --slurm-array: also sbatch the array and record its job id. With
+                        --slurm --score-only: also sbatch the scoring job.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
@@ -2060,6 +2066,9 @@ options:
                         Node features for --slurm, written as #SBATCH --constraint: feature names
                         joined by '&' or by '|'. Default: the manifest's
                         resources.slurm_constraint.
+  --slurm-time HH:MM:SS
+                        With --slurm --score-only: the scoring job's time limit (also D-HH:MM:SS);
+                        default 04:00:00. It is a limit, not an estimate.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS
