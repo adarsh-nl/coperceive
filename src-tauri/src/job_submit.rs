@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::hpc::{EnvironmentKind, JobState, ServerProfile};
+use crate::job_spec;
 use crate::model_code_plan::{check_code_words, code_facts, still_registered, CodeFacts};
 use crate::model_code_run::SavedCode;
 use crate::run_plan::{
@@ -29,6 +30,9 @@ use crate::ssh::shell_quote;
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+/// The step before `sbatch` when it also lists the scenes for the job spec: that part ends
+/// itself after 90 seconds (`job_spec::files_script`), so it never makes the step fail.
+const JOB_SPEC_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// Wall time of a custom pipeline's run when the form leaves it empty. A built-in model's
 /// run never uses it: its default is the CLI's own estimate (`RunPlan::time_estimate`).
@@ -93,7 +97,16 @@ pub struct SubmissionPreview {
     #[serde(default)]
     pub constraint: Option<String>,
     pub script: String,
-    /// Hash of `script`; the confirm call must send it back unchanged.
+    /// The run's job spec, as it is written on the cluster just before the job is submitted
+    /// (`crate::job_spec`), and where. None for a custom pipeline and when there is none.
+    #[serde(default)]
+    pub job_spec: Option<String>,
+    #[serde(default)]
+    pub job_spec_path: Option<String>,
+    /// Why a built-in run has no job spec, or what the spec leaves out; else empty.
+    #[serde(default)]
+    pub job_spec_note: String,
+    /// Hash of `script` and `job_spec`; the confirm call must send it back unchanged.
     pub preview_hash: String,
     /// The registered code the script runs, for the confirmation; None for the plugin's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +123,9 @@ pub struct JobSubmitOutcome {
     pub queue_reason: Option<String>,
     /// The plan the submitted job belongs to.
     pub plan_id: String,
+    /// Why the submitted built-in run has no job spec on the cluster; None when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_spec_note: Option<String>,
 }
 
 fn script_hash(script: &str) -> String {
@@ -318,6 +334,12 @@ pub fn render_run_script(
         defaults.qos = Some(qos.to_string());
     }
     defaults.validate()?;
+    if builtin {
+        // The limit in the form the job spec holds, so that a rerun of the job writes the same
+        // line: `4:00:00` is written `04:00:00`. `UNLIMITED` stays as it is.
+        let typed = defaults.time_limit.take().unwrap_or_default();
+        defaults.time_limit = Some(crate::repro::card_time_limit(&typed).unwrap_or(typed));
+    }
     let partition = defaults
         .partition
         .as_deref()
@@ -537,8 +559,7 @@ pub fn render_run_script(
     ));
     lines.push(String::new());
     let script = lines.join("\n");
-    let preview_hash = script_hash(&script);
-    Ok(SubmissionPreview {
+    let mut preview = SubmissionPreview {
         plan_id: plan.id.clone(),
         job_name,
         partition: partition.to_string(),
@@ -546,10 +567,25 @@ pub fn render_run_script(
         cpus_per_task: defaults.cpus_per_task,
         gres: defaults.gres.clone(),
         constraint: constraint.map(str::to_string),
+        preview_hash: script_hash(&script),
         script,
-        preview_hash,
+        job_spec: None,
+        job_spec_path: None,
+        job_spec_note: String::new(),
         code: code_facts(plan),
-    })
+    };
+    if builtin {
+        match job_spec::job_spec(profile, plan, options, &preview) {
+            Ok((text, note)) => {
+                preview.preview_hash = script_hash(&format!("{}\0{text}", preview.script));
+                preview.job_spec = Some(text);
+                preview.job_spec_path = Some(job_spec::spec_path(plan));
+                preview.job_spec_note = note;
+            }
+            Err(note) => preview.job_spec_note = note,
+        }
+    }
+    Ok(preview)
 }
 
 fn partition_name(defaults: &crate::hpc::JobDefaults) -> &str {
@@ -1147,16 +1183,45 @@ pub fn submit_listed_plan(
         );
     }
     // Slurm opens --output/--error before the script runs, so a built-in run's log folder
-    // must exist first; the CLI's ~/logs is made here, never in the script.
-    if plan.pipeline.source == "builtin" {
+    // must exist first; the CLI's ~/logs is made here, never in the script. The run's job
+    // spec and its scenes listing are written in the same step.
+    let builtin = plan.pipeline.source == "builtin";
+    let mut job_spec_note = None;
+    // Names this submission on the cluster, so that only its own files are taken back.
+    let step = crate::run_plan::new_plan_id();
+    if builtin {
         let logs = plan.logs_dir.as_deref().unwrap_or_default();
-        let made = runner
-            .run(&logs_dir_script(logs), SUBMIT_TIMEOUT, None)
-            .map_err(|error| format!("Could not make the log folder {logs}: {error}. Nothing was submitted."))?;
+        let request = preview
+            .job_spec
+            .as_deref()
+            .and_then(|text| job_spec::files_request(&plan, text, &step));
+        let command = format!(
+            "{}; {}",
+            job_spec::files_script(&plan, request.is_some(), &step),
+            logs_dir_script(logs)
+        );
+        let limit = if request.is_some() { JOB_SPEC_TIMEOUT } else { SUBMIT_TIMEOUT };
+        let made = match runner.run(&command, limit, request.as_deref()) {
+            Ok(made) => made,
+            // The connection dropped or the limit passed: the step may have run on the
+            // cluster all the same, so what it did is taken back here too.
+            Err(error) => {
+                return Err(format!(
+                    "Could not make the log folder {logs}: {}. Nothing was submitted.{}",
+                    error.trim_end_matches('.'),
+                    undo_job_spec(runner, &plan, &step)
+                ))
+            }
+        };
+        job_spec_note = match &request {
+            Some(_) => job_spec::files_note(&plan, &made.stdout),
+            None => Some(preview.job_spec_note.clone()),
+        };
         if !made.success {
             return Err(format!(
-                "Could not make the log folder {logs}: {}. Nothing was submitted.",
-                made.stderr.trim()
+                "Could not make the log folder {logs}: {}. Nothing was submitted.{}",
+                made.stderr.trim(),
+                undo_job_spec(runner, &plan, &step)
             ));
         }
     }
@@ -1164,13 +1229,15 @@ pub fn submit_listed_plan(
         .run("sbatch --parsable", SUBMIT_TIMEOUT, Some(&preview.script))
         .map_err(|error| format!("Could not submit the job: {error}"))?;
     if !submitted.success {
+        let left = if builtin { undo_job_spec(runner, &plan, &step) } else { "" };
         return Err(format!(
-            "The scheduler rejected the submission: {}",
+            "The scheduler rejected the submission: {}{}{left}",
             if submitted.stderr.trim().is_empty() {
                 submitted.stdout.trim()
             } else {
                 submitted.stderr.trim()
-            }
+            },
+            if left.is_empty() { "" } else { "." }
         ));
     }
     let job_id = parse_job_id(&submitted.stdout)?;
@@ -1180,7 +1247,23 @@ pub fn submit_listed_plan(
         state,
         queue_reason,
         plan_id: plan.id,
+        job_spec_note,
     })
+}
+
+/// What the user has to know when [`undo_job_spec`] was not confirmed.
+const JOB_SPEC_LEFT: &str = " The cluster did not confirm that the run's job spec was put back, \
+     so it may be that of the script that was not submitted. If this plan was submitted before, \
+     make no capsule of its run until you have submitted the plan again, which writes the job \
+     spec anew.";
+
+/// After a job that was not submitted: the job spec is again that of the plan's last submitted
+/// script. Returns what to add to the error when the cluster does not confirm it, else nothing.
+fn undo_job_spec(runner: &dyn RemoteRunner, plan: &RunPlan, step: &str) -> &'static str {
+    match runner.run(&job_spec::undo_files_script(plan, step), SUBMIT_TIMEOUT, None) {
+        Ok(undone) if undone.success => "",
+        _ => JOB_SPEC_LEFT,
+    }
 }
 
 /// `mkdir -p` of a built-in run's log folder (already refused by `checked_logs_dir` in the
@@ -1374,6 +1457,7 @@ mod tests {
             model_resources: None,
             run_interpreter: None,
             time_estimate: None,
+            job_facts: None,
             partition_max_time: None,
             logs_dir: None,
             checks: Vec::new(),
@@ -3433,6 +3517,338 @@ exit "${FAKE_EXIT:-0}"
             };
             let script = render_run_script(&profile, &plan, &options).expect(constraint).script;
             assert!(script.contains(&format!("#SBATCH --constraint=\"{constraint}\"\n")), "{script}");
+        }
+    }
+
+    // -- the job spec of an app job (crate::job_spec) ----------------------------------------
+
+    /// A built-in plan and its profile with everything a job spec needs.
+    fn plan_with_facts() -> (ServerProfile, RunPlan) {
+        let mut profile = profile("ps");
+        profile.defaults.cpus_per_task = Some(8);
+        profile.defaults.memory = Some("64G".to_string());
+        profile.defaults.account = None;
+        profile.defaults.qos = None;
+        profile.scratch_template = "/scratch/$USER/$SLURM_JOB_ID/".to_string();
+        let mut plan = builtin_plan(&profile);
+        plan.gres = Some("gpu:1".to_string());
+        plan.job_facts = Some(job_spec::JobFacts {
+            coperceive_commit: Some("0a".repeat(20)),
+            samples: Some(1490),
+            models: vec![job_spec::ModelSeconds {
+                model: "vehicle-side".to_string(),
+                staging_s: 700.0,
+                conversion_s: 100.0,
+                per_sample_s: 0.394,
+            }],
+            option_paths: vec![("/data/scenes/ckpts".to_string(), "dir".to_string())],
+        });
+        (profile, plan)
+    }
+
+    #[test]
+    fn the_job_spec_is_of_the_script_that_is_sent_and_holds_no_path() {
+        let (profile, plan) = plan_with_facts();
+        let options = SubmitOptions {
+            walltime: "4:00:00".to_string(),
+            gres: Some("gpu:typea:1".to_string()),
+            constraint: Some("feata|featb".to_string()),
+            ..SubmitOptions::default()
+        };
+        let preview = render_run_script(&profile, &plan, &options).expect("render");
+        assert_eq!(preview.job_spec_note, "");
+        let text = preview.job_spec.expect("a job spec");
+        let job: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(job["script_sha256"], job_spec::sha256_hex(preview.script.as_bytes()));
+        assert_eq!(job["renderer"], serde_json::json!({"name": "app", "coperceive_commit": "0a".repeat(20)}));
+        let slurm = &job["slurm"];
+        // One form of the limit in the script and in the spec, so a rerun writes this line.
+        assert!(preview.script.contains("#SBATCH --time=04:00:00\n"), "{}", preview.script);
+        assert_eq!(slurm["time"], "04:00:00");
+        for (typed, written) in [("23:5:0", "23:05:00"), ("1-2:00:00", "1-02:00:00")] {
+            let options = SubmitOptions { walltime: typed.to_string(), ..options.clone() };
+            let preview = render_run_script(&profile, &plan, &options).expect("render");
+            assert!(preview.script.contains(&format!("#SBATCH --time={written}\n")), "{typed}");
+            let job: serde_json::Value = serde_json::from_str(&preview.job_spec.unwrap()).unwrap();
+            assert_eq!(job["slurm"]["time"], written);
+        }
+        assert_eq!((&slurm["own_gres"], &slurm["own_constraint"]), (&true.into(), &true.into()));
+        assert_eq!(slurm["scratch_template"], serde_json::json!(["scratch", "$USER", "$SLURM_JOB_ID"]));
+        for path in ["/data", "/opt", "/home", "alice", profile.results_root.as_str()] {
+            assert!(!text.contains(path), "{path} is in the job spec:\n{text}");
+        }
+        assert_eq!(
+            preview.job_spec_path.as_deref(),
+            Some(format!("{}/.slurm/{}.job.json", plan.output_dir, plan.id).as_str())
+        );
+        // The hash the user's confirmation sends back covers the spec too.
+        let mut other = plan.clone();
+        other.job_facts.as_mut().unwrap().samples = Some(1);
+        let changed = render_run_script(&profile, &other, &options).expect("render");
+        assert_eq!(changed.script, preview.script);
+        assert_ne!(changed.preview_hash, preview.preview_hash);
+    }
+
+    #[test]
+    fn a_value_the_format_has_no_place_for_gives_no_spec_one_line_and_the_same_submission() {
+        type Change = fn(&mut RunPlan, &mut SubmitOptions);
+        fn select(plan: &mut RunPlan, flag: &str, value: &str) {
+            plan.argv.extend([flag.to_string(), value.to_string()]);
+        }
+        let cases: [(&str, Change); 11] = [
+            ("--no-cache", |plan, _| plan.argv.push("--no-cache".into())),
+            ("--config-override", |plan, _| select(plan, "--config-override", "a=1")),
+            ("own --account", |_, options| options.account = Some("other".into())),
+            ("own --qos", |_, options| options.qos = Some("other".into())),
+            ("its own environment", |plan, _| plan.environment_from_override = true),
+            ("does not record the samples", |plan, _| plan.job_facts = None),
+            ("option det_json is \"/data/x.json\", a path that does not exist", |plan, _| {
+                select(plan, "--option", "det_json=/data/x.json");
+                let facts = plan.job_facts.as_mut().unwrap();
+                facts.option_paths.push(("/data/x.json".into(), "missing".into()));
+            }),
+            ("option min_score is \"a@b\"", |plan, _| select(plan, "--option", "min_score=a@b")),
+            ("a selected scene id is \"a@b\"", |plan, _| {
+                plan.scene_ids = vec!["a@b".into()];
+                select(plan, "--scene-ids", "a@b");
+            }),
+            ("the fault spec", |plan, _| {
+                plan.perturb = "{\"agents\":{\"/a\":{\"drop\":true}},\"seed\":3}".into();
+                let text = plan.perturb.clone();
+                select(plan, "--perturb", &text);
+            }),
+            ("not a Slurm duration", |_, options| options.walltime = "UNLIMITED".into()),
+        ];
+        let (profile, base) = plan_with_facts();
+        for (reason, change) in cases {
+            let (mut plan, mut options) = (base.clone(), SubmitOptions::default());
+            change(&mut plan, &mut options);
+            let preview = render_run_script(&profile, &plan, &options)
+                .unwrap_or_else(|error| panic!("{reason}: {error}"));
+            assert_eq!((preview.job_spec, preview.job_spec_path), (None, None), "{reason}");
+            let note = preview.job_spec_note;
+            assert!(note.starts_with(&format!("no {}.job.json written: ", plan.id)), "{note}");
+            assert!(note.contains(reason) && note.ends_with('.'), "{reason}: {note}");
+
+            let runner = builtin_saved_runner(&profile, &plan);
+            let outcome =
+                submit_saved_plan(&runner, &profile, &plan.id, &options, &preview.preview_hash, true)
+                    .expect("submitted all the same");
+            assert_eq!(outcome.job_id, "424242");
+            assert_eq!(outcome.job_spec_note, Some(note));
+        }
+        // The profile's account and wheelhouse stay out of the spec, and the line says so.
+        let mut accounted = profile.clone();
+        accounted.defaults.account = Some("group-a".to_string());
+        let mut plan = base.clone();
+        plan.environment.wheelhouse = Some("/data/wheels".to_string());
+        let preview = render_run_script(&accounted, &plan, &SubmitOptions::default()).unwrap();
+        assert!(preview.script.contains("export PIP_FIND_LINKS=/data/wheels\n"));
+        let text = preview.job_spec.expect("a spec");
+        assert!(!text.contains("group-a") && !text.contains("wheels"), "{text}");
+        let note = preview.job_spec_note;
+        assert!(note.contains("leaves out --account and the wheelhouse"), "{note}");
+    }
+
+    /// Saved feature maps are in the job spec with their budget, `null` for the default one, as
+    /// in the CLI's spec, and nothing else in it changes but the script's hash. Without them the
+    /// spec does not name them.
+    #[test]
+    fn a_run_that_saves_feature_maps_has_them_and_their_budget_in_its_job_spec() {
+        let (profile, base) = plan_with_facts();
+        for python in ["", "/opt/envs/own/bin/python"] {
+            let spec = |capture: Option<Option<u64>>| -> serde_json::Value {
+                let mut plan = base.clone();
+                if let Some(budget) = capture {
+                    plan = with_capture(plan, budget);
+                }
+                if !python.is_empty() {
+                    plan = with_plugin_python(plan, python);
+                }
+                let preview =
+                    render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+                assert_eq!(preview.job_spec_note, "", "{capture:?}");
+                let job: serde_json::Value =
+                    serde_json::from_str(&preview.job_spec.expect("a job spec")).unwrap();
+                assert_eq!(job["script_sha256"], job_spec::sha256_hex(preview.script.as_bytes()));
+                job
+            };
+            let plain = spec(None);
+            assert!(plain["flags"].get("capture").is_none(), "{plain}");
+            for budget in [None, Some(67_108_864)] {
+                let mut job = spec(Some(budget));
+                let flags = job["flags"].as_object_mut().unwrap();
+                assert_eq!(flags.remove("capture"), Some(serde_json::json!({"max_bytes": budget})));
+                assert_ne!(job["script_sha256"], plain["script_sha256"]);
+                job["script_sha256"] = plain["script_sha256"].clone();
+                assert_eq!(job, plain);
+            }
+        }
+    }
+
+    /// A run of registered code: the clone folder is a binding, the package, the compiled
+    /// modules and the config overrides are texts, and only an interpreter that is passed is a
+    /// binding. Without one the run line ends with `--no-recorded-python`, which the spec says
+    /// by the clone folder alone, as the CLI's does.
+    #[test]
+    fn a_run_of_registered_code_has_a_spec_with_or_without_its_own_interpreter() {
+        let (profile, mut base) = plan_with_facts();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let folder =
+            format!("/data/runs/coperceive-models/github.com/example-lab/example-model/{commit}");
+        base.code = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/example-lab/example-model.git", "commit": commit,
+            "package": "example_pkg", "folder": folder, "build": true,
+            "interpreter": "manifest", "listed": true,
+        }))
+        .expect("the plan's code");
+        let overrides = r#"config_overrides=[{"path":["name"],"value":"-x it's $HOME"}]"#;
+        let code_dir = format!("code_dir={folder}");
+        for option in [code_dir.as_str(), "code_package=example_pkg", "code_build=true", overrides] {
+            base.argv.extend(["--option".to_string(), option.to_string()]);
+        }
+        let facts = base.job_facts.as_mut().unwrap();
+        facts.option_paths.push((folder, "dir".to_string()));
+        for python in ["", "/opt/envs/own/bin/python3.9"] {
+            let mut plan = base.clone();
+            plan.plugin_python = python.to_string();
+            if python.is_empty() {
+                plan.argv.push("--no-recorded-python".to_string());
+            } else {
+                plan.argv.extend(["--plugin-python", python].map(String::from));
+            }
+            let preview =
+                render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+            assert_eq!(preview.job_spec_note, "", "{python}");
+            let text = preview.job_spec.expect("a spec");
+            assert!(!text.contains("/data") && !text.contains("/opt"), "{text}");
+            assert!(!text.contains("recorded-python") && !text.contains(commit), "{text}");
+            let job: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                job["options"].as_array().unwrap()[1..],
+                [
+                    serde_json::json!({"name": "code_dir", "value": {"binding": "option-code_dir"}}),
+                    serde_json::json!({"name": "code_package", "value": "example_pkg"}),
+                    serde_json::json!({"name": "code_build", "value": "true"}),
+                    serde_json::json!({
+                        "name": "config_overrides", "value": overrides.split_once('=').unwrap().1
+                    }),
+                ]
+            );
+            let rows = job["bindings"].as_array().unwrap();
+            let row = |name: &str| rows.iter().find(|row| row["name"] == name);
+            assert_eq!(row("option-code_dir").expect("the clone folder")["kind"], "dir");
+            let given = row("plugin_python").map(|row| row["file_name"].clone());
+            assert_eq!(given, (!python.is_empty()).then(|| "python3.9".into()), "{python}");
+        }
+    }
+
+    /// An option value that is spelled as a path is a binding of the kind the cluster reported
+    /// for it when the plan was saved, and its path is not kept.
+    #[test]
+    fn an_option_that_names_a_path_is_a_binding_of_the_kind_the_cluster_gave() {
+        let (profile, mut plan) = plan_with_facts();
+        for (path, kind) in [("~/my \"model\" $x", "dir"), ("/data/b/boxes.json", "file")] {
+            let name = if kind == "dir" { "nusc_root" } else { "det_json" };
+            plan.argv.extend(["--option".to_string(), format!("{name}={path}")]);
+            let facts = plan.job_facts.as_mut().unwrap();
+            facts.option_paths.push((path.to_string(), kind.to_string()));
+        }
+        let preview = render_run_script(&profile, &plan, &SubmitOptions::default()).expect("render");
+        let text = preview.job_spec.unwrap_or_else(|| panic!("{}", preview.job_spec_note));
+        assert!(!text.contains("my ") && !text.contains("/data"), "{text}");
+        let job: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(job["options"][1]["value"], serde_json::json!({"binding": "option-nusc_root"}));
+        let rows = job["bindings"].as_array().unwrap();
+        let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!((&row("option-nusc_root")["kind"], &row("option-nusc_root")["file_name"]),
+                   (&"dir".into(), &serde_json::Value::Null));
+        assert_eq!((&row("option-det_json")["kind"], &row("option-det_json")["file_name"]),
+                   (&"file".into(), &"boxes.json".into()));
+    }
+
+    #[test]
+    fn the_spec_is_written_in_the_log_folder_step_and_taken_back_when_the_job_is_refused() {
+        let (profile, plan) = plan_with_facts();
+        let options = SubmitOptions::default();
+        let preview = render_run_script(&profile, &plan, &options).expect("render");
+        let submit = |answer: &str, refused: bool| {
+            let runner = builtin_saved_runner(&profile, &plan);
+            let response = |needle: &str, success: bool, stdout: &str| {
+                let result = CommandResult { success, stdout: stdout.into(), stderr: "no such partition".into() };
+                runner.responses.lock().unwrap().insert(0, (needle.to_string(), result));
+            };
+            response("coperceive-submit:job-spec\n", true, answer);
+            if refused {
+                response("sbatch --parsable", false, "");
+            }
+            let calls = runner.calls();
+            let outcome =
+                submit_saved_plan(&runner, &profile, &plan.id, &options, &preview.preview_hash, true);
+            let calls = calls.lock().unwrap().clone();
+            (outcome, calls)
+        };
+
+        let (outcome, calls) = submit("Welcome\nJOB_SPEC=ok\n", false);
+        assert_eq!(outcome.expect("submitted").job_spec_note, None);
+        let steps: Vec<_> = calls.iter().filter(|(cmd, _)| cmd.contains("coperceive-submit:")).collect();
+        assert_eq!(steps.len(), 1, "one step before the submission, as before: {calls:?}");
+        assert!(steps[0].0.contains("coperceive-submit:logs-dir"));
+        let sent: serde_json::Value = serde_json::from_str(steps[0].1.as_deref().unwrap()).unwrap();
+        assert_eq!(sent["text"].as_str(), preview.job_spec.as_deref());
+        assert_eq!(sent["scenes"], "/data/scenes/val");
+        assert_eq!(sent["raw"], "/data/scenes/raw");
+        assert_eq!(sent["out"].as_str(), Some(plan.output_dir.as_str()));
+        let batch = calls.iter().find(|(cmd, _)| cmd.contains("sbatch")).unwrap();
+        assert_eq!(batch.1.as_deref(), Some(preview.script.as_str()));
+
+        let (outcome, _) = submit("JOB_SPEC_NOTE=OSError: disk full\n", false);
+        let note = outcome.expect("submitted all the same").job_spec_note.expect("a note");
+        assert!(note.contains("(OSError: disk full)"), "{note}");
+
+        let (outcome, calls) = submit("JOB_SPEC=ok\n", true);
+        assert!(outcome.unwrap_err().contains("no such partition"));
+        let last = &calls.last().unwrap().0;
+        assert!(last.contains("coperceive-submit:job-spec-undo"), "{last}");
+        let step = calls.iter().find(|(cmd, _)| cmd.contains("coperceive-submit:job-spec\n")).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(step.1.as_deref().unwrap()).unwrap();
+        let id = shell_quote(sent["step"].as_str().unwrap());
+        assert!(step.0.contains(&id) && last.ends_with(&id), "one id in all three: {last}");
+    }
+
+    /// A runner that gives no answer for a command that holds one of `silent`, as when the
+    /// connection drops: the command may have run on the cluster all the same.
+    struct Dropped {
+        inner: FakeRunner,
+        silent: Vec<&'static str>,
+    }
+
+    impl RemoteRunner for Dropped {
+        fn run(&self, cmd: &str, limit: Duration, stdin: Option<&str>) -> Result<CommandResult, String> {
+            let answer = self.inner.run(cmd, limit, stdin);
+            if self.silent.iter().any(|needle| cmd.contains(needle)) {
+                return Err("The connection was closed.".to_string());
+            }
+            answer
+        }
+    }
+
+    #[test]
+    fn a_step_without_an_answer_takes_the_spec_back_and_says_when_it_could_not() {
+        let (profile, plan) = plan_with_facts();
+        let options = SubmitOptions::default();
+        let hash = render_run_script(&profile, &plan, &options).expect("render").preview_hash;
+        let (step, undo) = ("coperceive-submit:job-spec\n", "coperceive-submit:job-spec-undo\n");
+        for silent in [vec![step], vec![step, undo]] {
+            let confirmed = silent.len() == 1;
+            let runner = Dropped { inner: builtin_saved_runner(&profile, &plan), silent };
+            let error = submit_saved_plan(&runner, &profile, &plan.id, &options, &hash, true)
+                .expect_err("nothing is submitted without the step's answer");
+            assert!(error.contains("The connection was closed. Nothing was submitted."), "{error}");
+            assert_eq!(error.contains("make no capsule of its run"), !confirmed, "{error}");
+            let calls = runner.inner.calls.lock().unwrap();
+            assert!(calls.last().unwrap().0.contains(undo), "the undo is sent: {calls:?}");
+            assert!(!calls.iter().any(|(cmd, _)| cmd.contains("sbatch")), "{calls:?}");
         }
     }
 }

@@ -8,7 +8,9 @@ bird's-eye-view features the fusion step receives, one on the module whose outpu
 features. Each hook reduces its tensor over channels at once (``mean_abs``) and keeps only
 that plane, so no raw feature tensor is held or written. After the frame's forward pass the
 planes are quantised to ``uint8`` and written as one planes file and one JSON index per
-frame, the index last, so a frame is on disk whole or not at all.
+frame, the index last, so a frame is on disk whole or not at all. A parent that reads format
+version 2 also gets each agent's share in the fusion, where the model has one
+(``opencood_weights``).
 
 The module imports numpy only. torch is never imported here: the hooks use the tensor's own
 methods. OpenCOOD is never imported or copied: the model classes and attribute names below
@@ -25,9 +27,10 @@ import os
 from typing import Any, Callable, cast
 
 import numpy as np
+import opencood_weights as fusion_weights
 
 FORMAT = "coperceive-features"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # the highest written; a frame without a ``model.weights`` is version 1
 REDUCTION = "mean_abs"
 DTYPE = "uint8"
 LEVELS = 255
@@ -187,9 +190,15 @@ def frame_documents(
     agent_planes: Any,
     fused_plane: Any,
     grid: dict[str, Any],
-    model: dict[str, str],
+    model: dict[str, Any],
+    shares: Any = None,
 ) -> tuple[bytes, bytes]:
-    """``(index bytes, planes bytes)`` of one frame; nothing is written here."""
+    """``(index bytes, planes bytes)`` of one frame; nothing is written here.
+
+    A ``model`` with a ``weights`` object makes a version 2 frame: ``shares``, one plane per
+    agent on the fixed range 0 to 1, then follow the fused plane (``None`` when the object
+    says why there are none). Without it the frame is version 1.
+    """
     chunks: list[bytes] = []
     planes: list[dict[str, Any]] = []
     pairs: list[tuple[Any, Any]] = [(name, agent_planes[i]) for i, name in enumerate(agent_ids)]
@@ -206,10 +215,25 @@ def frame_documents(
                 "non_finite": non_finite,
             }
         )
+    for i, agent_id in enumerate(agent_ids):
+        if shares is None:
+            break
+        quantised = fusion_weights.quantise_share(shares[i])
+        chunks.append(quantised.tobytes())
+        planes.append(
+            {
+                "kind": "weight",
+                "agent_id": agent_id,
+                "rows": int(quantised.shape[0]),
+                "cols": int(quantised.shape[1]),
+                "scale": fusion_weights.WEIGHT_SCALE,
+                "non_finite": 0,
+            }
+        )
     payload = b"".join(chunks)
     index = {
         "format": FORMAT,
-        "format_version": FORMAT_VERSION,
+        "format_version": FORMAT_VERSION if "weights" in model else 1,
         "scene_id": scene_id,
         "time_us": int(time_us),
         "reduction": REDUCTION,
@@ -236,20 +260,23 @@ def write_atomic(path: str, data: bytes) -> None:
 
 
 class ModelHooks:
-    """Two forward hooks on one model; holds only the reduced planes of the last pass."""
+    """Two forward hooks on one model, and a third for the fusion weights when they are asked
+    for; holds only the reduced planes of the last pass."""
 
-    def __init__(self, model: Any, fusion: str = "") -> None:
+    def __init__(self, model: Any, fusion: str = "", *, weights: bool = False) -> None:
         self.model_class = type(model).__name__
         self.agent_layer, agent_module, self.fused_layer, fused_module = find_modules(model, fusion)
         self._planes: dict[str, Any] = {}
         self._error = ""
         self._handles: list[Any] = []
+        self.weights: fusion_weights.WeightHook | None = None
         try:
             for kind, module in (("agent", agent_module), ("fused", fused_module)):
                 self._handles.append(module.register_forward_hook(self._hook(kind)))
         except Exception as exc:  # noqa: BLE001 - the user's torch reports its own error
             self.remove()
             raise CaptureUnavailable(f"could not register a forward hook: {exc}") from None
+        self.weights = fusion_weights.WeightHook(model) if weights else None
 
     def _hook(self, kind: str) -> Callable[[Any, Any, Any], None]:
         def hook(_module: Any, _inputs: Any, output: Any) -> None:
@@ -265,6 +292,8 @@ class ModelHooks:
     def begin(self) -> None:
         self._planes = {}
         self._error = ""
+        if self.weights is not None:
+            self.weights.begin()
 
     def take(self, agent_count: int) -> tuple[Any, Any]:
         """``(agent planes, fused plane)`` of the pass since ``begin``; ValueError says why not."""
@@ -286,6 +315,8 @@ class ModelHooks:
         for handle in self._handles:
             handle.remove()
         self._handles = []
+        if self.weights is not None:
+            self.weights.remove()
 
 
 class CaptureSession:
@@ -328,7 +359,9 @@ class CaptureSession:
             self.close()
             self.state, self.reason = "off", ""
             return None
-        budget = _mapping(request["features"]).get("max_bytes")
+        asked = _mapping(request["features"])
+        budget = asked.get("max_bytes")
+        version = asked.get("format_version")  # absent from a parent that reads version 1 only
         self.remaining = budget if isinstance(budget, int) and budget > 0 else 0
         self._scene_id = str(message.get("scene_id") or "")
         work_dir = str(message.get("work_dir") or "")
@@ -337,7 +370,8 @@ class CaptureSession:
             try:
                 self._grid = grid_from_config(getattr(engine, "config", None))
                 fusion = str(getattr(engine, "fusion", ""))
-                hooks = ModelHooks(getattr(engine, "model", None), fusion)
+                weights = isinstance(version, int) and version >= FORMAT_VERSION
+                hooks = ModelHooks(getattr(engine, "model", None), fusion, weights=weights)
             except CaptureUnavailable as exc:
                 self._end("unavailable", str(exc))
             else:
@@ -346,6 +380,8 @@ class CaptureSession:
                     f"feature capture on: {hooks.model_class}, per-agent features from "
                     f"{hooks.agent_layer}, fused from {hooks.fused_layer}"
                 )
+                if hooks.weights is not None:
+                    self._log(hooks.weights.describe())
         if self.state == "on":
             try:
                 os.makedirs(self._directory, exist_ok=True)
@@ -370,6 +406,14 @@ class CaptureSession:
             agent_planes, fused_plane = hooks.take(len(agent_ids))
             placed = {key: float(pose[key]) for key in POSE_KEYS}
             grid = dict(self._grid, frame="body", agent_id=frame_agent, world_from_body=placed)
+            model: dict[str, Any] = {
+                "class": hooks.model_class,
+                "agent_layer": hooks.agent_layer,
+                "fused_layer": hooks.fused_layer,
+            }
+            shares: Any = None
+            if hooks.weights is not None:
+                shares, model["weights"] = hooks.weights.take(len(agent_ids), *fused_plane.shape)
             index, planes = frame_documents(
                 scene_id=self._scene_id,
                 time_us=time_us,
@@ -377,11 +421,8 @@ class CaptureSession:
                 agent_planes=agent_planes,
                 fused_plane=fused_plane,
                 grid=grid,
-                model={
-                    "class": hooks.model_class,
-                    "agent_layer": hooks.agent_layer,
-                    "fused_layer": hooks.fused_layer,
-                },
+                model=model,
+                shares=shares,
             )
         except ValueError as exc:
             self._end("failed", str(exc))

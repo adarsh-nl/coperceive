@@ -371,7 +371,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         action="store_true",
         help=(
             "Also save feature maps: per frame, one reduced bird's-eye-view map per agent "
-            "before fusion and one of the fused features, under <run>/<scene>/features/. "
+            "before fusion and one of the fused features, and for models whose fusion has "
+            "one, each agent's share in the fusion, under <run>/<scene>/features/. "
             "Off by default; only for a plugin and model that support it (OpenCOOD "
             "intermediate fusion). The run's boxes do not change, and the result cache is "
             "not read. With --slurm the job's run line gets the option, and the maps come "
@@ -1044,6 +1045,8 @@ def _run(args: argparse.Namespace) -> None:
             )
     if report.features is not None:
         print(report.features)
+    if report.weights_missing is not None:
+        print(report.weights_missing)
     if report.transmitted is not None:
         print(report.transmitted)
     if report.completed == () and report.skipped and not options.force:

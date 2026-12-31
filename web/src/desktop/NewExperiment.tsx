@@ -19,6 +19,7 @@ import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
 import { OwnModels } from "./OwnModels";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { JobSpecDetails } from "./JobSpecDetails";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
 import { datasetStatus } from "./clusterDatasets";
 import { cachedIndexesOf } from "./indexCache";
@@ -923,6 +924,7 @@ export default function NewExperiment() {
                 <section aria-label="Job script" style={{ marginTop: "0.9rem" }}>
                   <p className="c-step-note">
                     Saved to {plan.saved_path ?? "the cluster"}. Nothing was submitted. {submissionSummary(preview)}
+                    {preview.job_spec_note ? `. ${preview.job_spec_note}` : null}
                   </p>
                   <pre className="c-script" aria-label="Experiment job script">
                     {preview.script}
@@ -943,12 +945,15 @@ export default function NewExperiment() {
                       serverName={checked.serverName}
                       effect={`this sends the script below to the scheduler as one batch job named ${confirming.job_name}`}
                       details={
-                        <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-                          <li>{submissionSummary(confirming)}</li>
-                          {facts.map((fact) => (
-                            <li key={fact}>{fact}</li>
-                          ))}
-                        </ul>
+                        <>
+                          <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                            <li>{submissionSummary(confirming)}</li>
+                            {facts.map((fact) => (
+                              <li key={fact}>{fact}</li>
+                            ))}
+                          </ul>
+                          <JobSpecDetails preview={confirming} />
+                        </>
                       }
                       command={{ state: "ready", text: confirming.script }}
                       commandLabel="Job script"

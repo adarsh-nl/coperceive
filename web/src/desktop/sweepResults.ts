@@ -83,16 +83,16 @@ export interface OpenedSweepCell {
 
 /**
  * What the page says after Open run. An array task runs the model only; its cell is scored
- * by the sweep command run once more without the Slurm flags, and only then has failure
- * groups.
+ * by the scoring job of Score the cells… or by the sweep command run once more without the
+ * Slurm flags, and only then has failure groups.
  */
 export function openedCellNote(opened: OpenedSweepCell): string {
   const shown = `Opened run ${opened.run.run_id} in the viewer.`;
   if (opened.scored) return `${shown} Its failure groups are in the viewer's Failures section.`;
   return (
     `${shown} This run is not scored yet, so the viewer's Failures section has no failure groups for it. ` +
-    "To score the cells, run the sweep command once more without the Slurm flags on the cluster, then open " +
-    "the run again."
+    "To score the cells, choose Score the cells… once every task has completed, or run the sweep command " +
+    "once more without the Slurm flags on the cluster, then open the run again."
   );
 }
 
@@ -267,7 +267,7 @@ export function rememberSweep(entry: SavedSweep): { saved: SavedSweep[]; kept: b
   return { saved: savedSweeps(), kept: false };
 }
 
-async function invoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
+export async function invoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
   if (!isTauriEnvironment()) throw new Error("Sweeps on a cluster are only available in the desktop app.");
   const { invoke: tauriInvoke } = await import("@tauri-apps/api/core");
   return await tauriInvoke<T>(command, args);
