@@ -372,6 +372,8 @@ class LidarSpec:
     intensity_reason: str | None
     stride: int | None
     offsets: Mapping[str, int]
+    # A packed colour field and one of its channels (reader ``pcd``).
+    intensity_channel: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1145,14 +1147,34 @@ def _lidar(node: _Node | None, extra: frozenset[str]) -> LidarSpec | None:
         raise SpecError(f"{node.at('fields')}: required for {reader}")
     intensity_fill = None
     intensity_reason = None
+    intensity_channel = None
     sub = node.sub("intensity", optional=True)
-    if sub is not None:
+    if sub is not None and (sub.has("field") or sub.has("channel")):
+        if sub.has("fill"):
+            raise SpecError(
+                f"{sub.path}: take the intensity from a colour channel (field, channel) or "
+                "fill it (fill, reason), not both"
+            )
+        if reader != "pcd":
+            raise SpecError(
+                f"{sub.path}: only the pcd reader takes a colour channel; with {reader}, name "
+                "the intensity as a source of its own or use fill and reason"
+            )
+        intensity_channel = (
+            sub.str("field"),
+            sub.str("channel", choices=readers.COLOUR_CHANNELS),
+        )
+        sub.done()
+    elif sub is not None:
         intensity_fill = sub.float("fill")
         intensity_reason = sub.str("reason")
         sub.done()
     has_intensity = "intensity" in fields or "intensity" in offsets
-    if has_intensity == (intensity_fill is not None):
-        raise SpecError(f"{node.path}: name an intensity source or an intensity fill, not both")
+    if has_intensity == (sub is not None):
+        raise SpecError(
+            f"{node.path}: name an intensity source or an intensity block (a fill, or a colour "
+            "channel), one of the two"
+        )
     spec = LidarSpec(
         reader=reader,
         agents=agents,
@@ -1167,6 +1189,7 @@ def _lidar(node: _Node | None, extra: frozenset[str]) -> LidarSpec | None:
         intensity_reason=intensity_reason,
         stride=stride,
         offsets=offsets,
+        intensity_channel=intensity_channel,
     )
     if spec.directory is None and spec.when_directory_absent == "skip":
         raise SpecError(f"{node.at('directory')}: required with when_directory_absent: skip")

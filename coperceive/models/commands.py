@@ -22,6 +22,7 @@ from typing import cast
 
 import yaml
 
+from coperceive.adapters.ingest import outdated_warnings
 from coperceive.adapters.paths import PathError, Template
 from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print_scoring
 from coperceive.evaluation.config import ConfigError
@@ -114,6 +115,7 @@ from coperceive.robustness.apply import export_perturbed_inputs
 from coperceive.robustness.repair import BEV_GRID_SEARCH, REPAIR_FILE, RepairSelection
 from coperceive.robustness.spec import PerturbationError, load_perturbation
 from coperceive.store import read_scene
+from coperceive.viewdata import scene_directories
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -998,6 +1000,8 @@ def run_command(args: argparse.Namespace) -> None:
 def _run(args: argparse.Namespace) -> None:
     manifest, options = prepare_run(args)
     out = Path(args.out)
+    for warning in outdated_warnings(_selected_folders(Path(args.scenes), options.scene_ids)):
+        print(f"warning: {warning}", file=sys.stderr)
     if args.slurm:
         job = plan_slurm(args, manifest, options)
         print_planned(job)
@@ -1056,6 +1060,12 @@ def _run(args: argparse.Namespace) -> None:
         code = combined_exit_code(code, scored)
     if code != 0:
         raise SystemExit(code)
+
+
+def _selected_folders(root: Path, scene_ids: Sequence[str] | None) -> list[Path]:
+    """The scene folders a run reads. A folder that is not there is the run's to report."""
+    folders = scene_directories(root) if root.is_dir() else []
+    return [path for path in folders if scene_ids is None or path.name in scene_ids]
 
 
 def prepare_run(args: argparse.Namespace) -> tuple[Manifest, RunOptions]:

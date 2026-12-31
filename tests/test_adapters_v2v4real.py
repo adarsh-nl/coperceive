@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,7 @@ import pytest
 import yaml
 from coperceive.adapters.build import BuildError
 from coperceive.adapters.registry import resolve_adapter
+from coperceive.adapters.spec import builtin_manifest_path, load_manifest
 from coperceive.cluster_datasets import detect_cluster_dataset, index_cluster_dataset
 from coperceive.model import Scene
 from coperceive.se3 import SE3
@@ -135,6 +137,21 @@ def test_hand_computed_v2v4real_pose_box_and_point_transforms(tmp_path: Path) ->
     expected = (16.0, -30.0, 0.75)
     assert min(math.dist(point, expected) for point in points) < 1e-4
     assert min(math.dist(point, (16.0, 30.0, 0.75)) for point in points) > 1.0
+
+
+def test_the_intensity_stays_filled_and_the_manifest_says_why(tmp_path: Path) -> None:
+    """The files have a colour field, so "there is no intensity" is not known to be true; what
+    is missing is a source for its encoding (conventions V4R-3)."""
+    lidar = load_manifest(builtin_manifest_path("v2v4real")).streams.lidar
+    assert lidar is not None and lidar.intensity_fill == 0.0
+    assert lidar.intensity_reason is not None
+    assert "there is no intensity" not in lidar.intensity_reason
+    assert "no source documents" in lidar.intensity_reason
+    root = _write(tmp_path)
+    adapter = resolve_adapter("v2v4real")
+    loaded = adapter.load(root, adapter.scenes(root, {"split": "train"})[0])
+    stored = {v for c in loaded.point_clouds for (*_, v) in struct.iter_unpack("<4f", c.xyz_i_f32)}
+    assert stored == {0.0}
 
 
 def _points(scene: object, agent_id: str, time_us: int) -> list[tuple[float, float, float]]:

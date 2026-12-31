@@ -39,14 +39,24 @@ export const STATE_LABEL: Record<SceneRowState, string> = {
 /** The reason the cluster cache gives a scene that went stale because the adapter changed. */
 export const MANIFEST_CHANGED = "adapter manifest changed";
 
+/** What the current conversion does differently, for the adapters where one sentence says it. */
+const INTENSITY_KEPT =
+  " Scenes prepared before v0.2.0 have LiDAR intensity 0 for every point, which LiDAR models read; it is now taken from the files.";
+const CONVERSION_CHANGES: ReadonlyMap<string, string> = new Map([
+  ["opv2v", INTENSITY_KEPT],
+  ["v2xset", INTENSITY_KEPT],
+]);
+
 /**
  * Why a stale scene is stale, in the scene inspector. The cluster cache says either that
  * the raw files changed or that the adapter's manifest, Coperceive's conversion rules for
  * the dataset, changed since the scene was prepared (a scene prepared by an older version).
+ * `adapter` adds what changed, where that is known.
  */
-export function staleExplanation(reason: string | null): string {
+export function staleExplanation(reason: string | null, adapter?: string | null): string {
   if (reason === MANIFEST_CHANGED) {
-    return "Coperceive now converts this dataset differently than when this scene was prepared (adapter manifest changed). Re-prepare it to view it with the current conversion.";
+    const change = CONVERSION_CHANGES.get(adapter ?? "") ?? "";
+    return `Coperceive now converts this dataset differently than when this scene was prepared (adapter manifest changed). Re-prepare it to view it with the current conversion.${change}`;
   }
   return `The raw files changed since this scene was prepared (${reason ?? "fingerprint changed"}). Re-prepare it to view the data as it is now.`;
 }

@@ -15,7 +15,7 @@ import json
 import os
 import shutil
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,12 +24,15 @@ from typing import Protocol, cast
 from coperceive.adapters.build import CheckReport, SceneRef
 from coperceive.adapters.prefetch import current_stats
 from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id, scene_path
+from coperceive.adapters.spec import builtin_manifest_names, builtin_manifest_path
 from coperceive.errors import CoperceiveError
 from coperceive.model import SCHEMA_VERSION, Scene
 
 COMPLETE = "COMPLETE.json"
 # The key of COMPLETE.json that records the digest of the adapter manifest used.
 MANIFEST_SHA256 = "manifest_sha256"
+# Built-in adapters that keep the LiDAR intensity since v0.2.0 and stored 0 before.
+INTENSITY_SINCE_0_2_0 = ("opv2v", "v2xset")
 
 
 class Adapter(Protocol):
@@ -256,14 +259,53 @@ def format_report(report: IngestReport) -> str:
 
 def recorded_manifest_sha256(directory: Path) -> str | None:
     """The ``manifest_sha256`` a prepared scene's ``COMPLETE.json`` records, if any."""
+    return _recorded(directory, MANIFEST_SHA256)
+
+
+def _recorded(directory: Path, key: str) -> str | None:
+    """The text a prepared scene's ``COMPLETE.json`` records under ``key``, if any."""
     try:
         payload = json.loads((directory / COMPLETE).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
         return None
-    value = cast(dict[str, object], payload).get(MANIFEST_SHA256)
+    value = cast(dict[str, object], payload).get(key)
     return value if isinstance(value, str) else None
+
+
+def outdated_scenes(directories: Iterable[Path]) -> dict[str, list[str]]:
+    """The scenes prepared with another manifest than the built-in adapter they name has
+    now, by adapter. A scene of another adapter, or one that records no digest, is left out."""
+    current = {
+        name: hashlib.sha256(builtin_manifest_path(name).read_bytes()).hexdigest()
+        for name in builtin_manifest_names()
+    }
+    out: dict[str, list[str]] = {}
+    for directory in directories:
+        name = _recorded(directory, "adapter")
+        if name is not None and name in current and manifest_changed(directory, current[name]):
+            out.setdefault(name, []).append(directory.name)
+    return out
+
+
+def outdated_warnings(directories: Iterable[Path]) -> list[str]:
+    """What to tell someone who runs a model on scenes of :func:`outdated_scenes`."""
+    out: list[str] = []
+    for name, scenes in sorted(outdated_scenes(directories).items()):
+        listed = ", ".join(scenes[:3]) + (f" and {len(scenes) - 3} more" if scenes[3:] else "")
+        why = (
+            "Scenes prepared before v0.2.0 have LiDAR intensity 0 for every point, which LiDAR "
+            "models read, so their results are not comparable with results on scenes prepared now"
+            if name in INTENSITY_SINCE_0_2_0
+            else "They may differ from scenes prepared now"
+        )
+        out.append(
+            "scenes of this run were prepared with other conversion rules than this version's "
+            f"{name} adapter has: {listed}. {why}. To bring them up to date, prepare them again "
+            f"from the raw files (coperceive adapters ingest {name}) and use a new --run-id"
+        )
+    return out
 
 
 def manifest_changed(directory: Path, current: str | None) -> bool:

@@ -432,6 +432,16 @@ repository (the CARLA roads are flat, so they are expected to be near zero, but 
 unverified). The cluster checklist below includes a read-only command that prints the
 roll/pitch range of real frame YAMLs; the cluster run confirms the mapping on a real scene.
 
+**Point intensity.** The fourth value of every point is the intensity the scene stores, sent
+unchanged; the models read it. For OPV2V and V2XSet that is the red channel of the point file
+scaled to 0 to 1, the value OpenCOOD's own loader returns
+([OPV-3](../geometry/conventions.md#opv-3)). **Scenes prepared before v0.2.0 hold 0 there**, so
+every run of a LiDAR model on them got intensity 0. Such runs keep their results, but they are
+not comparable with OpenCOOD's own evaluation or with runs on scenes prepared now: prepare the
+scenes again and make the runs again under a new run id
+([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). `model run` warns when it
+is given such scenes.
+
 Per frame:
 
 - **Agents asked of the parent:** `vehicle` and `infrastructure`, so the V2XSet roadside

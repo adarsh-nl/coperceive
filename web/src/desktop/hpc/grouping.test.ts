@@ -108,6 +108,14 @@ test("a stale scene says which change made it stale", () => {
   assert.match(manifest, /converts this dataset differently/);
   assert.match(manifest, /Re-prepare/);
   assert.doesNotMatch(manifest, /raw files changed/);
+  assert.doesNotMatch(manifest, /intensity/);
+  for (const adapter of ["opv2v", "v2xset"]) {
+    const why = staleExplanation(MANIFEST_CHANGED, adapter);
+    assert.ok(why.startsWith(manifest), adapter);
+    assert.match(why, /before v0\.2\.0 have LiDAR intensity 0/, adapter);
+  }
+  assert.equal(staleExplanation(MANIFEST_CHANGED, "griffin"), manifest);
+  assert.doesNotMatch(staleExplanation("raw dataset fingerprint changed", "opv2v"), /intensity/);
   const raw = staleExplanation("raw dataset fingerprint changed");
   assert.match(raw, /^The raw files changed since this scene was prepared \(raw dataset fingerprint changed\)/);
   assert.match(staleExplanation(null), /\(fingerprint changed\)/);

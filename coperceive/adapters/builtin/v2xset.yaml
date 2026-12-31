@@ -130,9 +130,9 @@ streams:
     path: "{agent_root}/{frame:06d}.pcd"
     missing: skip
     fields: {x: x, y: y, z: z}
-    intensity:
-      fill: 0.0
-      reason: "The PCD fields are x y z rgb; there is no intensity."
+    # The red channel of the packed rgb, 0 to 255, scaled to 0..1, as OpenCOOD's own loader
+    # reads it (conventions OPV-3).
+    intensity: {field: rgb, channel: red}
 
 checks:
   required_per_sample: [poses]

@@ -3,7 +3,8 @@
 
 Layout, as the real releases: ``<split>/<scene>/<agent>/NNNNNN.yaml`` with the lidar
 pose, four cameras and the boxes that agent sees, ``NNNNNN.pcd`` (ASCII, fields
-``x y z rgb``), ``NNNNNN_cameraK.png``, and ``<split>/<scene>/data_protocol.yaml``.
+``x y z rgb``, the intensity in the red channel), ``NNNNNN_cameraK.png``, and
+``<split>/<scene>/data_protocol.yaml``.
 
 Everything is written in the source convention: a left-handed CARLA world (x forward,
 y right, z up), angles in degrees, rotations composed as ``Rz(yaw) Ry(pitch) Rx(roll)``
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import math
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -153,6 +155,16 @@ def _camera_block(name: str, pose: tuple[Vec3, Vec3]) -> dict[str, object]:
     }
 
 
+def point_red(index: int) -> int:
+    """The red value, 158 to 253, of the point ``index`` of every cloud. Green and blue are 0."""
+    return 158 + 37 * index % 96
+
+
+def packed_rgb(red: int, green: int, blue: int) -> float:
+    """The float whose four bytes are the colour ``0x00RRGGBB``, as a PCD of TYPE F has it."""
+    return struct.unpack("<f", struct.pack("<I", red << 16 | green << 8 | blue))[0]
+
+
 def _pcd(points: Sequence[Vec3]) -> str:
     head = (
         "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z rgb\n"
@@ -160,7 +172,10 @@ def _pcd(points: Sequence[Vec3]) -> str:
         f"WIDTH {len(points)}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
         f"POINTS {len(points)}\nDATA ascii\n"
     )
-    body = "".join(f"{x:.6f} {y:.6f} {z:.6f} 0\n" for x, y, z in points)
+    body = "".join(
+        f"{x:.6f} {y:.6f} {z:.6f} {packed_rgb(point_red(index), 0, 0):.10g}\n"
+        for index, (x, y, z) in enumerate(points)
+    )
     return head + body
 
 

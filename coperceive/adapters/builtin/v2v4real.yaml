@@ -125,7 +125,10 @@ streams:
     fields: {x: x, y: y, z: z}
     intensity:
       fill: 0.0
-      reason: "The PCD fields are x y z rgb; there is no intensity."
+      reason: >-
+        Not read. The official loader takes the intensity from the first colour channel
+        (V2V4Real opencood/utils/pcd_utils.py, pcd_to_np), but no source documents the
+        encoding or the scale of the released files (conventions V4R-3).
 
 checks:
   required_per_sample: [poses]

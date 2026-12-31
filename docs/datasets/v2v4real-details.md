@@ -105,7 +105,9 @@ handedness/mirror** by looking at which side of the road the cars are on.
   `intrinsic`; 800×600 PNGs. The manifest derives image size as
   `2 × principal point`, as for OPV2V.
 - **LiDAR:** one PCD per frame per agent, `FIELDS x y z rgb`; intensity is not
-  present and is filled with `0.0`.
+  read and is filled with `0.0`. The official loader takes it from the first colour
+  channel; no source documents its encoding or scale
+  ([V4R-3](../geometry/conventions.md#v4r-3)).
 - **Boxes:** `vehicles` mapping keyed by actor id with `location`, `center`
   (box-frame offset), `extent` (half sizes), `angle = [roll, yaw, pitch]` in
   degrees and `speed`; `category` is filled as `vehicle` because the release

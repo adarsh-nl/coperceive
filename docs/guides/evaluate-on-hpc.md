@@ -32,7 +32,7 @@ Open **Servers** in the sidebar (`HpcServers`) to add or test your SSH profile:
 Open your raw dataset from the **Servers** sidebar (`DatasetView.tsx`):
 
 - Run indexing and click **Prepare whole dataset** or **Prepare remaining** (`PR #220` / `#236` — submits only `not_prepared`, `failed`, and `stale` scenes, skipping `ready` and live `preparing` scenes).
-- **Stale scenes (`PR #209`)**: scenes prepared with an older adapter manifest (for example, `v0.1.1` OPV2V, V2XSet, or V2V4Real scenes before `PR #207` geometry fixes) are marked **Stale** with **Re-prepare** and the explanation `"Coperceive now converts this dataset differently than when this scene was prepared (adapter manifest changed). Re-prepare it to view it with the current conversion."`
+- **Stale scenes (`PR #209`)**: scenes prepared with an older adapter manifest (for example, `v0.1.1` OPV2V, V2XSet, or V2V4Real scenes before `PR #207` geometry fixes) are marked **Stale** with **Re-prepare** and the explanation `"Coperceive now converts this dataset differently than when this scene was prepared (adapter manifest changed). Re-prepare it to view it with the current conversion."` For OPV2V and V2XSet it adds that scenes prepared before v0.2.0 have LiDAR intensity 0 ([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)).
 - **Large splits (`PR #219`)**: if the raw-file walk hits its entry or time bound, **Datasets** shows `"Raw check incomplete: the cluster could not check every raw file in time, so prepared scenes stay ready and a change to the raw files may not show here."` Ready scenes are never marked stale from a truncated walk.
 
 ---
