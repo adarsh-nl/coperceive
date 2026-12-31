@@ -8,6 +8,7 @@
       "manifest": "/opt/coperceive/plugins/griffin/coperceive_griffin_model/model.yaml",
       "models": {
         "drone-side": {
+          "checkpoint_option": null,
           "conversion_seconds": 100.0,
           "cpus": 8,
           "depends_on": [],
@@ -29,6 +30,7 @@
           ]
         },
         "early-fusion": {
+          "checkpoint_option": null,
           "conversion_seconds": 112.0,
           "cpus": 8,
           "depends_on": [],
@@ -48,6 +50,7 @@
           "transient_artifacts": []
         },
         "instance-fusion": {
+          "checkpoint_option": null,
           "conversion_seconds": 100.0,
           "cpus": 8,
           "depends_on": [
@@ -69,6 +72,7 @@
           "transient_artifacts": []
         },
         "vehicle-side": {
+          "checkpoint_option": null,
           "conversion_seconds": 100.0,
           "cpus": 8,
           "depends_on": [],

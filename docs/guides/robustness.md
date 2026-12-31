@@ -68,7 +68,9 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    `--plugin-python`, `--slurm-gres` and `--slurm-constraint`. The page offers the
    seven fault fields of a sweep definition, which are not tied to one agent; to sweep one named
    agent's faults ([an `agents` block](../robustness.md#axes-over-one-agents-faults)), use
-   the command line.
+   the command line. **Compare several models** makes the models an axis: the job array is
+   then a [grid of experiments](experiments.md#a-grid-from-the-desktop-app), and each task also
+   scores its run.
 3. **Write job array…** shows the exact command. It runs only when you choose
    **Write job array**; Cancel has the focus. The command writes the files and submits
    nothing. The page then shows the three limit lines coperceive printed (cells, how many

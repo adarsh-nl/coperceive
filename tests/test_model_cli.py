@@ -83,6 +83,8 @@ def test_model_list_json_names_each_manifest_by_path(
         "conversion_seconds": 0.0,
         # False: this fixture declares no inputs.raw, so a run needs no --raw-root.
         "raw_inputs": False,
+        # None: the model has no checkpoint block, whatever its options are called.
+        "checkpoint_option": None,
     }
     assert plugin["models"]["known-answer"]["options"] == ["offset_m", "scramble_labels"]
 

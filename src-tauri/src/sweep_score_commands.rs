@@ -33,18 +33,24 @@ pub async fn sweep_score_command(
     sweep_scores::score_command(&find_server_entry(&profile_id)?.profile, &request)
 }
 
-/// Runs the confirmed scoring command once; returns the scoring job's id.
+/// Runs the confirmed scoring command once; returns the scoring job's id, which is empty for a
+/// sweep over models.
 #[tauri::command]
 pub async fn sweep_score_submit(
     profile_id: String,
     request: SweepArrayRequest,
     command: String,
 ) -> Result<String, String> {
+    let step = if request.is_grid() {
+        "collect the scores"
+    } else {
+        "submit the scoring job"
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
         sweep_scores::submit_scoring(&runner, &entry.profile, &request, &command)
     })
     .await
-    .map_err(|error| format!("Could not submit the scoring job: {error}. Refresh, then retry."))?
+    .map_err(|error| format!("Could not {step}: {error}. Refresh, then retry."))?
 }

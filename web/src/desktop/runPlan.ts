@@ -38,6 +38,8 @@ export interface BuiltinModel {
   gpu: boolean;
   /** The `--option` keys the model's manifest declares. */
   options: string[];
+  /** The option that names its checkpoint file, null for none; an older listing lacks the key. */
+  checkpoint_option?: string | null;
   /**
    * True when the manifest's `inputs.raw` is non-empty. Absent on a listing from an
    * older coperceive: the raw root stays required.

@@ -336,3 +336,27 @@ def test_model_list_without_plugins_says_so(
     out = capsys.readouterr().out
     registry.clear_cache()
     assert out == "no model plugins installed (entry point group coperceive.models)\n"
+
+
+def test_the_json_listing_names_the_option_of_each_models_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The app asks for a model's checkpoint by this key, not by the option's name: a manifest
+    may call the option anything, and a plain option may be called ``checkpoint``."""
+    payload = _payload()
+    text = {"type": "str", "default": "", "description": "a file"}
+    payload["models"]["default"]["options"] = {"weights": text}
+    payload["models"]["default"]["checkpoint"] = {"option": "weights"}
+    payload["models"]["known-answer"]["options"]["checkpoint"] = text
+    path = tmp_path / "named.yaml"
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    _install(monkeypatch, _EntryPoint("fake", path))
+    main(["model", "list", "--json"])
+    (plugin,) = json.loads(capsys.readouterr().out)["plugins"]
+    registry.clear_cache()
+    assert plugin["error"] is None
+    models = plugin["models"]
+    assert models["default"]["options"] == ["weights"]
+    assert models["default"]["checkpoint_option"] == "weights"
+    assert "checkpoint" in models["known-answer"]["options"]
+    assert models["known-answer"]["checkpoint_option"] is None

@@ -222,8 +222,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "grid",
         help="Write a grid of experiments as one Slurm job array; submit only with --submit.",
         description=(
-            "A grid file names a base experiment and its axes: the model, the agent count "
-            "(max_agents), fault fields and per-agent fault fields. Every cell is an "
+            "A grid names a base experiment and its axes: the model, the agent count "
+            "(max_agents), fault fields and per-agent fault fields. It is a file, or JSON text "
+            "that starts with {. Every cell is an "
             "experiment and one task of one job array; the task map beside the script holds "
             "what differs per cell. The limits are printed before anything is written. "
             "Writes <out>/<run-id>.grid.json, the grid's record."
@@ -266,6 +267,17 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         action="store_true",
         help="With --submit: submit without asking, for places without a terminal.",
     )
+    grid.add_argument(
+        "--files-sha256",
+        default=None,
+        metavar="SHA256",
+        help=(
+            "With --submit: submit only when the job script and the task map planned now are "
+            "the ones you read. Give what 'cat <script> <task map> | sha256sum' prints for the "
+            "two files an earlier run without --submit wrote. The list of staged scene files and "
+            "what a checkpoint file holds are not checked."
+        ),
+    )
     grid.set_defaults(func=grid_command)
     grid_status = commands.add_parser(
         "grid-status",
@@ -283,6 +295,24 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     grid_status.add_argument("--run-id", required=True, help="The grid's run id.")
     grid_status.set_defaults(func=grid_status_command)
+    grid_scores = commands.add_parser(
+        "grid-scores",
+        help="Collect the scores of a grid's finished cells in one file.",
+        description=(
+            "Every task of a grid scores its own run. This pools each cell's scenes as 'eval "
+            "report' does, prints one line per cell and writes <out>/<run-id>.scores.json. A "
+            "cell without a complete scored run is named with the reason. It runs no model and "
+            "submits no job. Run it again when more cells have finished."
+        ),
+    )
+    grid_scores.add_argument(
+        "--out",
+        required=True,
+        metavar="PATH",
+        help="The out binding the grid was written with (a leading ~ is expanded).",
+    )
+    grid_scores.add_argument("--run-id", required=True, help="The grid's run id.")
+    grid_scores.set_defaults(func=grid_scores_command)
     from coperceive.models.experiment_train import add_train_parser
 
     add_train_parser(commands.add_parser)
@@ -291,7 +321,13 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
 def _plan_arguments(parser: argparse.ArgumentParser, *, grid: bool = False) -> None:
     if grid:
         parser.add_argument(
-            "grid", metavar="FILE", help="The grid file (YAML or JSON) that names the experiment."
+            "grid",
+            metavar="GRID",
+            help=(
+                "The grid file (YAML or JSON), or the grid itself as JSON text: an argument that "
+                "starts with { is always the grid, and a file it names is relative to the "
+                "current folder."
+            ),
         )
     else:
         parser.add_argument("experiment", metavar="FILE", help="The experiment file (JSON).")
@@ -384,6 +420,12 @@ def grid_status_command(args: argparse.Namespace) -> None:
     from coperceive.models.experiment_grid import grid_status
 
     guarded(grid_status, args)
+
+
+def grid_scores_command(args: argparse.Namespace) -> None:
+    from coperceive.models.experiment_grid_scores import grid_scores
+
+    guarded(grid_scores, args)
 
 
 # -- the experiment file -------------------------------------------------------------------

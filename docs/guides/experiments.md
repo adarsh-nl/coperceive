@@ -367,8 +367,60 @@ cell with `coperceive eval report <cell run id> --root <scenes> --predictions <o
 cells of a grid have no submission record, so `experiment status` does not take them;
 [`experiment fetch`](#fetch) takes the grid's run id and brings every finished cell home. A
 cell's run has a capsule like any run (`coperceive repro export <cell run id> --capsule`), and
-`coperceive repro rerun` of it is a single job that runs that one cell. The desktop app does
-not write or submit grids yet.
+`coperceive repro rerun` of it is a single job that runs that one cell.
+
+```bash
+coperceive experiment grid-scores --out /home/<you>/predictions --run-id <run-id>
+```
+
+prints one line per cell with its pooled `mAP` (the numbers `eval report` gives for that run)
+and writes them to `<out>/<run-id>.scores.json`. It runs no model and submits no job. A cell
+without a complete scored run has the reason in place of a number; run the command again when
+more cells have finished. Cells scored under different evaluation configs or presets are refused.
+
+The grid can also be the argument itself, as JSON text that starts with `{`, in place of a
+file. To submit exactly the files you read, give `--submit` the hash of the two:
+
+```bash
+cat <out>/.slurm/<run-id>.array.sbatch <out>/.slurm/<run-id>.array.tasks.txt | sha256sum
+coperceive experiment grid ... --run-id <run-id> --submit --files-sha256 <the 64 digits>
+```
+
+When the script or the task map would now be another one, for example because the manifest
+changed, nothing is submitted and the command says so. The hash covers the text of the two files:
+the paths, the resources, the number of samples and the cells. It covers neither the list of
+staged scene files (`.scenes.txt` beside them) nor what a checkpoint holds; a run records its MD5.
+
+### A grid from the desktop app
+
+**HPC Workspace → Sweeps** builds a grid over several models of one plugin, alone or with one
+fault field, with the server's own `coperceive experiment grid`.
+
+1. Read the cluster's models, choose the plugin and tick **Compare several models**.
+2. Pick the dataset of your prepared scenes in **Trained on**. The app does not know which
+   dataset a scenes folder holds, so this only filters the list by what each manifest says. The
+   page and the dialogs warn when the ticked models were trained on different datasets.
+3. Type each model's **Checkpoint** (an absolute path inside the server's data or code
+   folders), then tick the model. A model whose manifest declares a checkpoint cannot be ticked
+   before it is named, nor can one that needs other models to run first; its row says why. A
+   model that finds its weights through `ckpt_root` can be ticked: its row asks you to give
+   `ckpt_root=<path>` under **Model options**.
+4. Give values for one fault field, or for none. Without a fault each model is one cell and
+   the seeds are not used.
+5. **Write job array…** and **Submit job array…** work as for a [robustness
+   sweep](robustness.md#from-the-desktop-app). The second dialog lists every cell and passes
+   `--files-sha256` of the script and the task map on the page, so those files are submitted
+   and no others. If the connection breaks while you submit, choose **Write job array…** once
+   more: when the array was submitted, the page follows it.
+6. The results matrix has the models as its rows. **Refresh task states** asks what
+   `grid-status` asks. **Collect the scores…** runs `grid-scores` once you confirm it, as soon
+   as one task has completed; the cells then show their numbers, and a cell without one says
+   why. Collect again when more tasks have completed. When tasks failed, the page says how many
+   and where their logs are.
+
+The page takes at most 64 cells and 1 to 8 tasks at once. Models that need another GPU
+request, CPUs, memory or sensors cannot share one array, and coperceive then writes nothing.
+Use the command line for these, for more than one fault field and for faults of one agent.
 
 ## More detail
 

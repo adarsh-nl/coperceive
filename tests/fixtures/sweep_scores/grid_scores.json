@@ -1,0 +1,50 @@
+{
+  "format": "coperceive-experiment-grid-scores",
+  "format_version": 1,
+  "run_id": "grid-1790000000",
+  "eval": [
+    {
+      "name": "default",
+      "path": null,
+      "config": {
+        "criterion": "iou_bev",
+        "thresholds": [
+          0.5,
+          0.7
+        ],
+        "display_threshold": 0.5,
+        "class_thresholds": {},
+        "ignore_gt_visibility_below": null,
+        "max_range_m": null,
+        "score_threshold": 0.3,
+        "gt_class_map": {},
+        "ranking_scope": "per_frame",
+        "gt_scope": "connected_union",
+        "comm_range_m": 70.0
+      }
+    }
+  ],
+  "preset": null,
+  "cells": [
+    {
+      "index": 0,
+      "run_id": "grid-1790000000-0123456789ab",
+      "eval": {
+        "default": {
+          "criterion": "iou_bev",
+          "mAP": {
+            "mAP@0.5 all": 0.7123456789012345,
+            "mAP@0.7 all": null
+          }
+        }
+      },
+      "reason": null
+    },
+    {
+      "index": 1,
+      "run_id": "grid-1790000000-abcdef012345",
+      "eval": {},
+      "reason": "it has no run yet"
+    }
+  ]
+}

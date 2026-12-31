@@ -4232,7 +4232,8 @@ async fn sweep_array_status(
 }
 
 /// A sweep cell opened in the viewer, and whether its run is scored. An array task runs the
-/// model only, so a cell has failure groups once the sweep's scoring run has scored it.
+/// model only, so a cell has failure groups once the sweep's scoring run has scored it; a task
+/// of a sweep over models also scores its run.
 #[derive(Debug, Serialize)]
 struct OpenedSweepCell {
     run: ImportedPredictions,

@@ -362,17 +362,19 @@ pub fn copied_scenes(files: &[CopiedFile]) -> Vec<String> {
 }
 
 /// Whether `run_id` is a cell of a sweep the app wrote: `sweep-<digits>-<10 hex>`, the
-/// sweep's run id (see `crate::sweep_array`) and the digest coperceive gives each cell.
+/// sweep's run id (see `crate::sweep_array`) and the digest coperceive gives each cell, or
+/// `grid-<digits>-<12 hex>` for a cell of a sweep over models.
 pub fn is_sweep_cell(run_id: &str) -> bool {
-    let Some((sweep, digest)) = run_id
-        .strip_prefix("sweep-")
-        .and_then(|rest| rest.split_once('-'))
-    else {
+    let (rest, digits) = match run_id.strip_prefix("grid-") {
+        Some(rest) => (Some(rest), 12),
+        None => (run_id.strip_prefix("sweep-"), 10),
+    };
+    let Some((sweep, digest)) = rest.and_then(|rest| rest.split_once('-')) else {
         return false;
     };
     (1..=20).contains(&sweep.len())
         && sweep.bytes().all(|byte| byte.is_ascii_digit())
-        && digest.len() == 10
+        && digest.len() == digits
         && digest
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

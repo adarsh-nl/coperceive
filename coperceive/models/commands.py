@@ -812,6 +812,8 @@ def _model_json(spec: ModelSpec) -> dict[str, object]:
     model: dict[str, object] = {
         "gpu": spec.resources.gpu,
         "options": sorted(spec.options),
+        # The option that names the checkpoint file; null when the manifest declares none.
+        "checkpoint_option": None if spec.checkpoint is None else spec.checkpoint.option,
         "cpus": spec.resources.cpus,
         "memory_gb": spec.resources.memory_gb,
         "transient_artifacts": list(spec.outputs.transient_artifacts),

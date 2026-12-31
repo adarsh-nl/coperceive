@@ -4,10 +4,13 @@
  * server, in the words the results matrix shows, and the scoring job of a finished sweep.
  * `SweepScoresView.tsx` draws them; `src-tauri/src/sweep_scores.rs` reads and checks the file.
  *
+ * Each task of a sweep over models scores its own run; there `experiment grid-scores`
+ * collects the scores of the finished cells without a job, and gives the reason of any other.
+ *
  * Numbers stand beside each other only within one metric: nothing is ranked or marked best.
  */
 import type { EvalPresetRef } from "./runPlan";
-import type { ArrayCell, SweepArrayRequest } from "./sweepArrayPlan";
+import { isGridId, type ArrayCell, type SweepArrayRequest } from "./sweepArrayPlan";
 import { invoke, type ArrayTaskState, type TaskStateName } from "./sweepResults";
 
 /** One number the file holds for every cell. */
@@ -34,6 +37,8 @@ export interface SweepScores {
   preset: EvalPresetRef | null;
   /** Per cell in task order, one exact number per metric; null: no class had ground truth. */
   cells: (number | null)[][];
+  /** Only for a sweep over models: per cell why it had no score, null for a scored one. */
+  unscored?: (string | null)[];
 }
 
 export interface ScoreJob {
@@ -50,6 +55,7 @@ export interface SweepScoresAnswer {
 
 export interface ScoreCommand {
   command: string;
+  /** "" when the command submits no job, as for a sweep over models. */
   partition: string;
   time_limit: string;
 }
@@ -96,7 +102,9 @@ export function metricNote(metric: ScoreMetric, preset: EvalPresetRef | null): s
         "preset's rules, but a cell with a fault may contradict what the preset assumes: quote it as a robustness " +
         "result, not under the preset's name."
       : metric.path === null
-        ? "Coperceive's default evaluation config, no preset."
+        ? metric.eval === "default"
+          ? "Coperceive's default evaluation config, no preset."
+          : "An evaluation config other than coperceive's default, no preset."
         : `Evaluation config ${metric.eval} (${metric.path}), no preset.`,
     `Protocol: ${metric.protocol}.`,
   ]
@@ -117,6 +125,14 @@ export function scoreTexts(values: readonly (number | null)[], exact: boolean): 
   return values.map((value) => (value === null ? null : text(value)));
 }
 
+type States = ReadonlyMap<number, ArrayTaskState>;
+
+/** How a task ended that did not complete; "" for any other task. */
+function lostTask(task: ArrayTaskState | undefined): string {
+  if (task?.state === "failed") return "its task failed";
+  return task?.state === "cancelled" ? "its task was cancelled" : "";
+}
+
 /** What one cell says of its score: the number with its metric, or why there is none. */
 export function cellScoreText(
   answer: SweepScoresAnswer | null,
@@ -126,17 +142,24 @@ export function cellScoreText(
   exact: boolean,
 ): string {
   if (!answer) return "";
+  const lost = lostTask(task);
   if (answer.scores) {
+    const reason = answer.scores.unscored?.[index];
+    // A task that ended so will not have a run later, which "no run yet" would promise.
+    if (reason && lost) return `No score: ${lost}${reason === "it has no run yet" ? "" : `, and ${reason}`}`;
+    if (reason) return `No score when they were collected: ${reason}`;
     const name = metricName(answer.scores.metrics[metric]);
     const column = answer.scores.cells.map((row) => row[metric]);
     const text = scoreTexts(column, exact)[index];
     return text === null ? `No ${name}: no class has ground truth` : `${name} ${text}`;
   }
   if (answer.problem) return "Score not shown, see above";
-  if (task?.state === "failed") return "No score: its task failed";
-  if (task?.state === "cancelled") return "No score: its task was cancelled";
+  if (lost) return `No score: ${lost}`;
   return "Not scored yet";
 }
+
+/** Whether these are the cells of a sweep over models, whose scores are collected. */
+export const overModels = (cells: readonly ArrayCell[]) => cells.length > 0 && isGridId(cells[0].run_id);
 
 const live = (job: ScoreJob | null) => job?.state === "pending" || job?.state === "running";
 
@@ -145,27 +168,50 @@ const live = (job: ScoreJob | null) => job?.state === "pending" || job?.state ==
  * scoring job waits or runs, and no task is waiting, running or ended without a run. A task
  * whose state the scheduler no longer knows does not hold it back: coperceive looks at the
  * runs themselves and refuses a sweep with a missing one before it submits anything.
+ *
+ * The scores of a sweep over models are collected instead: offered as soon as one finished
+ * cell has no number on the page.
  */
 export function canScore(
   answer: SweepScoresAnswer | null,
   cells: readonly ArrayCell[],
   states: ReadonlyMap<number, ArrayTaskState>,
 ): boolean {
+  const ended = (cell: ArrayCell) => ["completed", "unknown"].includes(states.get(cell.index)?.state ?? "pending");
+  if (overModels(cells)) {
+    return Boolean(answer) && cells.some((cell) => ended(cell) && (!answer?.scores || answer.scores.unscored?.[cell.index]));
+  }
   if (!answer || answer.scores || live(answer.job)) return false;
-  return cells.every((cell) => ["completed", "unknown"].includes(states.get(cell.index)?.state ?? "pending"));
+  return cells.every(ended);
+}
+
+/** `1 task failed and 2 tasks were cancelled`, of these cells; "" when none did. */
+function lostTasks(cells: readonly ArrayCell[], states: States): string {
+  const count = (state: string) => cells.filter((cell) => states.get(cell.index)?.state === state).length;
+  const tasks = (n: number, one: string, many: string) => (n ? [n === 1 ? `1 task ${one}` : `${n} tasks ${many}`] : []);
+  return [
+    ...tasks(count("failed"), "failed", "failed"),
+    ...tasks(count("cancelled"), "was cancelled", "were cancelled"),
+  ].join(" and ");
+}
+
+/** For a sweep over models whose tasks have all ended: those that left no score, and what to do. */
+function leftUnscored(answer: SweepScoresAnswer, cells: readonly ArrayCell[], states: States): string {
+  if (cells.some((cell) => ["pending", "running"].includes(states.get(cell.index)?.state ?? "pending"))) return "";
+  const lost = lostTasks(cells.filter((cell) => !answer.scores || answer.scores.unscored?.[cell.index]), states);
+  if (!lost) return "";
+  return (
+    `${lost}, without a score. Each task's log in ~/logs on the server says why; its name ends with the job's id, _ ` +
+    "and the task's number. Then write a new sweep over the models that are missing (add another when it is only one)."
+  );
 }
 
 /** Why the page does not offer the scoring job yet, or cannot, and what to do. */
 function notOffered(cells: readonly ArrayCell[], states: ReadonlyMap<number, ArrayTaskState>): string {
-  const count = (state: string) => cells.filter((cell) => states.get(cell.index)?.state === state).length;
-  const tasks = (n: number, one: string, many: string) => (n ? [n === 1 ? `1 task ${one}` : `${n} tasks ${many}`] : []);
-  const ended = [
-    ...tasks(count("failed"), "failed", "failed"),
-    ...tasks(count("cancelled"), "was cancelled", "were cancelled"),
-  ];
-  if (!ended.length) return "Its cells can be scored once every task has completed.";
+  const lost = lostTasks(cells, states);
+  if (!lost) return "Its cells can be scored once every task has completed.";
   return (
-    `${ended.join(" and ")}, and the app cannot run a cell again, so this sweep cannot be scored from here. ` +
+    `${lost}, and the app cannot run a cell again, so this sweep cannot be scored from here. ` +
     "Either run the sweep command on the cluster without the Slurm flags: it runs the model for the missing cells on " +
     "the machine it is started on, so start it inside a job, and then scores the sweep. Or submit a new sweep."
   );
@@ -182,7 +228,19 @@ export function scoresLine(
   if (answer.scores) {
     const { cells: rows, metrics } = answer.scores;
     const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const missing = (answer.scores.unscored ?? []).filter(Boolean).length;
+    const some = `Scores read for ${rows.length - missing} of ${rows.length} cells: ${count(metrics.length, "metric")}.`;
+    if (missing) return [some, leftUnscored(answer, cells, states)].filter(Boolean).join(" ");
     return `Scores read for ${count(rows.length, "cell")}: ${count(metrics.length, "metric")}.`;
+  }
+  if (overModels(cells)) {
+    const lost = leftUnscored(answer, cells, states);
+    const offered = canScore(answer, cells, states);
+    // Not offered and tasks lost: every task failed or was cancelled, so none can complete.
+    const uncollected = offered || !lost ? "Each task scores its own run; the scores are not collected yet." : "";
+    const wait = lost ? "" : "The scores can be collected once a task has completed.";
+    const next = offered ? "Collect the scores of the finished cells to see them here." : wait;
+    return [answer.problem ?? uncollected, next, lost].filter(Boolean).join(" ");
   }
   const lines = [answer.problem ?? ""];
   const { job } = answer;
@@ -206,7 +264,7 @@ export function sweepScoreCommand(profileId: string, request: SweepArrayRequest)
   return invoke<ScoreCommand>("sweep_score_command", { profileId, request });
 }
 
-/** Runs the confirmed command once; the id of the scoring job. */
+/** Runs the confirmed command once; the id of the scoring job, "" when it submits none. */
 export function sweepScoreSubmit(profileId: string, request: SweepArrayRequest, command: string): Promise<string> {
   return invoke<string>("sweep_score_submit", { profileId, request, command });
 }

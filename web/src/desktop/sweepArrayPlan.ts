@@ -6,6 +6,9 @@
  * array; the app shows that command, then the limits, script and task map it wrote, and
  * the command line that shows each task's state on the server. This module holds the data
  * and the rules; `SweepArray.tsx` draws them.
+ *
+ * A sweep over several models is the same request with `models`, whose command is
+ * `coperceive experiment grid` (`src-tauri/src/sweep_grid.rs`).
  */
 import { isTauriEnvironment } from "./clusterDatasets";
 
@@ -23,6 +26,18 @@ export const ARRAY_LIMIT_MAX = 8;
 /** coperceive's own cell cap (`--max-cells`, default 64). */
 export const MAX_CELLS = 64;
 
+/** One model of a sweep over models: its key in the manifest and its own checkpoint file. */
+export interface GridModel {
+  key: string;
+  /** An absolute path on the cluster; "" for a model that takes none. */
+  checkpoint: string;
+}
+
+/**
+ * One sweep. Without `models` it is a robustness sweep of `model`. With `models` it compares
+ * them: `run_id` is `grid-<seconds>`, `plugin` the plugin's name in the cluster's list,
+ * `model` the first of the models, and `axes` and `seeds` may be empty.
+ */
 export interface SweepArrayRequest {
   run_id: string;
   manifest: string;
@@ -37,6 +52,10 @@ export interface SweepArrayRequest {
   limit: number;
   gres: string;
   constraint: string;
+  models?: GridModel[];
+  plugin?: string;
+  /** Only in the submission of a sweep over models: `files_sha256` of the written plan. */
+  files_sha256?: string;
 }
 
 export interface ArrayLimits {
@@ -65,6 +84,19 @@ export interface SweepArrayPlan {
   job_id: string | null;
   /** The `warning: ...` lines coperceive printed, as printed. */
   warnings: string[];
+  /** For a sweep over models: SHA-256 of the script and the task map shown. */
+  files_sha256?: string;
+}
+
+/** The models the form compares, all of one plugin (`sweepModels.ts` holds the rules). */
+export interface ModelComparison {
+  plugin: string;
+  /** Only models trained on this dataset are listed; "" for every model. */
+  dataset: string;
+  /** The keys of the chosen models, in the list's order. */
+  chosen: string[];
+  /** The checkpoint path typed for each model. */
+  checkpoints: Record<string, string>;
 }
 
 /** What the form holds, as typed. */
@@ -81,12 +113,17 @@ export interface SweepForm {
   limit: number;
   gres: string;
   constraint: string;
+  /** Set while the form compares several models; the form's `model` is then not used. */
+  comparison?: ModelComparison | null;
 }
 
 /** A sweep's run id: `sweep-<seconds>`, made once when the sweep is first written. */
 export function newSweepRunId(now: number = Date.now()): string {
   return `sweep-${Math.floor(now / 1000)}`;
 }
+
+/** Whether a run id is that of a sweep over models, or of one of its cells. */
+export const isGridId = (runId: string): boolean => runId.startsWith("grid-");
 
 /** Values typed with commas or spaces between them. */
 export function splitValues(text: string): string[] {
@@ -102,7 +139,7 @@ export function requestFromForm(form: SweepForm, runId: string): SweepArrayReque
     const values = splitValues(form.axes[axis.name] ?? "");
     if (values.length > 0) axes[axis.name] = values;
   }
-  return {
+  const request: SweepArrayRequest = {
     run_id: runId,
     manifest: form.manifest,
     model: form.model,
@@ -123,11 +160,28 @@ export function requestFromForm(form: SweepForm, runId: string): SweepArrayReque
     gres: form.gres.trim(),
     constraint: form.constraint.trim(),
   };
+  const { comparison } = form;
+  if (!comparison) return request;
+  const models = comparison.chosen.map((key) => ({ key, checkpoint: (comparison.checkpoints[key] ?? "").trim() }));
+  return {
+    ...request,
+    run_id: runId.replace(/^sweep-/, "grid-"),
+    model: models[0]?.key ?? "",
+    models,
+    plugin: comparison.plugin,
+  };
 }
 
-/** How many cells the request makes: the product of the value counts, times the seeds. */
+/** The request of the submission: for a sweep over models it names the files that were shown. */
+export function submissionRequest(request: SweepArrayRequest, plan: SweepArrayPlan): SweepArrayRequest {
+  return plan.files_sha256 ? { ...request, files_sha256: plan.files_sha256 } : request;
+}
+
+/** How many cells the request makes; models without a fault field are one cell each, with no seed. */
 export function cellCount(request: SweepArrayRequest): number {
   const counts = Object.values(request.axes).map((values) => values.length);
+  if (request.models && counts.length === 0) return request.models.length;
+  if (request.models) counts.push(request.models.length);
   if (counts.length === 0) return 0;
   return counts.reduce((product, count) => product * count, 1) * request.seeds.length;
 }
@@ -139,10 +193,18 @@ export function cellCount(request: SweepArrayRequest): number {
  */
 export function formProblems(request: SweepArrayRequest): string[] {
   const problems: string[] = [];
-  if (!request.manifest || !request.model) problems.push("Choose a model from the cluster's list.");
+  const fields = Object.keys(request.axes).length;
+  if (request.models && request.models.length < 2) problems.push("Choose at least two models to compare.");
+  else if (!request.manifest || !request.model) problems.push("Choose a model from the cluster's list.");
   if (!request.scenes) problems.push("Give the prepared scenes folder on the cluster.");
-  if (Object.keys(request.axes).length === 0) problems.push("Give values for at least one fault field.");
-  if (request.seeds.length === 0) problems.push("Give at least one seed, for example 0.");
+  if (!request.models && fields === 0) problems.push("Give values for at least one fault field.");
+  if (request.models && fields > 1) {
+    problems.push(
+      "Compare models with values for at most one fault field. For more fields, write a grid file and run " +
+        "coperceive experiment grid on the cluster.",
+    );
+  }
+  if ((!request.models || fields > 0) && request.seeds.length === 0) problems.push("Give at least one seed, for example 0.");
   if (!(Number.isInteger(request.limit) && request.limit >= 1 && request.limit <= ARRAY_LIMIT_MAX)) {
     problems.push(`Choose 1 to ${ARRAY_LIMIT_MAX} tasks running at once.`);
   }
@@ -159,16 +221,17 @@ function shellWord(word: string): string {
 }
 
 /**
- * The command that shows each task's state on the server: `robustness status` of the same
- * coperceive command the array was written with, for the sweep's `--out` and its run id (the
- * last folder of `--out`, where the app puts a sweep). It reads the array's record and asks
- * the scheduler.
+ * The command that shows each task's state on the server: `robustness status`, or for a sweep
+ * over models `experiment grid-status`, of the same coperceive command the array was written
+ * with. The run id is the last folder of `--out`, where the app puts a sweep.
  */
 export function statusCommand(plan: Pick<SweepArrayPlan, "command" | "out">): string {
-  const at = plan.command.indexOf(" robustness sweep ");
-  const program = at > 0 ? plan.command.slice(0, at) : "coperceive";
   const runId = plan.out.slice(plan.out.lastIndexOf("/") + 1);
-  return [program, ["robustness", "status", "--out", plan.out, "--run-id", runId].map(shellWord).join(" ")].join(" ");
+  const grid = isGridId(runId);
+  const at = plan.command.indexOf(grid ? " experiment grid " : " robustness sweep ");
+  const program = at > 0 ? plan.command.slice(0, at) : "coperceive";
+  const words = grid ? ["experiment", "grid-status"] : ["robustness", "status"];
+  return [program, [...words, "--out", plan.out, "--run-id", runId].map(shellWord).join(" ")].join(" ");
 }
 
 /** The note for a submission whose limits differ from the ones confirmed. */

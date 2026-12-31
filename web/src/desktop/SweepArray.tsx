@@ -7,6 +7,8 @@
  * failure groups once the run is scored (the page says when it is not yet). Each cell shows
  * its score once the sweep is scored, and a finished sweep is scored from here
  * (`SweepScoresView.tsx`). Submitted sweeps are kept on this computer to be followed again.
+ *
+ * A sweep can also compare several models of one plugin (`SweepModelChoice.tsx`).
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -25,6 +27,7 @@ import {
   newSweepRunId,
   requestFromForm,
   statusCommand,
+  submissionRequest,
   sweepArrayCommand,
   sweepArraySubmit,
   sweepArrayWrite,
@@ -49,6 +52,9 @@ import {
   type SavedSweep,
 } from "./sweepResults";
 import { CellScore, OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
+import { SweepModelChoice } from "./SweepModelChoice";
+import { datasetWarning, newComparison, relistedComparison } from "./sweepModels";
+import { overModels } from "./sweepScores";
 import { SweepScoresPanel } from "./SweepScoresView";
 import { useSweepScores } from "./useSweepScores";
 
@@ -100,6 +106,25 @@ function Limits({ plan }: { plan: SweepArrayPlan }) {
   );
 }
 
+/** Every cell of a sweep over models, for the dialog that submits exactly these. */
+function GridCells({ plan }: { plan: SweepArrayPlan }) {
+  return (
+    <>
+      <span>
+        These cells and the job script on the page are submitted, and no others: --files-sha256 names both. The list of
+        staged scene files and what a checkpoint file holds are not checked.
+      </span>
+      <ul aria-label="Cells" style={{ margin: 0, paddingLeft: "1.1rem" }}>
+        {plan.cells.map((cell) => (
+          <li key={cell.run_id} className="c-mono">
+            {cell.argv.join(" ")} ({cell.run_id})
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 /**
  * One job array: its limits, script, task map, the results matrix and a row per task. When
  * the matrix cannot lay the cells out, `openButton` puts each task's Open run in its row.
@@ -119,6 +144,7 @@ function JobArray({
   openButton?: (cell: ArrayCell) => React.ReactNode;
   children: React.ReactNode;
 }) {
+  const own = overModels(plan.cells) ? "model and fault" : "fault";
   return (
     <section aria-label={plan.job_id ? `Job array ${plan.job_id}` : "Job array"} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <h3 style={{ margin: 0 }}>{plan.job_id ? `Job array ${plan.job_id}` : "Job array, written and not submitted"}</h3>
@@ -129,7 +155,7 @@ function JobArray({
         <pre className="c-script">{plan.script}</pre>
       </details>
       <details>
-        <summary>Task map ({plan.cells.length} tasks): each task's run id and its fault</summary>
+        <summary>Task map ({plan.cells.length} tasks): each task's run id and its {own}</summary>
         <pre className="c-script">{plan.task_map}</pre>
       </details>
       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>{children}</div>
@@ -138,7 +164,7 @@ function JobArray({
         <thead>
           <tr>
             <th scope="col">Task</th>
-            <th scope="col">Its fault, as coperceive wrote it</th>
+            <th scope="col">Its {own}, as coperceive wrote it</th>
             <th scope="col">Run</th>
             <th scope="col">State</th>
           </tr>
@@ -355,7 +381,9 @@ export default function SweepArray() {
     setBusy("models");
     setError("");
     try {
-      setModels(await listPipelineOptions(profileId));
+      const listed = await listPipelineOptions(profileId);
+      setModels(listed);
+      setForm((now) => ({ ...now, comparison: relistedComparison(listed, now.manifest, now.comparison) }));
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -365,7 +393,7 @@ export default function SweepArray() {
 
   const ask = async (submit: boolean) => {
     setError("");
-    const shown = submit && planRequest ? planRequest : request;
+    const shown = submit && plan && planRequest ? submissionRequest(planRequest, plan) : request;
     try {
       setAsking({ submit, command: await sweepArrayCommand(profileId, shown, submit) });
     } catch (e) {
@@ -385,7 +413,7 @@ export default function SweepArray() {
         setPlanRequest(request);
       }
     } else if (plan && planRequest) {
-      const done = await sweepArraySubmit(profileId, planRequest, command);
+      const done = await sweepArraySubmit(profileId, submissionRequest(planRequest, plan), command);
       follow(done, planRequest, changedLimitsNote(plan.limits, done.limits) ?? "");
     }
     setAsking(null);
@@ -393,6 +421,8 @@ export default function SweepArray() {
 
   const model = builtins.find((entry) => entry.plugin_manifest === form.manifest) ?? null;
   const modelNames = model?.builtin ? Object.keys(model.builtin.models) : [];
+  const { comparison } = form;
+  const warning = comparison && model?.builtin ? datasetWarning(model.builtin, comparison) : "";
 
   return (
     <PageLayout>
@@ -403,7 +433,7 @@ export default function SweepArray() {
         </p>
         <section aria-label="Sweep" style={{ display: "grid", gap: "10px", gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
           <Field label="Server">
-            {(id) => <select id={id} className="c-select" value={profileId} onChange={(event) => { setProfileId(event.target.value); setModels(null); set({ manifest: "", model: "" }); }}>
+            {(id) => <select id={id} className="c-select" value={profileId} onChange={(event) => { setProfileId(event.target.value); setModels(null); set({ manifest: "", model: "", comparison: null }); }}>
               {profiles.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.profile.name}
@@ -417,7 +447,7 @@ export default function SweepArray() {
             </button>
           </div>
           <Field label="Plugin">
-            {(id) => <select id={id} className="c-select" value={form.manifest} onChange={(event) => set({ manifest: event.target.value, model: "" })}>
+            {(id) => <select id={id} className="c-select" value={form.manifest} onChange={(event) => set({ manifest: event.target.value, model: "", comparison: null })}>
               <option value="">{models === null ? "Read the cluster's models first" : "Choose a plugin"}</option>
               {builtins.map((entry) => (
                 <option key={entry.id} value={entry.plugin_manifest ?? ""}>
@@ -426,6 +456,25 @@ export default function SweepArray() {
               ))}
             </select>}
           </Field>
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                checked={Boolean(comparison)}
+                disabled={!model?.builtin}
+                onChange={(event) =>
+                  set({ comparison: event.target.checked && model?.builtin ? newComparison(model.builtin.name) : null })
+                }
+              />{" "}
+              Compare several models
+            </label>
+            <span className="c-step-note" style={{ display: "block" }}>
+              Models of the chosen plugin, for example several fusion methods, each with its own checkpoint.
+            </span>
+          </div>
+          {comparison && model?.builtin ? (
+            <SweepModelChoice plugin={model.builtin} comparison={comparison} onChange={(next) => set({ comparison: next })} />
+          ) : (
           <Field label="Model">
             {(id) => <select id={id} className="c-select" value={form.model} onChange={(event) => set({ model: event.target.value })}>
               <option value="">Choose a model</option>
@@ -436,6 +485,7 @@ export default function SweepArray() {
               ))}
             </select>}
           </Field>
+          )}
           <Field label="Prepared scenes folder" note="An absolute path on the cluster, inside the server's data folders.">
             {(id) => <input id={id} className="c-path-input" value={form.scenes} onChange={(event) => set({ scenes: event.target.value })} />}
           </Field>
@@ -445,7 +495,7 @@ export default function SweepArray() {
           <Field label="Raw data folder (optional)">
             {(id) => <input id={id} className="c-path-input" value={form.rawRoot} onChange={(event) => set({ rawRoot: event.target.value })} />}
           </Field>
-          <Field label="Model options (optional)" note="One key=value per line, for example checkpoint=/path/to/file.">
+          <Field label="Model options (optional)" note={comparison ? "One key=value per line; every model gets the same options." : "One key=value per line, for example checkpoint=/path/to/file."}>
             {(id) => <textarea id={id} className="c-path-input" rows={2} value={form.options} onChange={(event) => set({ options: event.target.value })} />}
           </Field>
           <Field label="Plugin interpreter (optional)" note="The full path of the plugin's own python on the cluster.">
@@ -490,7 +540,7 @@ export default function SweepArray() {
           <button type="button" className="c-primary-wide is-blue" disabled={problems.length > 0 || !profileId} onClick={() => void ask(false)}>
             Write job array…
           </button>
-          <span role="status">{problems.length > 0 ? problems.join(" ") : `${cellCount(request)} cells, run id ${runId}.`}</span>
+          <span role="status">{problems.length > 0 ? problems.join(" ") : `${cellCount(request)} cells, run id ${request.run_id}.`}</span>
         </div>
         {error ? (
           <p role="alert" className="c-banner is-danger">
@@ -537,7 +587,10 @@ export default function SweepArray() {
               ? "this runs the command below once over SSH; it submits the job array to the scheduler and records its job id"
               : "this runs the command below once over SSH; it writes the job array's script and task map and submits nothing"
           }
-          details={asking.submit && plan ? <Limits plan={plan} /> : <span>{cellCount(request)} cells. The limits are printed when the files are written.</span>}
+          details={<>
+            {warning ? <span>{warning}</span> : null}
+            {asking.submit && plan ? <><Limits plan={plan} />{plan.files_sha256 ? <GridCells plan={plan} /> : null}</> : <span>{cellCount(request)} cells. The limits are printed when the files are written.</span>}
+          </>}
           command={{ state: "ready", text: asking.command }}
           commandLabel="SSH command"
           confirmLabel={asking.submit ? "Submit job array" : "Write job array"}
