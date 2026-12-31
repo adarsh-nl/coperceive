@@ -16,8 +16,9 @@ Both are timers in the main window's page; the desktop shell has none.
 | --- | --- | --- | --- |
 | Run jobs (evaluations and model runs) | `web/src/desktop/JobWatch.tsx` | `job_watch_status`, every 10 s while pending or running, and on **Refresh now** | From **Submit job** in New evaluation until that plan's job panel is replaced or the app closes |
 | Prepare jobs | `web/src/desktop/hpc/DatasetView.tsx` (`fetchStatus`) | `dataset_prepare_job_status` per submitted job, every 5 s | While the dataset view that submitted them is open in the HPC workspace |
+| Trainings (added with their curves, [a4c2 in detail](v02-a4-training-runs.md#a4c2-in-detail)) | `web/src/desktop/trainingWatch.ts` | `training_status`, every 60 s until the job has ended, and on **Refresh** | From **Submit training**, or from the first opening of the Training page after a start, until the job ends or the app closes |
 
-Run history reads on demand and is not a watcher. Local import and download jobs are not cluster jobs. So "a job the app is watching" means a job submitted in this session whose view is still mounted. A job from an earlier session is not watched, and nothing is notified for it.
+Run history reads on demand and is not a watcher. Local import and download jobs are not cluster jobs. So "a job the app is watching" means a job submitted in this session whose view is still mounted. A job from an earlier session is not watched, and nothing is notified for it, except a training: it is kept on this computer and watched again, and announced if this session saw it waiting or running.
 
 Two in-app signals existed and are unchanged: the job panel's own state line, and the "preparation finished, N scenes ready" toast, raised once per dataset by `publishDatasetJobs` (`jobsStore.ts`). That signal is per dataset and knows only "nothing in flight any more"; it cannot tell failed from cancelled and it is not per job, so the notification does not hang on it. The toast stays as it is.
 

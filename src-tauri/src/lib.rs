@@ -48,5 +48,6 @@ pub mod sweep_scores;
 pub mod test_seams;
 pub mod token;
 pub mod training;
+pub mod training_curves;
 pub mod updater;
 pub mod view_link;

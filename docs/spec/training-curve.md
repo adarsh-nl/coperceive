@@ -44,7 +44,8 @@ One more kind may end the file: `{"kind": "truncated", "elapsed_s": ...}`. The f
 growing at 32 MiB; that line says points were left out after it.
 
 A reader ignores a line whose `kind` it does not know and a point that does not fit this
-table (counted as skipped, not an error), so later versions can add kinds. A file without
+table, or whose epoch or step is above 1,000,000,000 (counted as skipped, not an error), so
+later versions can add kinds. A file without
 the header line, or with another `format_version`, is refused.
 
 Example:
@@ -101,3 +102,14 @@ points:
 skipped lines and whether the file was truncated. It reads at most 64 MiB and one million
 points and says so through the same `truncated` flag. `coperceive model checkpoints` uses
 it to name a run's best checkpoint ([Train a model](../guides/train-a-model.md)).
+
+`coperceive model curve` prints the same points thinned, as text or with `--json` as one
+document (`format` `coperceive-training-curve-view`, `format_version` 1): `train` and
+`validation` hold the shown points, `train_points` and `validation_points` how many the file
+has, and `position` is the step in epochs (1.5 is the middle of the second epoch). `value` and
+`metric` name the values a chart draws; `train_not_finite` and `validation_not_finite` count
+the points of the file where that value is null, and a thinned curve keeps such a point
+between two others wherever the file has one there. The steps hold at most 16 names in all,
+`value` among them, and `names_left_out` counts the others. `skipped` and `truncated` are the
+reader's. It holds no path. A last line that is not written to its end is left out, and a file
+without a complete first line, like no file, gives `curve_file` false.

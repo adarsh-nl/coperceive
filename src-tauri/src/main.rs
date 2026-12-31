@@ -37,7 +37,7 @@ use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::studio_job;
 use coperceive_desktop::sweep_array;
-use coperceive_desktop::training;
+use coperceive_desktop::{training, training_curves};
 
 mod model_code_commands;
 mod sweep_score_commands;
@@ -4462,6 +4462,21 @@ async fn training_checkpoints(
     .await
 }
 
+/// A training's curve, read once; null while it has not made its run folder.
+#[tauri::command]
+async fn training_curve(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+) -> Result<Option<training_curves::TrainingCurve>, String> {
+    on_server(
+        profile_id,
+        "read the training's curve",
+        move |runner, profile| training_curves::read_curve(runner, profile, &request, &out),
+    )
+    .await
+}
+
 /// The state of a training's job, read only (`squeue`, then `sacct`).
 #[tauri::command]
 async fn training_status(
@@ -4476,7 +4491,7 @@ async fn training_status(
     on_server(
         profile_id,
         "read the job's state",
-        move |runner, profile| job_watch::watch_named(runner, profile, &run_id, &job_id, &job_name),
+        move |runner, profile| training::job_state(runner, profile, &run_id, &job_id, &job_name),
     )
     .await
 }
@@ -5917,6 +5932,7 @@ fn main() {
             training_submit,
             training_resume_request,
             training_checkpoints,
+            training_curve,
             training_status,
             sweep_array_command,
             sweep_array_write,
