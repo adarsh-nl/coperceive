@@ -9,12 +9,15 @@ synthetic scene with the fake plugin. Nothing reaches a scheduler.
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from coperceive.cli import main
+from coperceive.code_state import CodeState
 from coperceive.evaluation.config import DEFAULT_CONFIG, config_json
+from coperceive.models import batch, cache
 from coperceive.models.experiment_grid import GridRecordCell
 from coperceive.models.experiment_grid_scores import CellScores, scores_document, scores_path
 from coperceive.models.slurm import ArrayTask, read_array_task_map
@@ -138,6 +141,23 @@ def test_the_scores_are_the_ones_eval_report_prints_and_missing_cells_say_why(
     # Later, with one more cell: the file is written again and holds three.
     grid.run(1)
     assert grid.scores(capsys)[1].splitlines()[-1].endswith("scores of 3 of 4 cells")
+
+
+def test_each_cell_records_the_coperceive_commit_that_ran_it(
+    grid: Grid, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit of the task, as for any other run. Two tasks of one array can differ, when the
+    checkout is updated between them; their scores still stand in one file."""
+    for index, commit in ((0, "c3" * 20), (3, "d4" * 20)):
+        for module in (batch, cache):
+            monkeypatch.setattr(module, "running_code", partial(CodeState, commit, False))
+        grid.run(index)
+        run = json.loads((grid.folder(index) / "run.json").read_text(encoding="utf-8"))
+        recorded = run["provenance"]
+        assert (recorded["coperceive_commit"], recorded["coperceive_changed"]) == (commit, False)
+    code, out, err = grid.scores(capsys)
+    assert code == 0, err
+    assert out.splitlines()[-1].endswith("scores of 2 of 4 cells")
 
 
 def test_a_cell_whose_run_is_not_whole_has_a_reason_and_no_number(

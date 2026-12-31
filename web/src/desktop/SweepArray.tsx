@@ -112,7 +112,7 @@ function GridCells({ plan }: { plan: SweepArrayPlan }) {
     <>
       <span>
         These cells and the job script on the page are submitted, and no others: --files-sha256 names both. The list of
-        staged scene files and what a checkpoint file holds are not checked.
+        staged scene files, what a checkpoint file holds and the coperceive code the tasks run are not checked.
       </span>
       <ul aria-label="Cells" style={{ margin: 0, paddingLeft: "1.1rem" }}>
         {plan.cells.map((cell) => (

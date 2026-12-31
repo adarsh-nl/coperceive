@@ -621,7 +621,8 @@ Written on 2026-12-31. A comparison of fusion methods needed a grid file and the
 - **The files that were shown.** `--files-sha256` (script, then task map) lets coperceive refuse
   before it submits. It covers their text (paths, resources, number of samples, cells), not the
   list of staged scene files nor what a checkpoint holds: a cell's id has a checkpoint's size only
-  for a model other than the base experiment's. A run records the MD5 of the one it loaded.
+  for a model other than the base experiment's. A run records the MD5 of the one it loaded, and
+  the coperceive commit that ran it, which the hash does not cover either.
 - **One request type.** `SweepArrayRequest` gains `models`, `plugin` and `files_sha256`, left
   out when empty, so a saved sweep and its command are unchanged.
 - **Scores.** Each task scores its own run, so there is nothing to submit. Options: (a) the app

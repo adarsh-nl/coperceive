@@ -398,8 +398,12 @@ coperceive experiment grid ... --run-id <run-id> --submit --files-sha256 <the 64
 
 When the script or the task map would now be another one, for example because the manifest
 changed, nothing is submitted and the command says so. The hash covers the text of the two files:
-the paths, the resources, the number of samples and the cells. It covers neither the list of
-staged scene files (`.scenes.txt` beside them) nor what a checkpoint holds; a run records its MD5.
+the paths, the resources, the number of samples and the cells. It does not cover the list of
+staged scene files (`.scenes.txt` beside them), what a checkpoint holds, or the coperceive code
+the tasks run: a task uses the checkout as it is when the task starts. Each cell's run records the
+checkpoint's MD5 and, when it is known, the coperceive commit
+([Provenance](../spec/model-plugin.md#provenance-in-runjson)). `grid-scores` does not compare
+the commits.
 
 ### A grid from the desktop app
 

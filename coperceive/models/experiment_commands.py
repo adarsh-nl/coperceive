@@ -275,8 +275,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=(
             "With --submit: submit only when the job script and the task map planned now are "
             "the ones you read. Give what 'cat <script> <task map> | sha256sum' prints for the "
-            "two files an earlier run without --submit wrote. The list of staged scene files and "
-            "what a checkpoint file holds are not checked."
+            "two files an earlier run without --submit wrote. The list of staged scene files, "
+            "what a checkpoint file holds and the coperceive code the tasks run are not checked."
         ),
     )
     grid.set_defaults(func=grid_command)
