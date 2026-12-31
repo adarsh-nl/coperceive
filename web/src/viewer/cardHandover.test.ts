@@ -88,3 +88,15 @@ test("notices are kept until they are dismissed, and listeners hear of both", ()
   handover.notice("third");
   assert.equal(heard, 3);
 });
+
+test("the card is closed until it is shown, and stays as it was left", () => {
+  const handover = new CardHandover();
+  let heard = 0;
+  handover.subscribe(() => (heard += 1));
+  assert.equal(handover.isShown(), false);
+  handover.show(true);
+  handover.arrived("b"); // the card of the next scene
+  assert.deepEqual([handover.isShown(), heard], [true, 1]);
+  handover.show(false);
+  assert.deepEqual([handover.isShown(), heard], [false, 2]);
+});

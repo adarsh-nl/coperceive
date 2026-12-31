@@ -163,7 +163,11 @@ Reading it top to bottom:
   centre by half the height. `yaw_only` is a single angle about one axis.
 - `lidar` is headerless float32 with a stride. `ply` and `pcd` take a
   `fields` map instead. A source with no intensity says
-  `intensity: {fill: 0.0, reason: "..."}`; it is never filled silently.
+  `intensity: {fill: 0.0, reason: "..."}`; it is never filled silently. A `pcd`
+  that packs its intensity into a colour says
+  `intensity: {field: rgb, channel: red}` (OPV2V, V2XSet and V2V4Real): `channel`
+  is `red`, `green` or `blue` of the four-byte field, and its value, 0 to 255, is
+  divided by 255. A file without the field is an error, never a fill.
 
 ## 3. Check it
 
@@ -192,6 +196,31 @@ coperceive adapters ingest toy.yaml --raw-root raw --out scenes
 coperceive validate scenes
 coperceive serve --host 127.0.0.1 --root scenes
 ```
+
+A `platform` block under `scenes.index` stores text about each scene from the
+fields of its index row, as Griffin's manifest does:
+
+```yaml
+    platform:
+      map_name: {field: info.map_name}
+      weather: {field: info.weather, optional: true}
+      time_of_day:
+        field: info.weather
+        optional: true
+        part: {separator: "+", index: 0, count: 4}
+```
+
+- A value is a `field` of the row, a `param` or a `const`. A field that is
+  missing is an error, unless it says `optional: true`: then the scene has no
+  such value. The same goes for a field that is null or an empty text, and,
+  without `number: true`, for a list, an object and true/false.
+- Under `scenes.glob` there is no index row, so a value there is a `param` or a
+  `const`; a `field` is refused when the manifest is loaded.
+- `part` takes one part of a text: here the first (`index` counts from 0) of
+  exactly four parts joined by `+`. A text that does not have that many
+  non-empty parts gives no value. There is no other text processing.
+- [Scene search](../guides/search-scenes.md#weather-and-time-of-day) reads the
+  keys `weather` and `time_of_day`, and `map_name` as the town.
 
 `ingest` is the same driver Griffin uses: scenes in parallel (up to 8), a
 `.partial/` directory per scene while it is written, and a `COMPLETE.json`

@@ -45,6 +45,8 @@ import {
   evalProtocolConfigLabel,
   evalProtocolLabel,
   sameEvalProtocol,
+  checkWord,
+  planChecksWord,
   planSummary,
   progressLabel,
   validateArgumentForm,
@@ -398,6 +400,14 @@ test("summaries are plain language and mention the resolved environment", () => 
   assert.ok(planSummary(plan(), entry).includes("Cluster B"));
   assert.ok(planSummary(plan(), entry).includes("1/1 checks passed"));
   assert.ok(planSummary(null, entry).includes("No plan"));
+  // A folder the login node could not look at is not counted as passed, and stops nothing.
+  const open = plan();
+  open.checks = [...open.checks, { ...open.checks[0], name: "scratch", not_checked: true }];
+  assert.ok(planSummary(open, entry).endsWith("1/2 checks passed, 1 not checked"));
+  assert.deepEqual(open.checks.map(checkWord), ["Passed", "Not checked"]);
+  assert.equal(checkWord({ ...open.checks[0], ok: false }), "Needs attention");
+  assert.equal(planIsSaveable(open), planIsSaveable(plan()));
+  assert.deepEqual([plan(), open].map(planChecksWord), ["passed", "passed, except one not checked"]);
 });
 
 test("the run-plan source has no submission call and no site-specific values", () => {
@@ -405,6 +415,23 @@ test("the run-plan source has no submission call and no site-specific values", (
   for (const forbidden of ["sbatch", "scancel", "university", "utwente", "hpc-node", '"ps"']) {
     assert.ok(!source.includes(forbidden), `runPlan.ts must not contain ${forbidden}`);
   }
+});
+
+test("job state label says why a submitted run has no job spec, and nothing when it has one", () => {
+  const outcome = { plan_id: "plan-1", job_id: "1", state: "pending", queue_reason: "Priority" };
+  const note = "no plan-1.job.json written: the disk is full.";
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, job_spec_note: note }),
+    "PENDING — waiting in the queue: Priority (no plan-1.job.json written: the disk is full)",
+  );
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, state: "running", job_spec_note: note }),
+    "RUNNING (no plan-1.job.json written: the disk is full)",
+  );
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, job_spec_note: null }),
+    "PENDING — waiting in the queue: Priority",
+  );
 });
 
 test("job state label shows the pending queue reason plainly", () => {

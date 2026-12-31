@@ -27,6 +27,11 @@ from coperceive.search.language import (
 
 Fact = float | str | frozenset[str]
 
+# The fields a scene has only when its dataset states the weather, and the built-in
+# adapters that store them. A test holds the names to the adapters' manifests.
+WEATHER_FIELDS = ("weather", "time_of_day")
+WEATHER_ADAPTERS = ("griffin",)
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -50,6 +55,9 @@ class SearchResult:
 
     ``no_value`` counts, per field, the scenes in which a test on it was unknown.
     ``unknown_classes`` are class names in the query that no indexed scene has.
+    ``without_weather`` counts, for a query that asks for the weather or the time of day,
+    the scenes per adapter that have no weather although their adapter stores it now. It
+    is for the lines under a result and not part of the JSON document.
     """
 
     query: str
@@ -57,9 +65,12 @@ class SearchResult:
     hits: tuple[Hit, ...]
     no_value: dict[str, int]
     unknown_classes: tuple[str, ...]
+    without_weather: dict[str, int]
 
     def to_json(self) -> dict[str, object]:
-        return {"format": "coperceive-scene-search", "format_version": 1, **asdict(self)}
+        document = asdict(self)
+        del document["without_weather"]
+        return {"format": "coperceive-scene-search", "format_version": 1, **document}
 
 
 def search(scenes: Sequence[SceneFacts], query: str) -> SearchResult:
@@ -85,6 +96,12 @@ def search(scenes: Sequence[SceneFacts], query: str) -> SearchResult:
     hits.sort(key=lambda hit: (hit.scene_id, hit.path))
     known = {name for scene in scenes for name in scene.facts.classes}
     asked: set[str] = set()
+    without_weather: dict[str, int] = {}
+    if any(test.field.name in WEATHER_FIELDS for test in predicates(node)):
+        for name in WEATHER_ADAPTERS:
+            count = sum(1 for scene in scenes if scene.dataset == name and scene.weather is None)
+            if count:
+                without_weather[name] = count
     for test in predicates(node):
         if test.field.name == "boxes" and test.field.key is not None:
             asked.add(test.field.key)
@@ -96,6 +113,7 @@ def search(scenes: Sequence[SceneFacts], query: str) -> SearchResult:
         hits=tuple(hits),
         no_value=dict(sorted(no_value.items())),
         unknown_classes=tuple(sorted(asked - known)),
+        without_weather=without_weather,
     )
 
 

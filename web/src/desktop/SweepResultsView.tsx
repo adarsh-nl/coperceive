@@ -41,12 +41,18 @@ export function OpenRunButton({
   );
 }
 
+/** A cell's score in words and numbers; nothing before the scores were asked for. */
+export function CellScore({ text }: { text: string }) {
+  return text ? <span className="c-sweep-score">{text}</span> : null;
+}
+
 export function SweepMatrixTable({
   cells,
   states,
   submitted,
   busy,
   onOpen,
+  score,
 }: {
   cells: ArrayCell[];
   states: Map<number, ArrayTaskState>;
@@ -54,6 +60,8 @@ export function SweepMatrixTable({
   /** The run id being opened, or "" when nothing is. */
   busy: string;
   onOpen: (runId: string) => void;
+  /** What a cell says of its score (`cellScoreText`); "" before the scores were asked for. */
+  score?: (cell: ArrayCell) => string;
 }) {
   const matrix = sweepMatrix(cells);
   if (!matrix) {
@@ -98,6 +106,7 @@ export function SweepMatrixTable({
                       <span className="c-sweep-state" data-state={submitted ? (task?.state ?? "none") : "none"}>
                         {taskStateText(task, submitted)}
                       </span>
+                      <CellScore text={score?.(cell) ?? ""} />
                       <span className="c-mono">{cell.run_id}</span>
                       {submitted ? <OpenRunButton cell={cell} task={task} busy={busy} onOpen={onOpen} /> : null}
                     </div>

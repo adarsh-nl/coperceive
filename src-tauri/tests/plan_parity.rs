@@ -45,7 +45,10 @@ use coperceive_desktop::experiment_plan::{
 use coperceive_desktop::hpc::{
     DiscoveredPartition, EnvironmentKind, EnvironmentSetup, JobDefaults,
 };
-use coperceive_desktop::job_submit::{load_saved_plan, render_run_script, SubmitOptions};
+use coperceive_desktop::job_spec::sha256_hex;
+use coperceive_desktop::job_submit::{
+    load_saved_plan, render_run_script, SubmissionPreview, SubmitOptions,
+};
 use coperceive_desktop::model_code_plan::CodeChoice;
 use coperceive_desktop::overrides_check::{check_command, read_code, run_check};
 use coperceive_desktop::run_plan::{
@@ -74,6 +77,9 @@ struct FakeCluster {
     python_facts: String,
     /// The selection each `plan-python` probe was asked about: its last word, quoted.
     facts_asked: Mutex<Vec<String>>,
+    /// What each path that a model option names is there (`dir` or `file`); the clone folder of
+    /// the case's `code` is one of them.
+    option_paths: BTreeMap<String, String>,
     /// `coperceive eval presets list --json`: the presets of cases.json.
     eval_presets: String,
     /// The clone folder of the case's `code`, with the interpreter recorded beside it.
@@ -113,7 +119,13 @@ impl RemoteRunner for FakeCluster {
         if command.contains("coperceive-check:plan-python") {
             let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
             self.facts_asked.lock().unwrap().push(asked.to_string());
-            return answered(self.python_facts.clone());
+            // The probe's JSON list of paths is answered in its order.
+            let paths: Vec<String> = stdin.map(|text| serde_json::from_str(text).unwrap()).unwrap_or_default();
+            let kinds: Vec<&str> = paths
+                .iter()
+                .map(|path| self.option_paths.get(path).map_or("missing", String::as_str))
+                .collect();
+            return answered(format!("{}KINDS={}\n", self.python_facts, kinds.join(",")));
         }
         if command.contains("coperceive-check:plan-path") {
             let path = last_argument(command);
@@ -268,6 +280,20 @@ fn entry_for(cases: &Value, case: &Value, with_proxy: bool) -> ServerEntry {
     entry
 }
 
+/// The folder a Griffin case gives as `ckpt_root`.
+fn ckpt_root(case: &Value) -> String {
+    case["ckpt_root"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}/ckpts", text(case, "root")))
+}
+
+/// The case's options that name a path (`path_options`): name, path and kind.
+fn path_options(case: &Value) -> Vec<(&str, &str, &str)> {
+    let rows = case["path_options"].as_array().map(Vec::as_slice).unwrap_or_default();
+    rows.iter().map(|row| (text(row, "name"), text(row, "path"), text(row, "kind"))).collect()
+}
+
 /// The script the app renders for `entry` (from `entry_for(cases, case, _)`), or
 /// `Err("<stage>: <message>")` when the app refuses the plan.
 fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
@@ -305,6 +331,11 @@ fn fake_cluster(cases: &Value, case: &Value) -> FakeCluster {
             case["samples"].as_u64().expect("cases.json: samples must be a number")
         ),
         facts_asked: Mutex::new(Vec::new()),
+        option_paths: path_options(case)
+            .iter()
+            .map(|(_, path, kind)| (path.to_string(), kind.to_string()))
+            .chain([ckpt_root(case)].into_iter().chain(code_dir(case)).map(|path| (path, "dir".to_string())))
+            .collect(),
         eval_presets: json!({"format": "coperceive-eval-preset-list", "format_version": 1,
                              "presets": presets})
         .to_string(),
@@ -328,6 +359,13 @@ fn case_pipeline(
 }
 
 fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, String> {
+    let preview = render_preview(cases, case, entry)?;
+    // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
+    Ok(preview.script.replace(&preview.plan_id, text(cases, "run_id")))
+}
+
+/// The preview the app shows for the case, under the plan's own random id.
+fn render_preview(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<SubmissionPreview, String> {
     let root = text(case, "root");
     let scenes = format!("{root}/scenes");
     let cluster = fake_cluster(cases, case);
@@ -380,8 +418,7 @@ fn render(cases: &Value, case: &Value, entry: &ServerEntry) -> Result<String, St
     if let Some(check) = cluster.overrides_checked.lock().unwrap().as_deref() {
         same_words_as_the_check(check, &preview.script)?;
     }
-    // The plan id is random (run_plan.rs, new_plan_id); the case fixes it.
-    Ok(preview.script.replace(&loaded.id, text(cases, "run_id")))
+    Ok(preview)
 }
 
 /// The check of config overrides ran with the job's own words: every model option of the run
@@ -421,7 +458,8 @@ fn form_request(
     let root = text(case, "root");
     // The model's options, as the form's extras (the CLI's --option k=v).
     let mut values = BTreeMap::new();
-    let extras = strings(&case["extras"]);
+    let mut extras = strings(&case["extras"]);
+    extras.extend(path_options(case).iter().map(|(name, path, _)| format!("{name}={path}")));
     if !extras.is_empty() {
         values.insert("extras".to_string(), serde_json::json!(extras));
     }
@@ -445,7 +483,7 @@ fn form_request(
         ckpt_root: if case["ckpt_root"].as_bool() == Some(false) {
             String::new()
         } else {
-            case["ckpt_root"].as_str().map(str::to_string).unwrap_or_else(|| format!("{root}/ckpts"))
+            ckpt_root(case)
         },
         // The AP protocol the plan records; a legacy case also puts it in the run line.
         eval_protocol: case["eval_protocol"].as_str().unwrap_or("default").to_string(),
@@ -478,6 +516,14 @@ fn model_code(case: &Value) -> Option<CodeChoice> {
     serde_json::from_value(case["code"].clone()).expect("cases.json: code")
 }
 
+/// The clone folder of a case's registered codebase, as `coperceive model clone --run` names it.
+fn code_dir(case: &Value) -> Option<String> {
+    let code = model_code(case)?;
+    let source = code.url.trim_start_matches("https://");
+    let results = text(&case["profile"], "results_root");
+    Some(format!("{results}/coperceive-models/{source}/{}", code.commit))
+}
+
 /// An experiment case's request: the case's experiment, with the bindings of its inputs
 /// (its scenes, raw and media roots, checkpoint, ckpt_root and plugin interpreter) and its
 /// own resources, mapped as the experiment builder maps them. The CLI side is `coperceive
@@ -502,11 +548,7 @@ fn experiment_request(
         bindings.insert("option-checkpoint".to_string(), checkpoint.to_string());
     }
     if case["ckpt_root"].as_bool() != Some(false) {
-        let ckpt_root = case["ckpt_root"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{root}/ckpts"));
-        bindings.insert("option-ckpt_root".to_string(), ckpt_root);
+        bindings.insert("option-ckpt_root".to_string(), ckpt_root(case));
     }
     if let Some(python) = case["plugin_python"].as_str() {
         bindings.insert("plugin_python".to_string(), python.to_string());
@@ -619,24 +661,16 @@ fn rerun_paths(case: &Value, job: &Value) -> BTreeMap<String, String> {
             "scenes" => format!("{root}/scenes"),
             "raw" | "media-1" => format!("{root}/raw"),
             "option-checkpoint" => text(case, "checkpoint").to_string(),
-            "option-ckpt_root" => case["ckpt_root"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{root}/ckpts")),
+            "option-ckpt_root" => ckpt_root(case),
+            "option-code_dir" => code_dir(case).expect("cases.json: code"),
             "plugin_python" => case["recorded_python"]
                 .as_str()
                 .unwrap_or_else(|| text(case, "plugin_python"))
                 .to_string(),
-            "option-code_dir" => {
-                let code = model_code(case).expect("cases.json: code");
-                format!(
-                    "{}/coperceive-models/{}/{}",
-                    text(&case["profile"], "results_root"),
-                    code.url.trim_start_matches("https://"),
-                    code.commit
-                )
-            }
-            _ => continue,
+            _ => match path_options(case).iter().find(|(option, _, _)| name == format!("option-{option}")) {
+                Some((_, path, _)) => path.to_string(),
+                None => continue,
+            },
         };
         paths.insert(name.to_string(), path);
     }
@@ -651,6 +685,16 @@ fn render_rerun(
     entry: &ServerEntry,
     job: &Value,
 ) -> Result<String, String> {
+    render_rerun_noted(cases, case, entry, job).map(|(script, _)| script)
+}
+
+/// [`render_rerun`], and what the app says of the script beside the recorded one.
+fn render_rerun_noted(
+    cases: &Value,
+    case: &Value,
+    entry: &ServerEntry,
+    job: &Value,
+) -> Result<(String, Option<String>), String> {
     let cluster = fake_cluster(cases, case);
     let pipeline = case_pipeline(&cluster, case, entry)?;
     let capsule = rerun_capsule(cases, job, &pipeline.name, case["checkpoint"].is_string());
@@ -663,7 +707,8 @@ fn render_rerun(
     if asked.iter().any(|ids| *ids != selection) {
         return Err(format!("plan-python: the probe was asked about {asked:?}, not {selection}"));
     }
-    Ok(rerun.preview.script.replace(&rerun.plan_id, text(cases, "run_id")))
+    let script = rerun.preview.script.replace(&rerun.plan_id, text(cases, "run_id"));
+    Ok((script, rerun.script_note))
 }
 
 /// Where a render first differs from the committed one, for the failure message.
@@ -760,6 +805,61 @@ fn find_case<'a>(cases: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|case| case["name"] == name)
         .unwrap_or_else(|| panic!("cases.json: no case {name}"))
+}
+
+/// The job spec the app writes for each case is the committed one, which
+/// tests/test_app_job_spec.py holds to the capsule format and to the CLI's spec of the case;
+/// a case without one says why. A capsule of the app's own job is run again by the app into
+/// the script it records, and the app says that it is the same.
+#[test]
+fn the_app_writes_the_committed_job_spec_of_each_case_and_runs_it_again() {
+    let cases = read_cases();
+    let mut committed = read_parity("app_job_specs.json");
+    let update = std::env::var("COPERCEIVE_UPDATE_PARITY").as_deref() == Ok("1");
+    let run_id = text(&cases, "run_id");
+    let (mut failures, mut specs) = (Vec::new(), serde_json::Map::new());
+    for case in cases["cases"].as_array().unwrap() {
+        let name = text(case, "name");
+        let entry = entry_for(&cases, case, true);
+        let preview = render_preview(&cases, case, &entry)
+            .unwrap_or_else(|refusal| panic!("{name}: the app refused the plan: {refusal}"));
+        let Some(spec) = &preview.job_spec else {
+            let note = &preview.job_spec_note;
+            let listed = committed["no_job_spec"].as_array().unwrap();
+            assert!(listed.iter().any(|row| row["case"] == name), "{name}: no job spec: {note}");
+            assert!(note.contains("--repair") && note.ends_with("plan it without --repair."), "{note}");
+            continue;
+        };
+        assert_eq!(preview.job_spec_note, "", "{name}");
+        let mut job: Value = serde_json::from_str(&spec.replace(&preview.plan_id, run_id)).unwrap();
+        assert_eq!(job["script_sha256"], sha256_hex(preview.script.as_bytes()), "{name}: the script sent");
+        let script = preview.script.replace(&preview.plan_id, run_id);
+        job["script_sha256"] = json!(sha256_hex(script.as_bytes()));
+        match render_rerun_noted(&cases, case, &entry, &job) {
+            Ok((again, note)) => {
+                assert!(again == script, "{name}: {}", first_difference(&script, &again));
+                let note = note.expect("a note on the script");
+                assert!(note.starts_with("The script is the recorded one"), "{name}: {note}");
+            }
+            Err(refusal) => failures.push(format!("{name}: the app refused its own job: {refusal}")),
+        }
+        if !update && committed["jobs"][name] != job {
+            failures.push(format!(
+                "{name}: the app's job spec changed; rerun with COPERCEIVE_UPDATE_PARITY=1 and \
+                 review the diff. Now:\n{job:#}"
+            ));
+        }
+        specs.insert(name.to_string(), job);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if update {
+        committed["jobs"] = Value::Object(specs);
+        let body = serde_json::to_string_pretty(&committed).unwrap() + "\n";
+        fs::write(parity_dir().join("app_job_specs.json"), body).unwrap();
+        return;
+    }
+    let listed = committed["jobs"].as_object().unwrap();
+    assert!(listed.keys().eq(specs.keys()), "a job of app_job_specs.json has no case");
 }
 
 /// `coperceive model run --slurm` keeps its options in the order given, and so does its job
@@ -879,6 +979,29 @@ fn the_app_refuses_each_refusal_case_with_its_message() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `config_base_refusal` of cases.json: the experiment of `experiment_config_base_sha256`,
+/// naming another config than the one the check read. `coperceive experiment plan` refuses it
+/// with the same words (tests/test_plan_parity.py).
+#[test]
+fn the_app_refuses_an_experiment_for_another_config_as_the_cli_does() {
+    let cases = read_cases();
+    let refusal = &cases["config_base_refusal"];
+    let mut case = find_case(&cases, text(refusal, "case")).clone();
+    let entry = entry_for(&cases, &case, false);
+    let named = &mut case["experiment"]["config"]["base_sha256"];
+    let fits = std::mem::replace(named, refusal["base_sha256"].clone());
+    assert_eq!(
+        render(&cases, &case, &entry).unwrap_err(),
+        format!(
+            "experiment_plan_request: The checkpoint's own config has sha256 {}, the experiment \
+             names config.base_sha256 {}: {}",
+            fits.as_str().unwrap(),
+            text(refusal, "base_sha256"),
+            text(refusal, "error")
+        )
+    );
 }
 
 /// The app's rules for a repair, on the rows of `repair_rules` the CLI is held to as well

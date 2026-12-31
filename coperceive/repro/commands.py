@@ -84,8 +84,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     export.add_argument(
         "--allow-no-job-spec",
         action="store_true",
-        help="With --capsule: when the run has no job spec beside its job script (a run the "
-        "desktop app submitted, or one planned before job specs existed), write the capsule "
+        help="With --capsule: when the run has no job spec beside its job script (planned "
+        "before job specs existed, or with a value a job spec cannot hold), write the capsule "
         "with job set to null instead of refusing. Such a capsule describes the run and cannot "
         "be run again. The same holds for a task of a job array whose files cannot be shown to "
         "be the ones that ran: the array kept no job specs, was planned again since, or its "
@@ -128,8 +128,11 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "as coperceive model run --slurm does, with the time limit and its estimate taken from "
         "the capsule. The same bindings and the same run id give the same script, byte for "
         "byte. The capsule of a run that was one task of a job array gives a single job that "
-        "runs that one cell. It is for running a model's job again on the cluster; coperceive "
-        "export rerun is something else: it writes a file for the Rerun viewer.",
+        "runs that one cell. A note says when the bound coperceive is at another commit than "
+        "the one that made the capsule's run, or when either had changes that are not in its "
+        "commit; it refuses nothing. The command is for running a model's job again on the "
+        "cluster; coperceive export rerun is something else: it writes a file for the Rerun "
+        "viewer.",
     )
     rerun.add_argument("capsule", help="Path to a capsule (repro card version 2) with a job.")
     rerun.add_argument(

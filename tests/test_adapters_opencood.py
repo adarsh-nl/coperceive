@@ -10,7 +10,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import yaml
-from coperceive.adapters.build import ManifestAdapter
+from coperceive.adapters.build import BuildError, ManifestAdapter
 from coperceive.adapters.ingest import ingest
 from coperceive.adapters.registry import list_adapters, resolve_adapter
 from coperceive.adapters.spec import (
@@ -25,7 +25,14 @@ from coperceive.model import AgentType, Modality, Scene
 from coperceive.se3 import SE3
 from coperceive.store import read_scene
 
-from tests.opencood_release import AgentTrack, Box, SceneSpec, two_cav_scene, write_release
+from tests.opencood_release import (
+    AgentTrack,
+    Box,
+    SceneSpec,
+    point_red,
+    two_cav_scene,
+    write_release,
+)
 
 Vec3 = tuple[float, float, float]
 
@@ -197,6 +204,34 @@ def test_pcd_points_are_reflected_like_the_poses(tmp_path: Path) -> None:
     # with yaw 90: lidar-frame (10, -7, -1.15) in the source, hence (10, 7, -1.15) here.
     assert min(_distance(p, (10.0, 7.0, -1.15)) for p in points) < 1e-4
     assert min(_distance(p, (10.0, -7.0, -1.15)) for p in points) > 1.0
+
+
+@pytest.mark.parametrize("name", ["opv2v", "v2xset"])
+def test_the_intensity_is_the_red_channel_of_each_point(tmp_path: Path, name: str) -> None:
+    """As OpenCOOD's loader reads it (conventions OPV-3): red / 255 as a 32-bit float."""
+    scene = _ingested(tmp_path, two_cav_scene(rsu=True), name)
+    assert len(scene.point_clouds) == 9  # three agents, three samples
+    for cloud in scene.point_clouds:
+        stored = np.frombuffer(cloud.xyz_i_f32, dtype=np.float32)  # pyright: ignore[reportUnknownMemberType]
+        expected = [point_red(index) / 255.0 for index in range(cloud.count)]
+        assert stored[3::4].tolist() == np.asarray(expected, dtype=np.float32).tolist()
+        assert cloud.count >= 10
+
+
+def test_a_cloud_without_colours_is_refused_with_what_to_do(tmp_path: Path) -> None:
+    """Silently storing 0 would hide that the file holds no intensity."""
+    write_release(tmp_path, "train", [two_cav_scene()])
+    path = tmp_path / "train/2021_08_16_22_26_54/641/000069.pcd"
+    text = path.read_text(encoding="utf-8")
+    assert "FIELDS x y z rgb" in text
+    path.write_text(text.replace("FIELDS x y z rgb", "FIELDS x y z label"), encoding="utf-8")
+    adapter = _adapter()
+    ref = adapter.scenes(tmp_path, {"split": "train"})[0]
+    with pytest.raises(BuildError) as caught:
+        adapter.load(tmp_path, ref)
+    message = str(caught.value)
+    assert "no field 'rgb' to take the intensity from; the file has x y z label" in message
+    assert "original point files" in message
 
 
 # --- decision 2: boxes ---------------------------------------------------------------------

@@ -166,6 +166,28 @@ def test_the_leaderboard_form_names_no_site_and_no_scene_and_passes_every_rule()
         assert name not in text, name
 
 
+def test_the_capsule_of_a_run_that_had_a_job_of_its_own_takes_the_same_form() -> None:
+    """:func:`exported` was one task of a job array. This run was a single Slurm job: its
+    capsule has no ``job.array``, no array task and the SHA-256 of its own job script. The
+    form clears the job all the same, and says nothing of an array task there never was."""
+    card = exported()
+    del card["job"]["array"]
+    card["job"]["script_sha256"] = "cd" * 32
+    card["run"]["scheduler"]["array_task_id"] = None
+    assert capsule_problems(restamp(card), form=False) == []
+    form = prepare(card)
+    assert capsule_problems(form) == [] and check_card(form) == []
+    for field, value in CLEARED:
+        assert _field(form, field) == value, field
+    of_an_array_task = set(cast(list[str], submitted()["unknown"]))
+    alone = set(cast(list[str], form["unknown"]))
+    assert of_an_array_task - alone == {"run.scheduler.array_task_id"}
+    # Which kind of job it was changes neither the experiment nor its scores.
+    assert form["experiment"] == submitted()["experiment"]
+    assert form["results"] == submitted()["results"]
+    assert "cd" * 32 not in card_text(form)
+
+
 def test_the_leaderboard_form_is_stable_and_preparing_it_again_changes_nothing() -> None:
     form = submitted()
     assert card_text(submitted()) == card_text(form)
@@ -342,6 +364,20 @@ def test_a_capsule_its_schema_or_the_leak_scan_refuses_is_refused_naming_the_fie
     assert f"{path}: {named[0]}\n" in capsys.readouterr().err
     with pytest.raises(ReproError, match="The leaderboard capsule was not written"):
         prepare(card)
+
+
+def test_a_row_of_the_board_names_the_coperceive_commit_of_the_run(tmp_path: Path) -> None:
+    """The code that made the run, not the coperceive that exported the capsule."""
+    known, older = submitted(key="fusion-a", ap=0.71), submitted(key="fusion-b", ap=0.61)
+    known["run"]["code"].update(coperceive_commit="c3" * 20, coperceive_changed=True)
+    older["run"]["code"]["coperceive_commit"] = None
+    for card in (known, older):
+        write(tmp_path, restamp(card))
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    first, second = tables_of(build_board(entries))[0]["rows"]
+    assert (first["coperceive_commit"], first["coperceive_changed"]) == ("c3" * 20, True)
+    assert (second["coperceive_commit"], second["coperceive_changed"]) == (None, None)
 
 
 def test_the_board_has_one_table_per_preset_and_never_ranks_two_presets_together(

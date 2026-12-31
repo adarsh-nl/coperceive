@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from typing import cast
 
 from coperceive import __version__
 from coperceive.adapters.ingest import coperceive_version
+from coperceive.code_state import head_commit
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import METRICS_FORMAT, read_metrics
 from coperceive.evaluation.predictions import check_scene_id, predictions_root, read_run_meta
@@ -921,22 +921,7 @@ def _repo_commit() -> str | None:
 
 def repo_commit(root: Path) -> str | None:
     """The commit checked out at ``root``, when that folder is a git checkout; else ``None``."""
-    if not (root / ".git").exists():
-        return None
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    text = done.stdout.strip()
-    if _HEX40.fullmatch(text):
-        return text
-    return None
+    return head_commit(root)
 
 
 def version_1_card_id(run_id: str, created: str, predictions: str | None) -> str:

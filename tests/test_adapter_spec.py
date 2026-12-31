@@ -118,6 +118,106 @@ def test_zero_fill_needs_a_reason(tmp_path: Path) -> None:
         load_manifest(_write(tmp_path, payload))
 
 
+def _lidar_payload(**lidar: object) -> dict[str, object]:
+    """The OPV2V manifest with other lidar keys; a key given as None is left out."""
+    payload = yaml.safe_load(builtin_manifest_path("opv2v").read_text(encoding="utf-8"))
+    stream = {**payload["streams"]["lidar"], **lidar}
+    payload["streams"]["lidar"] = {key: value for key, value in stream.items() if value is not None}
+    return payload
+
+
+def test_the_intensity_can_be_one_channel_of_a_packed_colour(tmp_path: Path) -> None:
+    for name in ("opv2v", "v2v4real", "v2xset"):
+        lidar = load_manifest(builtin_manifest_path(name)).streams.lidar
+        assert lidar is not None
+        assert lidar.intensity_channel == ("rgb", "red")
+        assert lidar.intensity_fill is None
+    payload = _lidar_payload(intensity={"field": "rgba", "channel": "blue"})
+    lidar = load_manifest(_write(tmp_path, payload)).streams.lidar
+    assert lidar is not None and lidar.intensity_channel == ("rgba", "blue")
+
+
+@pytest.mark.parametrize(
+    ("lidar", "message"),
+    [
+        (
+            {"intensity": {"field": "rgb", "channel": "alpha"}},
+            r"lidar\.intensity\.channel: expected one of red, green, blue, got 'alpha'",
+        ),
+        ({"intensity": {"field": "rgb"}}, r"lidar\.intensity\.channel: required"),
+        ({"intensity": {"channel": "red"}}, r"lidar\.intensity\.field: required"),
+        (
+            {"intensity": {"field": "rgb", "channel": "red", "scale": 255}},
+            r"lidar\.intensity: unknown key 'scale'",
+        ),
+        (
+            {"intensity": {"field": "rgb", "channel": "red", "fill": 0.0}},
+            r"lidar\.intensity: take the intensity from a colour channel .* not both",
+        ),
+        ({"reader": "ply"}, r"lidar\.intensity: only the pcd reader takes a colour channel"),
+        (
+            {"fields": {"x": "x", "y": "y", "z": "z", "intensity": "i"}},
+            r"streams\.lidar: name an intensity source or an intensity block .* one of the two",
+        ),
+        ({"intensity": None}, r"streams\.lidar: name an intensity source or an intensity block"),
+    ],
+)
+def test_an_intensity_channel_is_checked(
+    tmp_path: Path, lidar: dict[str, object], message: str
+) -> None:
+    with pytest.raises(SpecError, match=message):
+        load_manifest(_write(tmp_path, _lidar_payload(**lidar)))
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ({"param": "subset", "optional": True}, "optional and part need field"),
+        (
+            {"const": "a+b", "part": {"separator": "+", "index": 0, "count": 2}},
+            "optional and part need field",
+        ),
+        (
+            {"field": "a", "number": True, "part": {"separator": "+", "index": 0, "count": 2}},
+            "part is for text; leave out number",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 0, "count": 1}},
+            r"part\.count: must be at least 2",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 4, "count": 4}},
+            r"part\.index: must be from 0 to 3",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": -1, "count": 4}},
+            r"part\.index: must be from 0 to 3",
+        ),
+        ({"field": "a", "part": {"index": 0, "count": 2}}, r"part\.separator"),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 0, "count": 2, "of": 1}},
+            "unknown key 'of'",
+        ),
+    ],
+)
+def test_a_platform_part_is_checked(tmp_path: Path, value: dict[str, object], message: str) -> None:
+    payload = _griffin()
+    payload["scenes"]["index"]["platform"]["weather"] = value  # type: ignore[index]
+    with pytest.raises(SpecError, match=r"scenes\.index\.platform\.weather.*" + message):
+        load_manifest(_write(tmp_path, payload))
+
+
+@pytest.mark.parametrize("extra", [{}, {"optional": True}])
+def test_a_glob_platform_value_cannot_name_a_field(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
+    payload = yaml.safe_load(builtin_manifest_path("opv2v").read_text(encoding="utf-8"))
+    payload["scenes"]["glob"]["platform"]["weather"] = {"field": "info.weather", **extra}
+    message = r"scenes\.glob\.platform\.weather\.field: scenes\.glob has no index row"
+    with pytest.raises(SpecError, match=message):
+        load_manifest(_write(tmp_path, payload))
+
+
 def test_spec_version_and_adapter_name(tmp_path: Path) -> None:
     payload = _griffin()
     payload["spec_version"] = 2

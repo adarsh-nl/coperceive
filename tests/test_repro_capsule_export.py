@@ -361,6 +361,33 @@ def test_the_run_block_records_the_model_the_plugin_says_it_loaded(run_copy: Pat
     assert "run.loaded_model" in capsule["unknown"]
 
 
+def test_the_run_block_records_the_coperceive_commit_the_run_recorded(run_copy: Path) -> None:
+    """The commit leaves ``unknown`` only when the run says it; a run of a coperceive that did
+    not record it gives the block it always gave."""
+    path = run_copy / "predictions" / RUN / "run.json"
+    commit, changed = "run.code.coperceive_commit", "run.code.coperceive_changed"
+
+    def exported(**recorded: object) -> tuple[Capsule, set[str]]:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("coperceive_commit", "coperceive_changed"):
+            run["provenance"].pop(key, None)
+        run["provenance"].update(recorded, git_commit=None)
+        path.write_text(json.dumps(run), encoding="utf-8")
+        capsule = _export(run_copy)
+        assert validate_card(capsule) == [] and check_card(capsule) == []
+        return capsule["run"]["code"], {commit, changed} & set(capsule["unknown"])
+
+    plain = {"coperceive_commit": None, "plugin_commit": None}
+    assert exported() == (plain, {commit})
+    assert exported(coperceive_commit=None, coperceive_changed=None) == (plain, {commit})
+    assert exported(coperceive_commit="/srv/lab", coperceive_changed=True) == (plain, {commit})
+    known = {**plain, "coperceive_commit": "c3" * 20}
+    assert exported(coperceive_commit="c3" * 20, coperceive_changed=None) == (known, {changed})
+    for value in (True, False):
+        code = {**known, "coperceive_changed": value}
+        assert exported(coperceive_commit="c3" * 20, coperceive_changed=value) == (code, set())
+
+
 def test_the_capsule_is_the_same_file_when_exported_twice(
     finished_run: Path, tmp_path: Path
 ) -> None:
@@ -928,13 +955,13 @@ def test_a_bundle_capsule_names_a_missing_scenes_listing(run_copy: Path, tmp_pat
     assert f"{RUN}.scenes.txt is missing" in message
 
 
-# -- a run without a job spec (a run the desktop app submitted) -----------------------------------
+# -- a run without a job spec (a run an earlier version of the desktop app submitted) -------------
 
 
 def test_a_run_without_a_job_spec_gets_a_capsule_without_a_job_when_allowed(
     run_copy: Path, tmp_path: Path
 ) -> None:
-    """The desktop app writes no job spec. With --allow-no-job-spec the capsule describes the
+    """An earlier desktop app wrote no job spec. With --allow-no-job-spec the capsule describes the
     run, its scores and its code commit included, and cannot be run again (``job`` null)."""
     slurm = run_copy / "predictions" / ".slurm"
     for name in (f"{RUN}.job.json", f"{RUN}.scenes.txt"):
@@ -999,7 +1026,7 @@ def test_allow_no_job_spec_is_an_option_of_capsule_only(
     assert not out.exists()
 
 
-# -- the desktop app's command, on the folder a job the app submitted leaves ----------------------
+# -- the desktop app's command, on the folder a job an earlier app submitted leaves ---------------
 
 APP_COMMAND = Path(__file__).parent / "fixtures" / "capsule_command" / "cases.json"
 
@@ -1008,7 +1035,7 @@ def test_the_app_command_gives_a_run_the_app_submitted_its_scores_and_commit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The command the desktop app runs (the first shared case, with this test's folders) on
-    what a job the app submitted leaves: ``<out>/<plan id>/`` with ``run.json``, each scene's
+    what a job an earlier app submitted leaves: ``<out>/<plan id>/`` with ``run.json``, each scene's
     boxes and ``metrics.json`` and the job's ``environment.json``, and ``<out>/work/``, with no
     ``.slurm`` folder and no job spec. The base refused the command (``--allow-no-job-spec``
     was unknown), and its version 1 card of such a run had no score and no commit."""

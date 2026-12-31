@@ -803,6 +803,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scenes/{scene_id}/patches/{patch_id}/label-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Label Export
+         * @description What the scene's label format holds, and the last check or export of this server.
+         */
+        get: operations["label_export_api_scenes__scene_id__patches__patch_id__label_export_get"];
+        put?: never;
+        /**
+         * Start Label Export
+         * @description Start ``coperceive patches export`` for the patch, or a check that writes nothing.
+         *     The answer comes at once with ``run`` running; ``GET`` says how it ended. 409 while
+         *     another one runs, or when the patch changed after it was read.
+         */
+        post: operations["start_label_export_api_scenes__scene_id__patches__patch_id__label_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
         parameters: {
             query?: never;
@@ -2469,6 +2495,7 @@ export interface components {
             planes: components["schemas"]["FeaturePlaneView"][];
             /** Bytes */
             bytes: number;
+            weights: components["schemas"]["FeatureWeightsView"] | null;
         };
         /** FeatureIndexView */
         FeatureIndexView: {
@@ -2512,7 +2539,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "agent" | "fused";
+            kind: "agent" | "fused" | "weight";
             /** Agent Id */
             agent_id: string | null;
             /** Rows */
@@ -2525,6 +2552,18 @@ export interface components {
             non_finite: number;
             /** Offset */
             offset: number;
+        };
+        /**
+         * FeatureWeightsView
+         * @description What a frame's ``weight`` planes hold, or why it has none (``reason``).
+         */
+        FeatureWeightsView: {
+            /** Measure */
+            measure: ("fused_share" | "attention_share" | "channel_share") | null;
+            /** Layer */
+            layer: string | null;
+            /** Reason */
+            reason: string | null;
         };
         /** GeometryRecord */
         GeometryRecord: {
@@ -2591,6 +2630,157 @@ export interface components {
             name: string;
             /** Args */
             args?: string[];
+        };
+        /**
+         * LabelExportFormat
+         * @description What the dataset's label files hold, in the words of the guide's table.
+         */
+        LabelExportFormat: {
+            /** Dataset */
+            dataset: string;
+            /** Files */
+            files: string;
+            /** Whose */
+            whose: string;
+            /** Track Id */
+            track_id: string;
+            /** Category */
+            category: string;
+            /** Tilt */
+            tilt: string;
+            /** Visibility */
+            visibility: string;
+        };
+        /** LabelExportLeftOut */
+        LabelExportLeftOut: {
+            /** Agent Id */
+            agent_id: string;
+            /** Time Us */
+            time_us: number;
+            /** Box */
+            box: string;
+            /** What */
+            what: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * LabelExportOutcome
+         * @description What was written, or after a check what would be, with ``left_out`` left out.
+         */
+        LabelExportOutcome: {
+            /** Files */
+            files: number;
+            /** Files Changed */
+            files_changed: number;
+            /** Kept */
+            kept: number;
+            /** Changed */
+            changed: number;
+            /** Added */
+            added: number;
+            /** Deleted */
+            deleted: number;
+            /** Left Out */
+            left_out: components["schemas"]["LabelExportLeftOut"][];
+            /** Fields Kept */
+            fields_kept: string[];
+            /** Fields Emptied */
+            fields_emptied: string[];
+            /** Keyframe Marks Not Written */
+            keyframe_marks_not_written: number;
+            /** Holds Ids */
+            holds_ids: boolean;
+        };
+        /**
+         * LabelExportParam
+         * @description A parameter of the dataset's adapter; ``recorded`` is the scene's value, if it has one.
+         */
+        LabelExportParam: {
+            /** Name */
+            name: string;
+            /** Recorded */
+            recorded: string | null;
+        };
+        /**
+         * LabelExportRequest
+         * @description Check an export (``write`` false: nothing is written) or make it. ``raw`` is the raw
+         *     dataset's folder and ``out`` the folder to create, both full paths on the server's
+         *     computer. ``expected_entries`` is the number of log entries of the patch as the client
+         *     last read it (409 when it changed). With ``leave_out`` what the format cannot hold is
+         *     left out; without it such an export is refused.
+         */
+        LabelExportRequest: {
+            /** Expected Entries */
+            expected_entries: number;
+            /** Write */
+            write: boolean;
+            /** Raw */
+            raw: string;
+            /** Out */
+            out: string;
+            /** Params */
+            params: {
+                [key: string]: string;
+            };
+            /**
+             * Leave Out
+             * @default false
+             */
+            leave_out: boolean;
+        };
+        /**
+         * LabelExportRun
+         * @description A check or an export for the patch with ``entries`` log entries. ``raw`` and ``out``
+         *     are as they were given, ``folder`` is ``out`` as a full path. ``problem`` says why a
+         *     failed one was refused or stopped; no folder of that name was made.
+         */
+        LabelExportRun: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "done" | "failed";
+            /** Write */
+            write: boolean;
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /** Raw */
+            raw: string;
+            /** Out */
+            out: string;
+            /** Params */
+            params: {
+                [key: string]: string;
+            };
+            /** Folder */
+            folder: string;
+            outcome: components["schemas"]["LabelExportOutcome"] | null;
+            /** Problem */
+            problem: string | null;
+        };
+        /**
+         * LabelExportView
+         * @description ``unavailable`` says why the labels of this scene cannot be exported here. ``run`` is
+         *     the server's last check or export, which may be one of another patch.
+         */
+        LabelExportView: {
+            /** Scene Id */
+            scene_id: string;
+            /** Patch Id */
+            patch_id: string;
+            /** Entries */
+            entries: number;
+            /** Unavailable */
+            unavailable: string | null;
+            format: components["schemas"]["LabelExportFormat"] | null;
+            /** Params */
+            params: components["schemas"]["LabelExportParam"][];
+            run: components["schemas"]["LabelExportRun"] | null;
         };
         /**
          * LibraryBasis
@@ -5589,6 +5779,74 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    label_export_api_scenes__scene_id__patches__patch_id__label_export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelExportView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_label_export_api_scenes__scene_id__patches__patch_id__label_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                patch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabelExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelExportView"];
                 };
             };
             /** @description Validation Error */

@@ -102,7 +102,7 @@ export interface AppPersistentState {
   viewer_point_size?: number;
   /** Settings → Viewer → Camera view; absent = the last used view. */
   default_viewpoint?: string | null;
-  /** Settings → Viewer → Edit boxes (preview), main window only (default off). */
+  /** Settings → Viewer → Edit boxes, main window only (default on). */
   annotation_editing?: boolean;
   /** Settings → Viewer → Feature maps (preview): off by default; main window only. */
   feature_maps?: boolean;
@@ -124,7 +124,7 @@ export interface ViewerPreferences {
   /** Settings → Viewer display defaults; Settings in the viewer window may write them. */
   viewer_point_size?: number;
   default_viewpoint?: string | null;
-  /** Edit boxes (preview); the viewer window only reads it. */
+  /** Edit boxes; the viewer window only reads it. */
   annotation_editing?: boolean;
   /** Settings → Viewer → Feature maps (preview); the viewer window only reads it. */
   feature_maps?: boolean;
@@ -1584,6 +1584,8 @@ export interface CapsuleRerun {
   preview: SubmissionPreview;
   /** Facts of the capsule the app does not check, one sentence each. */
   notes: string[];
+  /** For a job the app wrote: whether the script is the recorded one but for the plan id. */
+  script_note?: string | null;
 }
 
 export async function pickCapsuleFile(): Promise<string | null> {

@@ -77,8 +77,15 @@ from coperceive.model import (
 )
 from coperceive.models.capture import FeatureStore
 from coperceive.patches.apply import apply_patch, apply_patch_with_keys
+from coperceive.patches.export import LabelExport
 from coperceive.patches.files import append_entry, append_step, create_patch
-from coperceive.patches.format import load_patch, new_patch, read_document, row_digest
+from coperceive.patches.format import (
+    PatchError,
+    load_patch,
+    new_patch,
+    read_document,
+    row_digest,
+)
 from coperceive.patches.propagate import interpolate_track, propagate_to_agent
 from coperceive.patches.queue import library_queue
 from coperceive.repro.capsule import card_id, experiment_id
@@ -105,6 +112,7 @@ from tests.fault_studio_fixture import CLEAN as STUDIO_CLEAN
 from tests.fault_studio_fixture import OTHER_SCENE as SCENE_STUDIO_B
 from tests.fault_studio_fixture import SCENE as SCENE_STUDIO
 from tests.fault_studio_fixture import write_set as write_studio_set
+from tests.label_releases import RELEASES
 from tests.opencood_plugin import load
 from tests.ros2_live_drive import boxes as live_boxes
 from tests.ros2_live_drive import config as live_config
@@ -4208,6 +4216,233 @@ def test_a_failure_row_in_another_scene_keeps_the_list_it_was_chosen_from(
         page.close()
 
 
+def test_the_failure_list_and_groups_are_saved_as_shown(
+    browser: Browser, failures_viewer_url: str
+) -> None:
+    """Export list (CSV) and Export groups (CSV) save the rows and the buckets on screen, in
+    their order, with the request they answer (not the form, edited since) and the numbers as
+    the route gives them. Neither is offered while the answer is on its way or after a refused
+    request, and a list without rows offers the groups only. Saving asks the route nothing, and
+    the list saves the same after one of its rows has opened another scene."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, failures_viewer_url)
+    held: list[Route] = []
+
+    def answer(route: Route) -> None:
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    def lines(download: Any) -> list[dict[str, str]]:
+        text = Path(download.value.path()).read_bytes().decode("utf-8")
+        assert text.endswith("\r\n") and "\n" not in text.replace("\r\n", ""), text[:200]
+        return list(csv.DictReader(io.StringIO(text, newline="")))
+
+    try:
+        page.route(lambda url: "/failures" in url, answer)
+        page.goto(
+            f"{failures_viewer_url}/#/viewer?scene={SCENE_FULL}&predictions={FEWER_RUN}",
+            wait_until="networkidle",
+        )
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == FEWER_RUN, "the run"
+        )
+        card = page.locator(".failures-card")
+        card.scroll_into_view_if_needed()
+        exports = card.get_by_role("button", name=re.compile("^Export "))
+        card.get_by_role("button", name="Show", exact=True).click()
+        reading = card.get_by_text(f"Reading the failures of run {FEWER_RUN}")
+        session.wait_for(lambda: len(held) == 1 and reading.count() == 1, "the held request")
+        assert exports.count() == 0, "offered while the answer is on its way"
+        held[0].fulfill(
+            status=400,
+            content_type="application/json",
+            body=json.dumps({"detail": "the test refused this request"}),
+        )
+        session.wait_for(lambda: card.get_by_role("alert").count() == 1, "the refusal")
+        assert exports.count() == 0, "offered after a refused request"
+
+        rows = card.locator(".failures-rows button")
+        head = card.locator(".failures-list-head").first
+        card.get_by_label("List", exact=True).select_option("run-delta")
+        card.get_by_label("Compared with run", exact=True).select_option(REFERENCE_RUN)
+        card.get_by_label("Rows", exact=True).fill("3")
+        # With this weight the run is worse at two times of each scene, by 6 and by 4: 4 rows,
+        # of which 3 are asked for and the first two tie. With the defaults one time is unchanged.
+        weights = '{"class_weights": {"car": 3}}'
+        card.get_by_text("Bins and weights", exact=True).click()
+        card.get_by_label("Weights (JSON").fill(weights)
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "worse than run" in head.inner_text(),
+            "the two-run list",
+        )
+        assert exports.all_inner_texts() == ["Export list (CSV)", "Export groups (CSV)"]
+        asked = [url for url in session.requests if "/failures" in url]
+        document: Any = page.request.get(f"{failures_viewer_url}{asked[-1]}").json()["failures"]
+        card.get_by_label("Rows", exact=True).fill("7")  # not asked for: the file must say 3
+
+        with page.expect_download() as download:
+            exports.first.click()
+        name = f"failures-{FEWER_RUN}-run-delta-vs-{REFERENCE_RUN}.csv"
+        assert download.value.suggested_filename == name
+        saved = card.locator(".failures-saved")
+        note = f"Your browser saves the failure list as {name}."
+        session.wait_for(lambda: saved.inner_text() == note, "the note of the saved list")
+        listed = lines(download)
+        assert len(listed) == rows.count() == 3
+        assert document["list"]["total"] == 4
+        assert [line["value"] for line in listed] == ["6", "6", "4"]
+        for index, line in enumerate(listed):
+            shown, row = rows.nth(index), document["list"]["rows"][index]
+            assert shown.inner_text().startswith(f"{line['rank']}. "), line
+            assert line["scene_id"] == shown.get_attribute("data-scene"), line
+            assert line["time_us"] == shown.get_attribute("data-time-us"), line
+            output = f"{line['agent_id']}|{line['source']}"
+            assert output == shown.get_attribute("data-output"), line
+            for key in ("value", "badness", "reference"):
+                assert float(line[key]) == row[key], (key, line)
+            assert line["object_ids"] == ";".join(row["object_ids"]), line
+            keys = ("run_id", "list", "against", "weights", "top", "total")
+            asked_for = [FEWER_RUN, "run-delta", REFERENCE_RUN, weights, "3", "4"]
+            assert [line[key] for key in keys] == asked_for, line
+
+        with page.expect_download() as download:
+            exports.last.press("Enter")
+        assert download.value.suggested_filename == f"failures-{FEWER_RUN}-groups.csv"
+        buckets = [
+            (cause, bucket)
+            for cause, block in document["groups"]["causes"].items()
+            for bucket in block["buckets"]
+        ]
+        table = card.locator(".failures-groups tbody tr")
+        grouped = lines(download)
+        assert len(grouped) == table.count() == len(buckets) > 0
+        for index, line in enumerate(grouped):
+            cause, bucket = buckets[index]
+            cells = table.nth(index).locator("th, td").all_text_contents()
+            shown_counts = [cells[0], cells[1], cells[2], cells[4]]
+            keys = ("bucket", "misses", "false_positives", "frames")
+            assert [line[key] for key in keys] == shown_counts, line
+            assert line["cause"] == cause and float(line["badness"]) == bucket["badness"], line
+            assert line["weights"] == weights, line
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # The second row opens the other scene. The list stays on screen and is saved the same.
+        assert (listed[1]["scene_id"], listed[1]["time_us"]) == (SCENE_FULL_OTHER, "200000")
+        rows.nth(1).click()
+        session.wait_status(f"{SCENE_FULL_OTHER} at 200000 µs")
+        session.wait_for(
+            lambda: f"/api/scenes/{SCENE_FULL_OTHER}/predictions" in session.requests,
+            "the run list of the other scene",
+        )
+        session.wait_for(lambda: run.inner_text().strip() == FEWER_RUN, "the run, kept")
+        with page.expect_download() as download:
+            exports.first.click()
+        assert lines(download) == listed
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # No frame carries this tag without a latency run, so the list is empty.
+        card.get_by_label("List", exact=True).select_option("tag")
+        card.get_by_label("Tag", exact=True).select_option("latency_sensitive")
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "latency_sensitive" in head.inner_text(),
+            "the empty list",
+        )
+        assert rows.count() == 0
+        assert exports.all_inner_texts() == ["Export groups (CSV)"]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_desktop_app_saves_one_failure_file_at_a_time(session: _Session) -> None:
+    """The app keeps one chosen destination, so while the save dialog is open both export
+    buttons are off, also after a new list and after hiding and showing the section. The save
+    that then fails still says so under the list shown by then, and the next Show list clears
+    that sentence."""
+    page = session.page
+    page.add_init_script(
+        """
+        window.__COPERCEIVE_DESKTOP__ = true;
+        window.__TEST_DIALOGS__ = [];
+        window.__TAURI_INTERNALS__ = {
+            transformCallback: () => 0,
+            invoke: async (cmd, args) => {
+                if (cmd === 'pick_save_path') {
+                    return new Promise((choose) => {
+                        window.__TEST_DIALOGS__.push({ name: args.defaultName, choose });
+                    });
+                }
+                if (cmd === 'save_exported_file') throw 'the folder is read-only';
+                return null;
+            }
+        };
+        """
+    )
+    page.reload(wait_until="networkidle")
+    session.wait_status(SCENE_FULL)
+    session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    rows = card.locator(".failures-rows button")
+    exports = card.get_by_role("button", name=re.compile("^Export "))
+    saved = card.locator(".failures-saved")
+
+    def dialogs() -> list[str]:
+        names: list[str] = page.evaluate("window.__TEST_DIALOGS__.map((dialog) => dialog.name)")
+        return names
+
+    def answered(count: int) -> None:
+        """The rows of the ``count``-th request of this page are shown."""
+        session.wait_for(
+            lambda: (
+                len([url for url in session.requests if "/failures" in url]) == count
+                and rows.count() > 0
+            ),
+            f"the answer to request {count}",
+        )
+
+    def off() -> list[bool]:
+        return [exports.nth(index).is_disabled() for index in range(exports.count())]
+
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(1)
+    assert off() == [False, False]
+    exports.first.click()
+    session.wait_for(lambda: len(dialogs()) == 1, "the save dialog")
+    assert dialogs() == ["failures-synthetic-ranking.csv"]
+    assert off() == [True, True], "a second save is offered while the dialog is open"
+
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(2)
+    assert off() == [True, True], "a second save is offered after a new list"
+    card.get_by_role("button", name="Hide", exact=True).click()
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(3)
+    assert off() == [True, True], "a second save is offered after hiding the section"
+    assert saved.inner_text() == ""
+
+    page.evaluate("() => { window.__TEST_DIALOGS__[0].choose('/exports/list.csv'); }")
+    refused = (
+        "The failure list was not saved: the folder is read-only. Export it again and choose "
+        "another folder, or ask for fewer rows if it is too large."
+    )
+    session.wait_for(lambda: saved.inner_text() == refused, "the sentence of the refused save")
+    assert off() == [False, False]
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(4)
+    assert saved.inner_text() == ""
+
+    exports.last.click()
+    session.wait_for(lambda: len(dialogs()) == 2, "the second save dialog")
+    assert dialogs()[1] == "failures-synthetic-groups.csv"
+    assert session.errors == [], session.errors
+
+
 # ---- Agent disagreement ------------------------------------------------------------------
 
 SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
@@ -6336,10 +6571,11 @@ def _edit_scene() -> Scene:
 class _EditViewer:
     url: str
     scenes: Path
+    scene_id: str = SCENE_EDIT
 
     @property
     def patch(self) -> Path:
-        return self.scenes / "annotation-patches" / SCENE_EDIT / "review-1.json"
+        return self.scenes / "annotation-patches" / self.scene_id / "review-1.json"
 
     def log(self) -> list[dict[str, object]]:
         document = cast(dict[str, object], read_document(self.patch))
@@ -6355,9 +6591,6 @@ def edit_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
 def _serve_edits(tmp_path: Path, scene: Scene, *others: Scene) -> Iterator[_EditViewer]:
     """A server over ``scene`` with two patches beside it: review-1, empty, and old,
     started for boxes that the scene no longer has. ``others`` have no patch."""
-    bundle = _bundle_dir()
-    if bundle is None:
-        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     scenes = tmp_path / "scenes"
     write_scene(scene, scenes / SCENE_EDIT)
     (scenes / SCENE_EDIT / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
@@ -6370,6 +6603,14 @@ def _serve_edits(tmp_path: Path, scene: Scene, *others: Scene) -> Iterator[_Edit
     (scenes / "annotation-patches" / SCENE_EDIT / "old.json").write_text(
         json.dumps(stale), encoding="utf-8"
     )
+    yield from _serve_scenes(scenes, SCENE_EDIT)
+
+
+def _serve_scenes(scenes: Path, scene_id: str) -> Iterator[_EditViewer]:
+    """A server over ``scenes``, which holds ``scene_id`` and its patch review-1."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
     app = create_app(root=scenes, token=None, static=bundle)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6379,7 +6620,7 @@ def _serve_edits(tmp_path: Path, scene: Scene, *others: Scene) -> Iterator[_Edit
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.05)
     assert server.started, "uvicorn did not start"
-    yield _EditViewer(f"http://127.0.0.1:{port}", scenes)
+    yield _EditViewer(f"http://127.0.0.1:{port}", scenes, scene_id)
     server.should_exit = True
     thread.join(timeout=10)
 
@@ -6459,13 +6700,18 @@ def _scene_files(viewer: _EditViewer) -> dict[str, bytes]:
     return {str(path.relative_to(root)): path.read_bytes() for path in files}
 
 
-def _open_edit_page(browser: Browser, viewer: _EditViewer, *, editing: bool) -> _Session:
+def _open_edit_page(browser: Browser, viewer: _EditViewer, *, editing: bool | None) -> _Session:
+    """The viewer with the setting on and the card shown, with it off, or (None) as it is for
+    somebody who never touched it."""
     page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
-    if editing:
-        page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {annotation_editing: true};")
+    if editing is not None:
+        state = json.dumps({"annotation_editing": editing})
+        page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {state};")
     session = _Session(page, viewer.url)
     page.goto(f"{viewer.url}/#/viewer", wait_until="networkidle")
-    session.wait_status(f"{SCENE_EDIT} at 0 µs")
+    session.wait_status(f"{viewer.scene_id} at 0 µs")
+    if editing:
+        _press(session, "Show")
     return session
 
 
@@ -6531,7 +6777,30 @@ def _wait_entries(session: _Session, viewer: _EditViewer, count: int) -> None:
     )
 
 
-def test_box_editing_is_off_by_default_and_asks_for_no_patch(
+def test_box_editing_is_there_by_default_and_asks_for_no_patch_until_it_is_shown(
+    browser: Browser, edit_viewer: _EditViewer
+) -> None:
+    session = _open_edit_page(browser, edit_viewer, editing=None)
+    card = _edit_card(session)
+    try:
+        session.page.wait_for_timeout(300)
+        assert card.count() == 1 and card.locator("p, form, li").count() == 0
+        assert not any("/patches" in url for url in session.requests), session.requests
+        show = card.get_by_role("button", name="Show", exact=True)
+        assert show.get_attribute("aria-expanded") == "false"
+        show.focus()
+        session.page.keyboard.press("Enter")
+        _wait_listed(session)
+        hide = card.get_by_role("button", name="Hide", exact=True)
+        assert _focused(hide) and hide.get_attribute("aria-expanded") == "true"
+        session.page.keyboard.press("Enter")
+        session.wait_for(lambda: card.locator("p, form, li").count() == 0, "the card closed")
+        assert session.errors == [], session.errors
+    finally:
+        session.page.close()
+
+
+def test_box_editing_that_was_turned_off_stays_off_and_asks_for_no_patch(
     browser: Browser, edit_viewer: _EditViewer
 ) -> None:
     session = _open_edit_page(browser, edit_viewer, editing=False)
@@ -6781,7 +7050,13 @@ _FEATURE_GRID: dict[str, object] = {
 }
 
 
-def _store_features(predictions: Path, run_id: str, times: list[int], agents: list[str]) -> None:
+def _store_features(
+    predictions: Path,
+    run_id: str,
+    times: list[int],
+    agents: list[str],
+    weights: dict[str, Any] | None = None,
+) -> None:
     """Two frames of feature maps for the evaluated run, as the capture store stores them,
     then the byte budget: ``run.json`` says the scene's capture is partial and why."""
     writer: Any = load("opencood_features")  # the OpenCOOD plugin's own writer
@@ -6792,6 +7067,12 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     source = work.resolve() / "artifacts" / "m" / "features" / SCENE_FULL
     source.mkdir(parents=True)
     plane = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    model: dict[str, Any] = {"class": "Fixture", "agent_layer": "backbone"}
+    model["fused_layer"] = "fusion_net"
+    shares: Any = None
+    if weights is not None:  # equal shares, which add up to 1 in every cell
+        model["weights"] = weights
+        shares = np.full((len(agents), 2, 3), 1.0 / len(agents))
     for time_us in times:
         index, planes = writer.frame_documents(
             scene_id=SCENE_FULL,
@@ -6800,7 +7081,8 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
             agent_planes=np.array([plane * (i + 1) for i in range(len(agents))]),
             fused_plane=plane + 1.0,
             grid={**_FEATURE_GRID, "agent_id": agents[0]},
-            model={"class": "Fixture", "agent_layer": "backbone", "fused_layer": "fusion_net"},
+            model=model,
+            shares=shares,
         )
         (source / f"{time_us}.features.json").write_bytes(index)
         (source / f"{time_us}.features.bin").write_bytes(planes)
@@ -6816,22 +7098,28 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     run_json.write_text(json.dumps(meta), encoding="utf-8")
 
 
-def _write_feature_roots(base: Path) -> tuple[Path, Path, Path]:
+def _write_feature_roots(
+    base: Path, weights: dict[str, Any] | None = None
+) -> tuple[Path, Path, Path]:
     """The usual roots, with feature maps for the first two samples of the full scene's run."""
     scenes, maps, predictions = _write_roots(base)
     full = _full_scene()
     (run_id,) = [child.name for child in predictions.iterdir() if (child / "run.json").is_file()]
     times = list(pose_times(full))[:2]
-    _store_features(predictions, run_id, times, [agent.agent_id for agent in full.agents[:2]])
+    agents = [agent.agent_id for agent in full.agents[:2]]
+    _store_features(predictions, run_id, times, agents, weights)
     return scenes, maps, predictions
 
 
 @pytest.fixture
 def feature_viewer_url(tmp_path: Path) -> Iterator[str]:
+    yield from _serve_features(*_write_feature_roots(tmp_path))
+
+
+def _serve_features(scenes: Path, maps: Path, predictions: Path) -> Iterator[str]:
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
-    scenes, maps, predictions = _write_feature_roots(tmp_path)
     app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6962,6 +7250,50 @@ def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
         switch.click()
         session.wait_for(lambda: _feature_quads(session) == [], "the maps turned off")
         assert card.count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def weights_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """As :func:`feature_viewer_url`, with the agents' shares in the fusion stored as well."""
+    said = {"measure": "fused_share", "layer": "backbone.fuse_modules.0.att", "reason": None}
+    yield from _serve_features(*_write_feature_roots(tmp_path, weights=said))
+
+
+def test_an_agents_share_in_the_fusion_can_be_chosen_and_says_what_it_is(
+    browser: Browser, weights_viewer_url: str
+) -> None:
+    """The Map list offers each agent's share after the maps before fusion. Once chosen, the
+    plane drawn is that agent's, and the legend says what the share is of, its range from 0
+    to 1, and that it is no proof that the agent helped, with a link to the guide."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, weights_viewer_url)
+    drawn = "() => window.__COPERCEIVE_STAGE__.features.children.map((mesh) => mesh.userData.plane)"
+    try:
+        session.open()
+        page.get_by_role("switch", name="Show feature maps").click()
+        session.wait_for(lambda: page.evaluate(drawn) == ["fused"], "the fused map")
+        choice = page.locator(".feature-choice select")
+        values = [option.get_attribute("value") for option in choice.locator("option").all()]
+        assert [str(value).split(":")[0] for value in values] == ["fused"] + ["agent"] * 2 + [
+            "weight"
+        ] * 2
+        assert "(share in the fusion)" in choice.locator("option").nth(4).inner_text()
+        block = page.locator(".feature-maps")
+        assert "low" in block.inner_text() and "proof" not in block.inner_text()
+        choice.select_option(index=4)
+        session.wait_for(lambda: page.evaluate(drawn) == [values[4]], "the second agent's share")
+        session.wait_for(lambda: "proof" in block.inner_text(), "the legend of the share")
+        text = block.inner_text()
+        assert "Share of the fused value that comes from this agent: 0 to 1 for every agent" in text
+        assert "It describes one step inside the model. It is not a proof that the agent" in text
+        assert "low" not in text.split("\n")
+        link = block.get_by_role("link", name="measure what an agent adds")
+        assert str(link.get_attribute("href")).endswith("/docs/guides/agent-contribution/")
+        assert "Fusion weights not available" not in text
         assert session.errors == [], session.errors
     finally:
         page.close()
@@ -7316,6 +7648,190 @@ def test_a_save_refused_after_the_session_ended_goes_to_another_name(
         page.close()
 
 
+# --- Export labels (the raw dataset's own label files, from the Edit boxes card) --------
+SCENE_LABELS = "own-scene"
+
+
+@pytest.fixture
+def labels_viewer(tmp_path: Path) -> Iterator[_EditViewer]:
+    """A server over a scene prepared from a small synthetic dataset in ``raw`` beside it,
+    whose label format holds no tilt. Patch review-1 moves one box and tilts another."""
+    raw, scenes = tmp_path / "raw", tmp_path / "scenes"
+    raw.mkdir()
+    release = RELEASES["generic"](raw)
+    ingest(GenericAdapter(), raw, scenes, params=release.params, workers=1)
+    scene = read_scene(scenes / SCENE_LABELS, points=False)
+    create_patch(scenes, scene, "review-1")
+    moved, tilted = scene.annotations[:2]
+    body = {"entry": "edit", "agent_id": moved.agent_id, "time_us": moved.time_us, "frame": "body"}
+    edits: list[dict[str, object]] = [
+        {**body, "op": "set_center", "box": {"row": row_digest(moved)}, "center": [9.0, 1.0, 0.8]},
+        {
+            **body,
+            "op": "set_rotation",
+            "box": {"row": row_digest(tilted)},
+            "rotation": [0.9961946980917455, 0.08715574274765817, 0.0, 0.0],
+        },
+    ]
+    for count, edit in enumerate(edits):
+        append_entry(scenes, scene, "review-1", edit, expected_entries=count)
+    yield from _serve_scenes(scenes, SCENE_LABELS)
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    files = (path for path in folder.rglob("*") if path.is_file())
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+def _open_labels_dialog(session: _Session) -> Locator:
+    """Open Export labels… from the keyboard, and wait until its fields are there."""
+    opener = _edit_card(session).get_by_role("button", name="Export labels…")
+    session.wait_for(lambda: opener.count() == 1, "the open patch")
+    session.wait_for(lambda: opener.get_attribute("aria-disabled") != "true", "the button ready")
+    opener.focus()
+    session.page.keyboard.press("Enter")
+    dialog = session.page.get_by_role("dialog", name="Export labels")
+    session.wait_for(lambda: dialog.locator("input[name='raw']").count() == 1, "the fields")
+    return dialog
+
+
+def test_the_labels_are_checked_then_written_and_never_over_a_folder(
+    browser: Browser, labels_viewer: _EditViewer, shots: Path
+) -> None:
+    """From the keyboard: the dialog asks nothing before it is opened, refuses empty and
+    relative folders at their fields, checks without writing, offers what the format cannot
+    hold only as a choice, writes the folder the command writes, and refuses it a second time
+    in the exporter's words. Escape closes it and gives the focus back."""
+    viewer = labels_viewer
+    raw, scenes = viewer.scenes.parent / "raw", viewer.scenes
+    out, before = viewer.scenes.parent / "labels", _files(raw)
+    session = _open_edit_page(browser, viewer, editing=True)
+    page = session.page
+
+    def exports() -> int:
+        return sum("label-export" in url for url in session.requests)
+
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _wait_entries(session, viewer, 2)
+        assert exports() == 0, session.requests
+        dialog = _open_labels_dialog(session)
+        said = dialog.inner_text
+        assert "The format is generic." in said() and "computer" in said()
+        dialog.locator("summary").press("Enter")
+        session.wait_for(lambda: "a tilted box cannot be held" in said(), "what the format holds")
+
+        dialog.get_by_role("button", name="Check").press("Enter")
+        session.wait_for(lambda: "Give a folder that does not exist yet." in said(), "the problems")
+        fields = {name: dialog.locator(f"input[name='{name}']") for name in ("raw", "out")}
+        fields["raw"].fill(str(raw))
+        fields["out"].fill("labels")
+        fields["out"].press("Enter")
+        session.wait_for(lambda: "Give the full path" in said(), "the relative folder refused")
+        assert fields["out"].get_attribute("aria-invalid") == "true"
+        assert exports() == 1  # opening it
+
+        fields["out"].fill(str(out))
+        fields["out"].press("Enter")
+        title = dialog.locator("h3")
+        cannot = "The format cannot hold 1 part of this patch"
+        session.wait_for(lambda: title.all_inner_texts() == [cannot], "the check's result", 60)
+        session.wait_for(lambda: _focused(title), "focus on the result")
+        assert "Nothing is written yet." in said() and "1 changed, 0 added, 0 deleted." in said()
+        assert "the box is tilted" in dialog.locator("ul[tabindex]").inner_text()
+        # The labels read as written, and the choice is a tick box beside its sentence.
+        labels = [text.strip() for text in dialog.locator("label").all_inner_texts()]
+        assert "Raw dataset folder: the one the scene was prepared from" in labels, labels
+        assert "Leave these out of the export, and list them in its manifest" in labels, labels
+        tick = dialog.get_by_role("checkbox", name="Leave these out")
+        row = "(box) => getComputedStyle(box.parentElement).flexDirection === 'row'"
+        assert tick.evaluate(row) and tick.evaluate("(box) => box.offsetWidth < 30")
+        write = dialog.get_by_role("button", name="Write the folder")
+        assert write.get_attribute("aria-disabled") == "true"
+        asked = exports()
+        write.press("Enter")
+        tick.press("Space")
+        session.wait_for(lambda: write.get_attribute("aria-disabled") != "true", "the choice made")
+        assert exports() == asked and not out.exists()
+        assert _serious_axe(page, "dialog.label-export") == []
+        page.screenshot(path=str(shots / "export-labels.png"))
+
+        write.press("Enter")
+        done = "The labels are written"
+        session.wait_for(lambda: title.all_inner_texts() == [done], "the export's end", 60)
+        session.wait_for(lambda: _focused(title), "focus on the result")
+        assert str(out) in said() and "Left out:" in said()
+        other = viewer.scenes.parent / "by-command"
+        command = ["patches", "export", str(viewer.patch), "--scenes", str(scenes), "--leave-out"]
+        main([*command, f"--raw={raw}", f"--out={other}"])
+        written = _files(out)
+        assert written == _files(other) and "agents/ego/boxes.csv" in written
+
+        page.keyboard.press("Escape")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        opener = _edit_card(session).get_by_role("button", name="Export labels…")
+        session.wait_for(lambda: _focused(opener), "focus back on the button")
+        _open_labels_dialog(session)
+        assert title.all_inner_texts() == [done] and fields["out"].input_value() == str(out)
+        dialog.get_by_role("button", name="Check").press("Enter")
+        refused = "This export was refused"
+        session.wait_for(lambda: title.all_inner_texts() == [refused], "the refusal", 60)
+        assert f"{out} exists. Labels are exported only into a folder that does not" in said()
+        assert _files(out) == written and _files(raw) == before
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_a_running_check_is_shown_and_goes_on_when_the_dialog_is_closed(
+    browser: Browser, labels_viewer: _EditViewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While it runs the dialog says so and its buttons cannot start another; the page works on,
+    and a dialog opened again, also after a reload, shows the running check and then its end."""
+    release = threading.Event()
+
+    def held(*_args: object, **_options: object) -> LabelExport:
+        assert release.wait(120)
+        raise PatchError("the raw folder went away")
+
+    monkeypatch.setattr("coperceive.app.label_export.check_labels", held)
+    session = _open_edit_page(browser, labels_viewer, editing=True)
+    page = session.page
+    try:
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        dialog = _open_labels_dialog(session)
+        dialog.locator("input[name='raw']").fill("/raw")
+        dialog.locator("input[name='out']").fill("/labels")
+        dialog.get_by_role("button", name="Check").press("Enter")
+        title = dialog.locator("h3")
+        session.wait_for(lambda: title.all_inner_texts() == ["Checking…"], "the running check")
+        assert dialog.get_by_role("button", name="Check").get_attribute("aria-disabled") == "true"
+        assert "In the desktop app, keep the viewer window open" in dialog.inner_text()
+        dialog.get_by_role("button", name="Close").press("Enter")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        _press(session, "Close patch")
+        _wait_listed(session)
+
+        page.reload(wait_until="networkidle")
+        session.wait_status(f"{SCENE_LABELS} at 0 µs")
+        _press(session, "Show")
+        _wait_listed(session)
+        _press(session, "Open review-1")
+        _open_labels_dialog(session)
+        session.wait_for(lambda: title.all_inner_texts() == ["Checking…"], "the check still there")
+        assert dialog.locator("input[name='out']").input_value() == "/labels"
+        release.set()
+        refused = ["This export was refused"]
+        session.wait_for(lambda: title.all_inner_texts() == refused, "the check's end", 60)
+        assert "the raw folder went away" in dialog.inner_text()
+        assert session.errors == [], session.errors
+    finally:
+        release.set()
+        page.close()
+
+
 def test_a_server_without_a_live_session_is_never_asked_for_one(session: _Session) -> None:
     session.choose_scene(SCENE_BARE)
     assert not [url for url in session.requests if "/api/live" in url]
@@ -7602,6 +8118,7 @@ def test_the_review_queue_leads_from_an_entry_to_its_box_and_keeps_what_was_done
 
         session.requests.clear()
         page.reload(wait_until="networkidle")
+        _press(session, "Show")
         entries = _show_queue(session, both)
         lines = entries.locator("option").all_inner_texts()
         assert lines[0].endswith("car 7 · reviewed") and lines[-1].endswith("car 8 · resolved")
@@ -8131,10 +8648,80 @@ def test_where_no_patch_can_be_kept_the_scenes_are_not_ranked(
     try:
         page.reload(wait_until="networkidle")
         session.wait_status(f"{SCENE_EDIT} at 0 µs")
+        _press(session, "Show")
         session.wait_for(lambda: "A reason made by the test." in card.inner_text(), "the reason")
         assert "coperceive patches queue --scenes DIR" in card.inner_text()
         assert card.get_by_role("button", name="Show the scenes").count() == 0
         assert not any("/review-" in url for url in session.requests), session.requests
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_card_exports_a_patch_opened_from_the_list_and_stays_closed_once_hidden(
+    browser: Browser, library_viewer: _EditViewer
+) -> None:
+    """The list of scenes and the label export in one card. A patch opened from the list has its
+    own dialog, a run that ends meanwhile leaves the dialog open, and Escape gives the focus back
+    to the button. Once hidden, the card is closed in the next scene as well and asks for nothing,
+    also when the window comes to the front. Shown again it has its rows, and asks whether they
+    still hold."""
+    session = _open_edit_page(browser, library_viewer, editing=True)
+    page = session.page
+    card = _edit_card(session)
+    ranked = card.get_by_label("Scenes, highest score first")
+    held: list[Route] = []
+    page.route(
+        lambda url: f"/{SCENE_SMALL}/review-progress" in url, lambda route: held.append(route)
+    )
+    try:
+        _wait_listed(session)
+        _press(session, "Show the scenes")
+        card.get_by_label("Patch id to count with").fill("review-1")
+        _press(session, "Rank 4 scenes")
+        session.wait_for(lambda: len(held) == 1, "the third scene asked for")
+        ranked.select_option(value=SCENE_NEAR)
+        _press(session, "Open scene")
+        session.wait_status(f"{SCENE_NEAR} at 0 µs")
+        opened = f"Opened scene {SCENE_NEAR} with patch review-1."
+        session.wait_for(lambda: opened in card.inner_text(), "the scene's patch open")
+
+        _press(session, "Export labels…")
+        dialog = page.get_by_role("dialog", name="Export labels")
+        why = "one of the datasets whose label format can be written"
+        session.wait_for(lambda: why in dialog.inner_text(), "why this scene has no export")
+        assert "with patch review-1 applied" in dialog.inner_text()
+        asked = [url for url in session.requests if "/label-export" in url]
+        assert len(asked) == 1 and f"/{SCENE_NEAR}/patches/review-1/" in asked[0], asked
+        held[0].continue_()
+        over = "Finished: 4 scenes read"
+        session.wait_for(lambda: over in card.inner_text(), "the run over")
+        assert dialog.count() == 1
+        page.keyboard.press("Escape")
+        session.wait_for(lambda: dialog.count() == 0, "the dialog closed")
+        opener = card.get_by_role("button", name="Export labels…")
+        session.wait_for(lambda: _focused(opener), "focus back on the button")
+
+        _press(session, "Close patch")
+        _wait_listed(session)
+        _press(session, "Hide")
+        shown = card.locator("p, form, li")
+        session.wait_for(lambda: shown.count() == 0, "the card closed")
+        session.requests.clear()
+        session.choose_scene(SCENE_EDIT)
+        session.wait_status(f"{SCENE_EDIT} at 0 µs")
+        _come_to_the_front(page)
+        page.wait_for_timeout(300)
+        assert (card.count(), shown.count()) == (1, 0)
+        of_the_card = ("/patches", "/review-")
+        asked = [url for url in session.requests if any(part in url for part in of_the_card)]
+        assert asked == []
+        _press(session, "Show")
+        _wait_listed(session)
+        assert ranked.locator("option").count() == 4
+        session.wait_for(
+            lambda: any("/review-basis" in url for url in session.requests), "the rows checked"
+        )
         assert session.errors == [], session.errors
     finally:
         page.close()
@@ -8184,6 +8771,7 @@ def test_a_run_ends_with_its_rows_kept_when_the_card_goes_away(
         session.choose_scene(SCENE_NEAR)
         session.wait_status(f"{SCENE_NEAR} at 0 µs")
         session.wait_for(lambda: card.count() == 1, "the card")
+        _press(session, "Show")
         _press(session, "Show the scenes")
         _press(session, "Rank 2 scenes")
         session.wait_for(lambda: len(held) == 1, "the second scene asked for")
@@ -8995,6 +9583,7 @@ def test_edit_boxes_and_the_fault_studio_each_need_their_setting_and_work_side_b
         session.wait_for(lambda: drawn(sent), "the sent sweeps")
         asked = previews()
 
+        _press(session, "Show")
         _edit_card(session).get_by_label("New patch id").fill("beside-faults")
         _press(session, "Start a patch")
         _choose_box(session, "car a ")

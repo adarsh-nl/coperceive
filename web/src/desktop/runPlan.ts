@@ -179,6 +179,8 @@ export interface PlanCheck {
   name: string;
   label: string;
   ok: boolean;
+  /** The login node could not look: neither passed nor failed, and no reason to stop. */
+  not_checked?: boolean;
   detail: string;
   hint: string | null;
   duration_ms: number;
@@ -541,12 +543,26 @@ export function environmentKindLabel(kind: EnvironmentKind): string {
   }
 }
 
+/** What a check's line says first: a check nobody could make never reads as passed. */
+export function checkWord(check: PlanCheck): "Passed" | "Needs attention" | "Not checked" {
+  if (check.not_checked) return "Not checked";
+  return check.ok ? "Passed" : "Needs attention";
+}
+
+/** All checks of a plan in a word or two. */
+export function planChecksWord(plan: RunPlan): string {
+  if (!plan.checks.every((check) => check.ok)) return "needs attention";
+  return plan.checks.some((check) => check.not_checked) ? "passed, except one not checked" : "passed";
+}
+
 /** Plain-language summary of a plan's result, for the panel header. */
 export function planSummary(plan: RunPlan | null, entry: ServerEntry | null): string {
   if (!plan) return "No plan checked yet.";
   const server = entry?.profile.name ?? plan.profile_name;
-  const ok = plan.checks.filter((check) => check.ok).length;
-  return `${plan.pipeline.name} on ${server} · ${ok}/${plan.checks.length} checks passed`;
+  const words = plan.checks.map(checkWord);
+  const ok = words.filter((word) => word === "Passed").length;
+  const open = words.filter((word) => word === "Not checked").length;
+  return `${plan.pipeline.name} on ${server} · ${ok}/${plan.checks.length} checks passed${open > 0 ? `, ${open} not checked` : ""}`;
 }
 
 /** What the user can change under Advanced before submitting a saved plan. */
@@ -594,6 +610,11 @@ export interface SubmissionPreview {
   /** The node features the script asks for (the run's own, else the model's), if any. */
   constraint?: string | null;
   script: string;
+  /** The job spec written on the cluster just before the job is submitted, and where. */
+  job_spec?: string | null;
+  job_spec_path?: string | null;
+  /** Why a built-in run has no job spec, or what the spec leaves out. */
+  job_spec_note?: string;
   preview_hash: string;
   /** The registered code the script runs, read with it; absent for the plugin's own. */
   code?: CodeFacts | null;
@@ -615,16 +636,19 @@ export interface JobSubmitOutcome {
   state: string;
   queue_reason: string | null;
   plan_id: string;
+  /** Why the submitted run has no job spec on the cluster; absent when it has one. */
+  job_spec_note?: string | null;
 }
 
-/** Plain-language scheduler state, including the pending queue reason. */
+/** Plain-language scheduler state, including the pending queue reason, and the line that
+ * says why the run has no job spec when it has none. */
 export function jobStateLabel(outcome: JobSubmitOutcome): string {
+  const note = outcome.job_spec_note ? ` (${outcome.job_spec_note.replace(/\.$/, "")})` : "";
   if (outcome.state === "pending") {
-    return outcome.queue_reason
-      ? `PENDING — waiting in the queue: ${outcome.queue_reason}`
-      : "PENDING — waiting in the queue";
+    const waiting = "PENDING — waiting in the queue";
+    return (outcome.queue_reason ? `${waiting}: ${outcome.queue_reason}` : waiting) + note;
   }
-  return outcome.state.toUpperCase();
+  return outcome.state.toUpperCase() + note;
 }
 
 /** A live view of a submitted run (mirrors the Rust JobWatchStatus). */

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from coperceive.cli import main
+from coperceive.code_state import CodeState
 from coperceive.evaluation.predictions import read_run_meta, write_run
 from coperceive.evaluation.presets import get_preset
 from coperceive.models.batch import RunOptions
@@ -37,6 +38,7 @@ from coperceive.models.slurm import (
     plan_sbatch,
 )
 from coperceive.models.spec import load_manifest, select_model
+from coperceive.repro import rerun
 from coperceive.repro.capsule import card_id, experiment_id
 from coperceive.repro.rerun import parse_bindings
 from coperceive.repro.schema import ReproError
@@ -451,6 +453,39 @@ def test_a_changed_coperceive_commit_is_refused_unless_accepted(
     assert change["recorded"] == "a" * 40
 
 
+def test_a_rerun_with_another_coperceive_than_the_runs_says_so_and_records_it(
+    finished: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job was planned at the bound tree's commit, so nothing is refused; the tree was
+    another one when the job ran."""
+    document = _capsule(finished)
+    document["job"]["renderer"]["coperceive_commit"] = None
+    document["run"]["code"].update(coperceive_commit="a" * 40, coperceive_changed=False)
+    edited = _write_capsule(finished, document)
+
+    def record(number: int) -> dict[str, Any]:
+        path = finished / "predictions" / ".slurm" / f"r1-rerun-{number}.rerun.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def bound_to(commit: str) -> None:
+        def tree_code(_root: Path) -> CodeState:
+            return CodeState(commit, False)
+
+        monkeypatch.setattr(rerun, "tree_code", tree_code)
+
+    capsys.readouterr()
+    bound_to("b" * 40)
+    _rerun(finished, capsule=edited)
+    (note,) = record(1)["notes"]
+    assert f"at commit {'a' * 40}" in note and f"is at commit {'b' * 40}" in note
+    assert f"note: {note}\n" in capsys.readouterr().err
+    assert record(1)["accepted_changes"] == []
+    bound_to("a" * 40)
+    _rerun(finished, capsule=edited)
+    assert capsys.readouterr().err == ""
+    assert "notes" not in record(2)
+
+
 def test_a_changed_sample_count_is_refused_naming_it(
     finished: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -736,7 +771,7 @@ def test_a_capsule_without_a_job_or_a_version_1_card_is_refused(
         _rerun(finished, capsule=_write_capsule(finished, document))
     message = capsys.readouterr().err
     assert "records no job" in message
-    assert "a run submitted from the desktop app" in message
+    assert "a run an earlier version of the desktop app submitted" in message
 
     card = finished / "card.json"
     _main_ok(

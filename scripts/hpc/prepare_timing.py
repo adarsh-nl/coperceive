@@ -216,12 +216,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     read_warm = _read_pass(pcds + pngs)
     lidar = adapter.spec.streams.lidar
     fields = {"x": "x", "y": "y", "z": "z"}
-    intensity = 0.0
+    fill: float | None = 0.0
+    channel: tuple[str, str] | None = None
     if lidar is not None:
-        fields = dict(getattr(lidar, "fields", fields))
-        intensity = getattr(getattr(lidar, "intensity", None), "fill", 0.0) or 0.0
+        fields = dict(lidar.fields)
+        fill, channel = lidar.intensity_fill, lidar.intensity_channel
     parse_pcd = _parse_files(
-        pcds, lambda path: read_pcd(path, fields=fields, intensity_fill=intensity)
+        pcds,
+        lambda path: read_pcd(path, fields=fields, intensity_fill=fill, intensity_channel=channel),
     )
     parse_yaml = _parse_files(yamls, read_yaml_record)
 

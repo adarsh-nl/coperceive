@@ -129,12 +129,33 @@ class ClockSpec:
 
 
 @dataclass(frozen=True)
+class PartSpec:
+    """One part of a text that joins a fixed number of parts with a separator."""
+
+    separator: str
+    index: int
+    count: int
+
+    def of(self, text: str) -> str | None:
+        """The part as it is written, or None when ``text`` does not have this form."""
+        parts = text.split(self.separator)
+        filled = all(part.strip() for part in parts)
+        return parts[self.index] if len(parts) == self.count and filled else None
+
+
+@dataclass(frozen=True)
 class PlatformValue:
+    """``optional``: a record without the field, or with null or an empty text there, gives no
+    value, not an error; so does a list, an object or a boolean where a text is stored.
+    ``part``: the value is one part of the field's text; a text of another form gives none."""
+
     field: str | None = None
     param: str | None = None
     const: str | None = None
     number: bool = False
     format: str | None = None
+    optional: bool = False
+    part: PartSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -372,6 +393,8 @@ class LidarSpec:
     intensity_reason: str | None
     stride: int | None
     offsets: Mapping[str, int]
+    # A packed colour field and one of its channels (reader ``pcd``).
+    intensity_channel: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -572,7 +595,20 @@ def _clock(node: _Node | None) -> ClockSpec:
     return ClockSpec(source, field_path, unit, scale_us, offset, rounding, note.strip())
 
 
-def _platform(node: _Node | None) -> dict[str, PlatformValue]:
+def _part(node: _Node | None) -> PartSpec | None:
+    if node is None:
+        return None
+    part = PartSpec(node.str("separator"), node.int("index"), node.int("count"))
+    if part.count < 2:
+        raise SpecError(f"{node.at('count')}: must be at least 2")
+    if not 0 <= part.index < part.count:
+        raise SpecError(f"{node.at('index')}: must be from 0 to {part.count - 1}")
+    node.done()
+    return part
+
+
+def _platform(node: _Node | None, *, has_row: bool) -> dict[str, PlatformValue]:
+    """``has_row``: scenes come from the rows of an index file, so a value can name a field."""
     if node is None:
         return {}
     out: dict[str, PlatformValue] = {}
@@ -585,12 +621,22 @@ def _platform(node: _Node | None) -> dict[str, PlatformValue]:
             const=sub.opt_str("const"),
             number=sub.bool("number", False),
             format=sub.opt_str("format"),
+            optional=sub.bool("optional", False),
+            part=_part(sub.sub("part", optional=True)),
         )
         sources = [v for v in (value.field, value.param, value.const) if v is not None]
         if len(sources) != 1:
             raise SpecError(f"{sub.path}: exactly one of field, param, const")
+        if value.field is not None and not has_row:
+            raise SpecError(
+                f"{sub.at('field')}: scenes.glob has no index row to read; use param or const"
+            )
         if value.format is not None and not value.number:
             raise SpecError(f"{sub.path}: format needs number: true")
+        if value.field is None and (value.optional or value.part is not None):
+            raise SpecError(f"{sub.path}: optional and part need field")
+        if value.number and value.part is not None:
+            raise SpecError(f"{sub.path}: part is for text; leave out number")
         sub.done()
         out[key] = value
     node.done()
@@ -614,7 +660,7 @@ def _scenes(node: _Node | None, extra: frozenset[str]) -> ScenesSpec:
             scene_id=index.str("scene_id"),
             samples=index.str("samples"),
             sample_kind=index.opt_str("sample_kind", choices=("frame", "sample")) or "frame",
-            platform=_platform(index.sub("platform", optional=True)),
+            platform=_platform(index.sub("platform", optional=True), has_row=True),
         )
         index.done()
     if glob is not None:
@@ -625,7 +671,7 @@ def _scenes(node: _Node | None, extra: frozenset[str]) -> ScenesSpec:
         glob_spec = GlobSpec(
             path=path,
             sample_source=glob.str("sample_source", choices=("poses", "boxes", "lidar", "images")),
-            platform=_platform(glob.sub("platform", optional=True)),
+            platform=_platform(glob.sub("platform", optional=True), has_row=False),
         )
         glob.done()
     node.done()
@@ -1145,14 +1191,34 @@ def _lidar(node: _Node | None, extra: frozenset[str]) -> LidarSpec | None:
         raise SpecError(f"{node.at('fields')}: required for {reader}")
     intensity_fill = None
     intensity_reason = None
+    intensity_channel = None
     sub = node.sub("intensity", optional=True)
-    if sub is not None:
+    if sub is not None and (sub.has("field") or sub.has("channel")):
+        if sub.has("fill"):
+            raise SpecError(
+                f"{sub.path}: take the intensity from a colour channel (field, channel) or "
+                "fill it (fill, reason), not both"
+            )
+        if reader != "pcd":
+            raise SpecError(
+                f"{sub.path}: only the pcd reader takes a colour channel; with {reader}, name "
+                "the intensity as a source of its own or use fill and reason"
+            )
+        intensity_channel = (
+            sub.str("field"),
+            sub.str("channel", choices=readers.COLOUR_CHANNELS),
+        )
+        sub.done()
+    elif sub is not None:
         intensity_fill = sub.float("fill")
         intensity_reason = sub.str("reason")
         sub.done()
     has_intensity = "intensity" in fields or "intensity" in offsets
-    if has_intensity == (intensity_fill is not None):
-        raise SpecError(f"{node.path}: name an intensity source or an intensity fill, not both")
+    if has_intensity == (sub is not None):
+        raise SpecError(
+            f"{node.path}: name an intensity source or an intensity block (a fill, or a colour "
+            "channel), one of the two"
+        )
     spec = LidarSpec(
         reader=reader,
         agents=agents,
@@ -1167,6 +1233,7 @@ def _lidar(node: _Node | None, extra: frozenset[str]) -> LidarSpec | None:
         intensity_reason=intensity_reason,
         stride=stride,
         offsets=offsets,
+        intensity_channel=intensity_channel,
     )
     if spec.directory is None and spec.when_directory_absent == "skip":
         raise SpecError(f"{node.at('directory')}: required with when_directory_absent: skip")

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from coperceive.adapters.ingest import coperceive_version
+from coperceive.code_state import CodeState, joined_code, recorded_code, running_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
@@ -171,6 +172,8 @@ class BatchReport:
     repair_missing: tuple[str, ...] = ()
     # One line about feature capture, only for a run that asked for it.
     features: str | None = None
+    # One line about missing fusion weights, only when this invocation stored maps without them.
+    weights_missing: str | None = None
     # One line about transmitted-feature sizes, only when this invocation wrote some.
     transmitted: str | None = None
     # Finished scenes were skipped, and run.json does not say with which agents they were made.
@@ -212,6 +215,8 @@ class SceneCacheLike(Protocol):
         artifacts: Path | None,
         skip_artifacts: Collection[str] = (),
     ) -> Path: ...
+
+    def code_of(self, scene: Scene, environment: Mapping[str, str]) -> CodeState: ...
 
 
 def utc_now() -> str:
@@ -302,6 +307,7 @@ def provenance_json(
     agents: Mapping[str, object] | None = None,
     source: Mapping[str, object] | None = None,
     other_settings: Collection[str] = (),
+    coperceive_code: CodeState | None = None,
 ) -> dict[str, object]:
     """Every key of spec §Provenance (``plugin_python`` only when it was given;
     ``eval_noise``, ``trained_with_noise`` and ``loaded_model`` only when the child
@@ -322,6 +328,7 @@ def provenance_json(
         "environment": dict(environment),
         "git_commit": git_commit,
         "coperceive_version": coperceive_version(),
+        **(coperceive_code or CodeState()).provenance(),
         "host": socket.gethostname(),
         "gpu": gpu if gpu is not None else _gpu_model(environment, parent_env),
         "started_utc": started_utc,
@@ -999,6 +1006,9 @@ def run_batch(
     code: dict[str, object] = {}
     if cache is not None and options.cache:
         code = _restored_code_commit(stored, effective)
+    # The coperceive code of this process, and of the run that filled the folder before it.
+    own_code, stored_code = running_code(), recorded_code(stored)
+    cached_code: list[CodeState] = []
     next_frame_id = 1
     device = "cuda:0" if env.get("CUDA_VISIBLE_DEVICES") else "cpu"
 
@@ -1009,6 +1019,10 @@ def run_batch(
         # when its file has changed since or is gone (a job's copy in its scratch folder).
         idle = bool(skipped) and child is None and not completed and not failed
         told, commit = _kept_reports(stored, options.perturbation) if idle else (noise, code)
+        # Finished scenes that stay were made by an earlier command, as were those of the cache.
+        made_by = own_code
+        for earlier in (*cached_code, *(() if redone else (stored_code,))):
+            made_by = joined_code(made_by, earlier)
         frames = counters["frames"]
         provenance = provenance_json(
             manifest,
@@ -1044,6 +1058,7 @@ def run_batch(
             agents={"agents": _asked_agents(options)} if same_agents or redone else None,
             source={"source": source} if same_source or redone else None,
             other_settings=other_settings - set(completed),
+            coperceive_code=stored_code if idle else made_by,
         )
         if idle:
             _keep_job(provenance, stored)
@@ -1130,6 +1145,8 @@ def run_batch(
                 if checkpoint is None or checkpoint.md5 != restored_md5:
                     noise = {}  # what the stored run recorded is not this checkpoint's
                 hit = lookup(scene, agent_ids)
+            if hit is not None and cache is not None:
+                cached_code.append(cache.code_of(scene, environment))
             meta = meta_now("complete", None)
             # Beside frames.json; only ever this run's repair (_kept_repair, _write_repair).
             repair_path = out_root / run_id / "perturbed" / scene_id / REPAIR_FILE
@@ -1255,6 +1272,7 @@ def run_batch(
             if block is not None and features is not None
             else None
         ),
+        weights_missing=features.describe_weights() if features is not None else None,
         transmitted=transmitted.describe(),
         agents_unknown=bool(skipped) and not same_agents,
         source_unknown=bool(skipped) and not same_source,

@@ -97,6 +97,8 @@ export interface CheckReport {
   name: string;
   label: string;
   ok: boolean;
+  /** The login node could not look: neither passed nor failed (`ok` is then true). */
+  not_checked?: boolean;
   duration_ms: number;
   detail: string;
   hint: string | null;
@@ -105,6 +107,8 @@ export interface CheckReport {
 export interface ScratchReport {
   path: string | null;
   writable: boolean;
+  /** Nothing of the path exists on the login node, so it could not be looked at there. */
+  not_checked?: boolean;
   free_bytes: number | null;
   quota: string | null;
   detail: string;
@@ -652,8 +656,24 @@ export function reportSummary(report: DetectionReport | null): string {
   const parts = [report.scheduler === "slurm" ? "Slurm found" : "No scheduler found"];
   if (report.partitions.length > 0) parts.push(`${report.partitions.length} partition(s)`);
   if (report.scratch.writable) parts.push("scratch writable");
+  else if (report.scratch.not_checked) parts.push("scratch not checked");
   if (report.environment.interpreter) parts.push("environment found");
   return `${parts.join(" · ")}. ${Math.round(report.total_ms / 100) / 10}s`;
+}
+
+/** The last connection test in the server's card: what failed, else what nobody could check. */
+export function connectionWords({ checks }: Pick<DetectionReport, "checks">): string {
+  const failed = checks.filter((check) => !check.ok).map((check) => check.detail);
+  if (failed.length > 0) return failed.slice(0, 2).join(" ");
+  const open = checks.filter((check) => check.not_checked).map((check) => check.label);
+  return open.length > 0 ? `Connection works. Not checked: ${open.join(", ")}.` : "Connection works.";
+}
+
+/** How many checks of a connection test passed; one nobody could make is counted apart. */
+export function checksPassing({ checks }: Pick<DetectionReport, "checks">): string {
+  const open = checks.filter((check) => check.not_checked).length;
+  const passed = checks.filter((check) => check.ok).length - open;
+  return `${passed} of ${checks.length} checks passing${open > 0 ? `, ${open} not checked` : ""}`;
 }
 
 /** Plain-language explanations for things detection could not find. */
@@ -676,7 +696,7 @@ export function missingExplanations(report: DetectionReport): string[] {
       "No partitions were reported. Type the partition you use in the resources section if you know it.",
     );
   }
-  if (report.signed_in && !report.scratch.writable) {
+  if (report.signed_in && !report.scratch.writable && !report.scratch.not_checked) {
     notes.push(
       "Coperceive could not write to the scratch folder. Choose the per-user scratch path your cluster gives you.",
     );

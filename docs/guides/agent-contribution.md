@@ -2,6 +2,8 @@
 
 What does each cooperating agent add to the ego's result? Coperceive answers it by leaving one agent out at a time: the same model runs again on the same scenes with that agent removed from its frames, and the two evaluated runs are compared box by box. The ego is never left out.
 
+This is not the same as an agent's [share in the fusion](../spec/feature-capture.md#fusion-weights), which a run with `--capture-features` can save for the viewer: a share describes one step inside the model, not whether the boxes got better.
+
 Two commands do it. Neither runs a model:
 
 - `coperceive eval contribution plan` prints the runs to make, with the exact `model run` commands.
@@ -75,6 +77,22 @@ Open a scene of the run, choose the clean run as **Run** in the Predictions bloc
 - **Export CSV** saves the table export of the document: the same columns and values as `--csv`, with the columns below. On macOS and Linux it is byte-identical with the file `--csv` writes; on Windows that file has CRLF line ends, and the app's export has LF.
 
 The marks are drawn from each run's evaluated match table at that sample. If a run was evaluated or written again after the document, so that a listed box is not the box its run now holds, the block refuses the sample and asks for the report to be written again.
+
+### A run on a cluster
+
+**Open predictions** in the desktop app copies `contribution.json` from the clean run's folder on the cluster, with the run's other files. The app puts a run into `<results folder>/runs/<plan>/<plan>`, so `<results folder>/runs/<plan>` is its predictions root (`OUTPUT` below) and `<plan>` its run id (`PLAN`).
+
+1. On the cluster, make and evaluate the leave-one-out runs under the same predictions root, and write the report beside the clean run:
+
+    ```bash
+    coperceive eval contribution report PLAN PLAN-without-car-2 PLAN-without-rsu-1 \
+      --root SCENES --predictions OUTPUT --json OUTPUT/PLAN/contribution.json
+    ```
+
+2. In the app, choose **Open predictions** for the clean run, also when it is open already, and turn on **Show agent contribution** (it is off each time the viewer's page loads). The table, this scene's numbers and **Export CSV** need nothing else.
+3. The list of changes and the marks also need the boxes of the runs without an agent. **Open predictions** opens only runs that the app planned and the cells of its sweeps, not a run such as `PLAN-without-car-2`. Until that run is on this computer, a sample with a listed change says that there is no such run under the predictions root. Copy its whole folder from the cluster into the folder that holds the clean run's copy: under the app's [viewing cache](../datasets/cluster-datasets.md#open-predictions-job-watch-run-history) (on macOS `~/Library/Caches/nl.adarsh.coperceive/remote-view/`), the `mirror/<name>/predictions` folder that has a folder `PLAN`. The `<name>` is 16 letters and digits, one per dataset.
+
+Every **Open predictions** replaces the clean run's report on this computer with the cluster's, or removes it when the cluster has none. A report that you wrote only on this computer is then lost: write it on the cluster, or keep it in another folder. The folders of other runs stay. The report counts towards the 512 MiB that one copy may hold; if the app refuses the run as too large only since you wrote the report, move the report out of the run's folder on the cluster and open the run again.
 
 ## What the numbers mean
 

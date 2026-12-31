@@ -502,6 +502,18 @@ repository (the CARLA roads are flat, so they are expected to be near zero, but 
 unverified). The cluster checklist below includes a read-only command that prints the
 roll/pitch range of real frame YAMLs; the cluster run confirms the mapping on a real scene.
 
+**Point intensity.** The fourth value of every point is the intensity the scene stores, sent
+unchanged; the models read it. For OPV2V, V2XSet and V2V4Real that is the red channel of the
+point file scaled to 0 to 1, the value OpenCOOD's own loader returns
+([OPV-3](../geometry/conventions.md#opv-3), [V4R-3](../geometry/conventions.md#v4r-3)). The
+values of V2V4Real are much lower on average than those of OPV2V and V2XSet, on which the
+registered models were trained. **Scenes prepared before v0.2.0 hold 0 there**, so
+every run of a LiDAR model on them got intensity 0. Such runs keep their results, but they are
+not comparable with OpenCOOD's own evaluation or with runs on scenes prepared now: prepare the
+scenes again and make the runs again under a new run id
+([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). `model run` warns when it
+is given such scenes.
+
 Per frame:
 
 - **Agents asked of the parent:** `vehicle` and `infrastructure`, so the V2XSet roadside
@@ -740,6 +752,7 @@ and job id next to it.
 
 `--capture-features` also saves, for every frame the model runs, one map per agent of the
 bird's-eye-view features that agent brings to the fusion and one map of the fused features.
+For models whose fusion has one, it also saves each agent's share in the fusion.
 The run's boxes are the same with and without it. The files, the reduction (`mean_abs`), the
 grid and the byte budget are specified in [Feature capture](../spec/feature-capture.md).
 
@@ -758,9 +771,10 @@ coperceive model run opencood \
   and hashes and says, for the run folder and for each scene, whether capture is `complete`,
   `partial` or `unavailable`, with the reason; the command prints the same in one line.
 - **How.** The worker registers two forward hooks on the model your OpenCOOD environment
-  built and removes them when the run ends. Nothing of OpenCOOD is changed or copied, and
-  `plugin.log` names the two hooked modules (`feature capture on: …`). Each hook keeps only
-  the mean over channels of the absolute activation: no raw feature tensor is held or written.
+  built, and a third for the fusion weights, and removes them when the run ends. Nothing of
+  OpenCOOD is changed or copied, and `plugin.log` names the hooked modules
+  (`feature capture on: …`, `fusion weights on: …`). Each hook keeps only its reduced map:
+  no raw feature tensor or attention matrix is held after the hook, or written.
 - **Which models,** by the model class the checkpoint's config builds:
 
     | Registered models | Per-agent map, before fusion | Fused map |
@@ -775,6 +789,23 @@ coperceive model run opencood \
     false. [Config overrides](../guides/experiments.md#config-overrides) count: that setting
     and the grid are read from the config with the overrides set. The same class names are
     looked for in [registered code](../guides/own-model.md#save-feature-maps).
+- **Fusion weights.** Each agent's share in the fusion at every cell, from 0 to 1, adding up
+  to 1 over the agents. What it is a share of depends on the fusion
+  ([definitions](../spec/feature-capture.md#fusion-weights)):
+
+    | Registered models | Share | Read from |
+    | --- | --- | --- |
+    | PointPillar attentive fusion | of the fused value (`fused_share`): the attention weight of each agent for the ego | worked out from the inputs of the first fusion module's attention, and used only when it gives that module's own output |
+    | the three CoBEVT entries | of the attention (`attention_share`), not of the fused value | the softmax of the last block's window attention |
+    | F-Cooper | of the channels whose largest value is the agent's (`channel_share`): this fusion has no weights | the input and the output of `fusion_net` |
+
+    For any other fusion, for example a CoBEVT config with its agent mask off, the command
+    and the viewer say "fusion weights not available" with the reason, and the other maps
+    are saved as before. When only some frames have none, the command says for how many
+    ("fusion weights missing for 1 of 144 frames") with the reason at the first of them. A
+    share describes one step inside the model, and for CoBEVT not where the fused value comes
+    from. It does not say that the agent helped: for that,
+    [leave it out](../guides/agent-contribution.md).
 - **Agents and frame.** A frame's planes are in the order the agents were sent (the ego, then
   the others by distance) and carry the scene's agent ids. The grid is the checkpoint
   config's `preprocess.cav_lidar_range` in the ego's body frame, already converted from
@@ -795,6 +826,12 @@ coperceive model run opencood \
 - **Seeing them.** In the desktop app, with **Settings → Viewer → Feature maps (preview)** on, the viewer's
   [Feature maps](../viewer.md#feature-maps) block draws a frame's map under the scene and
   marks on the timeline where maps exist and why they stop.
+- **A real run with fusion weights.** Attentive fusion and CoBEVT ran on two V2XSet test
+  scenes with the maps and weights saved. The shares of every cell added up to 1, and the
+  boxes were the same as without them. Attentive fusion's shares vary over the scene;
+  CoBEVT's attention was nearly even there, so its map looks almost flat. The prepared scenes
+  held intensity 0 for every point, which these models were not trained on, so the shares can
+  look different on scenes that keep the recorded intensity.
 - **Unverified until a real run:** the size of the maps of models other than the CoBEVT V2XSet
   entry, F-Cooper and attentive fusion (those three were measured in a real run), and the time the
   hooks add per frame.
@@ -1189,7 +1226,8 @@ Checked by this repository's tests:
   without them), the same entry through `model run` against `tests/fake_opencood`, the
   `model=` value of the `loaded:` line for the hinted member (and that a config cannot forge
   that line), and both forms of `model list`. All archives in these tests are synthetic.
-- `tests/test_opencood_features.py` and `tests/test_feature_capture.py`: feature capture.
+- `tests/test_opencood_features.py` and `tests/test_feature_capture.py`: feature capture;
+  `tests/test_fusion_weights.py`: the fusion weights.
   The reduction on a tensor worked by hand, the grid's corner and edges worked by hand, the
   modules each known model class gives and the refusal of an unknown class (even one with
   the same attribute names), hooks registered on two modules and removed, a hook that cannot
