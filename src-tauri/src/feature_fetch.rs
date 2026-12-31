@@ -25,8 +25,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
+use crate::job_spec::sha256_hex;
 use crate::run_predictions::{
     local_runs, read_stream, valid_scene_dir, validate_run_folder, BulkOutput, BulkStop, COPY_TIMEOUT, RUN_FILE,
 };
@@ -558,11 +558,6 @@ impl FetchDesk {
     }
 }
 
-/// SHA-256 in lower-case hex.
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,21 +657,6 @@ mod tests {
         }
         found.sort();
         found
-    }
-
-    #[test]
-    fn sha256_gives_the_standards_example_values() {
-        for (data, digest) in [
-            (b"".to_vec(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-            (b"abc".to_vec(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
-            (
-                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_vec(),
-                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-            ),
-            (vec![b'a'; 1_000_000], "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"),
-        ] {
-            assert_eq!(sha256_hex(&data), digest, "{} bytes", data.len());
-        }
     }
 
     #[test]
