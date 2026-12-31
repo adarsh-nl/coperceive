@@ -20,7 +20,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -277,7 +277,7 @@ def train_argv(
 
 
 @contextlib.contextmanager
-def noted_stops() -> Iterator[list[int]]:
+def noted_stops() -> Generator[list[int], None, None]:
     """Until the block ends, TERM and INT go into the list this gives and do not end this
     process. A stop can come twice (from the scheduler and from the job script, or a cancel
     after the time limit), and the second must not cut off what the first one started."""

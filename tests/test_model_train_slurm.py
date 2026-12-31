@@ -16,7 +16,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -576,7 +576,7 @@ def _read(path: Path) -> str:
 
 
 @contextlib.contextmanager
-def _running(tmp_path: Path, mode: str) -> Iterator[_Job]:
+def _running(tmp_path: Path, mode: str) -> Generator[_Job, None, None]:
     """The job of a training in ``mode`` whose first step is in its log."""
     tmp_path = tmp_path.resolve()
     paths = _inputs(tmp_path / "in")
