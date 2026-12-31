@@ -154,7 +154,7 @@ export function formProblems(request: SweepArrayRequest): string[] {
 }
 
 /** One word for a POSIX shell: as it is when it is plain, else in single quotes. */
-function shellWord(word: string): string {
+export function shellWord(word: string): string {
   return /^[A-Za-z0-9_./=:-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 

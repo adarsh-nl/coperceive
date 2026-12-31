@@ -160,7 +160,7 @@ const MODELS: FaultModels = {
       models: [{ key: "b", title: null, faults: "refused", reason: "reads raw files", summary: "Faults cannot be applied to this model", repairs: [] }],
     },
   ],
-  repairs: [{ name: "bev-grid-search", source: "builtin", version: "1", modalities: ["lidar"] }],
+  repairs: [{ name: "bev-grid-search", source: "builtin", version: "1", modalities: ["lidar"], options: { cell_m: "0.4" } }],
 };
 
 test("the model and repair pickers list what the model route says", () => {
@@ -173,8 +173,8 @@ test("the model and repair pickers list what the model route says", () => {
     ],
   );
   assert.deepEqual(repairChoices(MODELS, choices[0]!), [
-    { name: "bev-grid-search", source: "builtin", version: "1", modalities: ["lidar"] },
-    { name: "pkg-fix", source: "package", version: null, modalities: null },
+    { name: "bev-grid-search", source: "builtin", version: "1", modalities: ["lidar"], options: { cell_m: "0.4" } },
+    { name: "pkg-fix", source: "package", version: null, modalities: null, options: null },
   ]);
   assert.deepEqual(repairChoices(MODELS, null), []);
   assert.equal(isFaultModels({ format: "coperceive-fault-models", format_version: 1, ...MODELS }), true);
@@ -185,6 +185,8 @@ test("the model and repair pickers list what the model route says", () => {
   assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, plugins: [bare] }), false);
   const unsourced = [{ ...MODELS.repairs[0]!, source: undefined }];
   assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, repairs: unsourced }), false);
+  const unlisted = [{ ...MODELS.repairs[0]!, options: undefined }];
+  assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, repairs: unlisted }), false);
 });
 
 function agent(id: string, change: Partial<PreviewAgent> = {}): PreviewAgent {

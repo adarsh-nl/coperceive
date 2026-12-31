@@ -42,6 +42,7 @@ pub mod slurm;
 pub mod slurm_adapter;
 pub mod ssh;
 pub mod state;
+pub mod studio_job;
 pub mod sweep_array;
 pub mod sweep_scores;
 pub mod test_seams;
