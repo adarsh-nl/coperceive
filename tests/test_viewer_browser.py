@@ -9304,16 +9304,59 @@ def studio_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     thread.join(timeout=10)
 
 
-def _studio(browser: Browser, url: str, *, setting: bool, editing: bool = False) -> _Session:
+def _studio(
+    browser: Browser,
+    url: str,
+    *,
+    setting: bool | None,
+    editing: bool = False,
+    desktop: bool = False,
+) -> _Session:
+    """The viewer with the setting on or off, or (None) as it is for somebody who never touched
+    it: in a browser page, or in the app's viewer window."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
     page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
-    state = {"annotation_editing": editing, "fault_studio": setting}
-    if setting or editing:
+    state = {"annotation_editing": editing}
+    if setting is not None:
+        state["fault_studio"] = setting
+    # A page that `coperceive serve` serves has no saved settings at all.
+    if setting is not None or editing:
         page.add_init_script(f"window.__COPERCEIVE_INITIAL_STATE__ = {json.dumps(state)};")
+    if desktop:
+        page.add_init_script(STUDIO_DESKTOP_JS)
     session = _Session(page, url)
     page.goto(f"{url}/#/viewer", wait_until="networkidle")
     session.wait_status(f"{SCENE_STUDIO} at 0 µs")
     return session
+
+
+# A model the list names, whatever plugins the test environment has.
+STUDIO_MODEL: dict[str, object] = {
+    "key": "default",
+    "title": "Test model",
+    "faults": "applied",
+    "reason": None,
+    "summary": "Faults can be applied to this model",
+    "repairs": [],
+}
+
+
+def _list_models(page: Page, *models: dict[str, object], error: str | None = None) -> None:
+    """Answer the page's question for the server's models with these, in one plugin, or with a
+    plugin that cannot be read for the reason ``error``."""
+    plugin: dict[str, object] = {"name": "fake", "error": error, "models": models}
+    listing: dict[str, object] = {
+        "format": "coperceive-fault-models",
+        "format_version": 1,
+        "plugins": [plugin] if models or error else [],
+        "repairs": [],
+    }
+    body = json.dumps(listing)
+
+    def answer(route: Route) -> None:
+        route.fulfill(status=200, content_type="application/json", body=body)
+
+    page.route(lambda url: url.endswith("/api/fault-studio/models"), answer)
 
 
 def _overlay(session: _Session) -> dict[str, Any]:
@@ -9393,7 +9436,7 @@ def _preview_after(session: _Session, action: Callable[[], None], has: str) -> d
     return cast(dict[str, Any], response.json())
 
 
-def test_the_fault_studio_is_there_only_with_its_setting_and_asks_nothing_until_shown(
+def test_the_fault_studio_is_there_unless_it_is_turned_off_and_asks_nothing_until_shown(
     browser: Browser, studio_url: str
 ) -> None:
     off = _studio(browser, studio_url, setting=False)
@@ -9403,15 +9446,102 @@ def test_the_fault_studio_is_there_only_with_its_setting_and_asks_nothing_until_
         assert off.errors == [], off.errors
     finally:
         off.page.close()
-    on = _studio(browser, studio_url, setting=True)
+    # Turned on, and as it is for somebody who never touched the setting.
+    for setting in (True, None):
+        on = _studio(browser, studio_url, setting=setting)
+        try:
+            toggle = on.page.get_by_role("switch", name="Show fault studio")
+            assert toggle.get_attribute("aria-checked") == "false"
+            on.page.wait_for_timeout(500)
+            assert not any("fault-" in url for url in on.requests), on.requests
+            _preview_after(on, toggle.click, "")
+            assert any("/api/fault-studio/models" in url for url in on.requests), on.requests
+            assert on.errors == [], on.errors
+        finally:
+            on.page.close()
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_the_fault_studio_says_what_an_empty_model_list_means(
+    browser: Browser, studio_url: str, desktop: bool
+) -> None:
+    """No model plugin beside the server, as in the packaged app: the panel says so, that the
+    preview works, and in the app where the model and the repair of a job are chosen. A page in
+    a browser has no main window and is not sent there."""
+    session = _studio(browser, studio_url, setting=True, desktop=desktop)
+    page = session.page
     try:
-        toggle = on.page.get_by_role("switch", name="Show fault studio")
-        assert toggle.get_attribute("aria-checked") == "false"
-        on.page.wait_for_timeout(500)
-        assert not any("fault-" in url for url in on.requests), on.requests
-        assert on.errors == [], on.errors
+        _list_models(page)
+        _preview_after(session, page.get_by_role("switch", name="Show fault studio").click, "")
+        body = page.locator(".fault-body")
+        none = "so there is no model to choose here. The preview needs none:"
+        session.wait_for(lambda: none in body.inner_text(), "the note under the empty list")
+        text = body.inner_text()
+        whose = "This app has no" if desktop else "The server of this page has no"
+        assert f"{whose} model plugin installed" in text
+        assert "Without a model there is no repair to choose here." in text
+        chosen = "Choose the model of a job or a sweep in the main window, from the cluster's list."
+        assert (chosen in text) is desktop
+        assert ("Type its name in the main window." in text) is desktop
+        assert "Choose a model: a repair method must read" not in text
+        assert body.get_by_label("Model", exact=True).locator("option").count() == 1
+        assert body.get_by_label("Repair", exact=True).is_disabled()
+        status = page.locator(".fault-studio [role=status]").first
+        session.wait_for(lambda: "What a model would be sent" in status.inner_text(), "a preview")
+        serious = cast(list[dict[str, Any]], _serious_axe(page, ".fault-body"))
+        assert serious == [], [(v["id"], [n["target"] for n in v["nodes"]]) for v in serious]
+        assert session.errors == [], session.errors
     finally:
-        on.page.close()
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("models", "error", "said"),
+    [
+        (
+            [],
+            "No module named 'missing'",
+            "The model plugin fake cannot be read: No module named 'missing'. Reinstall it beside "
+            "the server of this page. The preview works without a model.",
+        ),
+        (
+            [
+                {
+                    **STUDIO_MODEL,
+                    "faults": "refused",
+                    "reason": "It reads raw files.",
+                    "summary": "Faults cannot be applied to this model",
+                }
+            ],
+            None,
+            "Test model: Faults cannot be applied to this model. It reads raw files.",
+        ),
+    ],
+    ids=["unreadable", "refused"],
+)
+def test_the_fault_studio_says_why_no_listed_model_can_be_chosen(
+    browser: Browser,
+    studio_url: str,
+    models: list[dict[str, object]],
+    error: str | None,
+    said: str,
+) -> None:
+    """A plugin is there, but it cannot be read or faults cannot reach its model: the panel gives
+    that reason, not that no plugin is installed, and Repair asks for no choice of a model."""
+    session = _studio(browser, studio_url, setting=True)
+    page = session.page
+    try:
+        _list_models(page, *models, error=error)
+        _preview_after(session, page.get_by_role("switch", name="Show fault studio").click, "")
+        body = page.locator(".fault-body")
+        session.wait_for(lambda: said in body.inner_text(), "the reason under the list")
+        text = body.inner_text()
+        assert "no model plugin installed" not in text
+        assert "Without a model there is no repair to choose here." in text
+        assert "Choose a model: a repair method must read" not in text
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
 
 
 def test_the_fault_studio_previews_two_faults_a_seed_and_a_reset_as_the_route_answers(
@@ -9425,6 +9555,7 @@ def test_the_fault_studio_previews_two_faults_a_seed_and_a_reset_as_the_route_an
     session = _studio(browser, studio_url, setting=True)
     page = session.page
     try:
+        _list_models(page, STUDIO_MODEL)
         toggle = page.get_by_role("switch", name="Show fault studio")
 
         def turn_on() -> None:

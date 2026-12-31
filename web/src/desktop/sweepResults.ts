@@ -240,6 +240,20 @@ export function axisLabel(name: string): string {
   return axis ? `${axis.label} (${axis.unit})` : name;
 }
 
+/** The fields of the cells: the model, coperceive's in its order, those of single agents, the seed. */
+function fieldOrder(values: readonly Record<string, string>[]): string[] {
+  const order = ["model", ...SWEEP_AXES.map((axis) => axis.name)];
+  for (const row of values) {
+    for (const name of Object.keys(row)) if (name !== "seed" && !order.includes(name)) order.push(name);
+  }
+  return [...order, "seed"];
+}
+
+/** The fields that differ between the cells, in that order. */
+export function variedFields(values: readonly Record<string, string>[]): string[] {
+  return fieldOrder(values).filter((name) => new Set(values.map((row) => row[name] ?? "")).size > 1);
+}
+
 /**
  * The cells laid out by their model and fault values: the first of them that varies across
  * the cells (the model, the fields in coperceive's order, those of single agents, the seed)
@@ -250,12 +264,8 @@ export function axisLabel(name: string): string {
 export function sweepMatrix(cells: ArrayCell[]): SweepMatrix | null {
   const values = sweepValues(cells);
   if (values === null) return null;
-  const order = ["model", ...SWEEP_AXES.map((axis) => axis.name)];
-  for (const row of values) {
-    for (const name of Object.keys(row)) if (name !== "seed" && !order.includes(name)) order.push(name);
-  }
-  order.push("seed");
-  const varied = order.filter((name) => new Set(values.map((row) => row[name] ?? "")).size > 1);
+  const order = fieldOrder(values);
+  const varied = variedFields(values);
   const rowAxis = varied[0] ?? null;
   const columnAxis = varied[1] ?? null;
   const distinct = (name: string | null) => (name === null ? [""] : [...new Set(values.map((row) => row[name] ?? ""))]);

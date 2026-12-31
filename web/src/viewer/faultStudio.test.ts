@@ -21,9 +21,11 @@ import {
   lidarsOf,
   modelChoices,
   movePoints,
+  noModelTexts,
   poseMarks,
   repairChoices,
   sweepsToDraw,
+  unreadablePlugins,
   withAgent,
   withValue,
   type FaultModels,
@@ -187,6 +189,36 @@ test("the model and repair pickers list what the model route says", () => {
   assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, repairs: unsourced }), false);
   const unlisted = [{ ...MODELS.repairs[0]!, options: undefined }];
   assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, repairs: unlisted }), false);
+});
+
+test("without a model plugin the panel says so, and names the main window only in the app", () => {
+  const ego = "so there is no model to choose here. The preview needs none: it takes the first agent of the scene as the ego.";
+  assert.deepEqual(noModelTexts(true), {
+    list:
+      `This app has no model plugin installed beside it, ${ego} ` +
+      "Choose the model of a job or a sweep in the main window, from the cluster's list.",
+    repair: "Without a model there is no repair to choose here. Type its name in the main window.",
+  });
+  assert.deepEqual(noModelTexts(false), {
+    list: `The server of this page has no model plugin installed, ${ego}`,
+    repair: "Without a model there is no repair to choose here.",
+  });
+});
+
+test("a plugin that cannot be read is named with its reason, once per plugin", () => {
+  const broken = { name: "broken", error: "No module named 'missing'", models: [] };
+  const other = { name: "other", error: "The manifest has no models.", models: [] };
+  const after = "Reinstall it beside the server of this page. The preview works without a model.";
+  assert.deepEqual(unreadablePlugins({ ...MODELS, plugins: [...MODELS.plugins, broken, other] }), [
+    `The model plugin broken cannot be read: No module named 'missing'. ${after}`,
+    `The model plugin other cannot be read: The manifest has no models. ${after}`,
+  ]);
+  assert.deepEqual(unreadablePlugins(MODELS), []);
+  assert.deepEqual(unreadablePlugins(null), []);
+  // The reason is read, so a list whose plugin does not say whether it has one is refused.
+  const silent = { ...broken, error: undefined };
+  assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, plugins: [broken] }), true);
+  assert.equal(isFaultModels({ format: "coperceive-fault-models", ...MODELS, plugins: [silent] }), false);
 });
 
 function agent(id: string, change: Partial<PreviewAgent> = {}): PreviewAgent {

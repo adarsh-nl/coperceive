@@ -45,13 +45,13 @@ export type CurveRead = TrainingCurve | null | undefined;
 
 const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
 
-/** A place on the epoch axis with its value; null: not a finite number, undefined: none there. */
+/** A place on the horizontal axis with its value; null: no finite number, undefined: none there. */
 type Read = readonly [at: number, value: number | null | undefined];
 const trainValues = (curve: TrainingCurve) => curve.train.map((step): Read => [step.position, step.values[curve.value ?? ""]]);
 const validationValues = (curve: TrainingCurve) => curve.validation.map((point): Read => [point.epoch, point.value]);
 
 /** Unbroken runs of points, with a gap where a value was not a finite number. */
-function unbroken(points: readonly Read[]): ChartRun[] {
+export function unbroken(points: readonly Read[]): ChartRun[] {
   const runs: ChartPoint[][] = [[]];
   for (const [at, value] of points) {
     if (finite(value)) runs[runs.length - 1].push([at, value]);

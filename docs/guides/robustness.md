@@ -120,6 +120,14 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    ([Evaluation preset](../robustness.md#evaluation-preset)). Numbers have three decimals, or
    more when two different ones would look equal; **Show every digit** gives them as
    coperceive wrote them. The page ranks nothing: compare numbers of one metric only.
+   Under the matrix a chart draws the same metric against one fault field, with a line per
+   combination of the model and the other fields that vary. When several fields vary, **Fault
+   field on the horizontal axis** chooses one. With several seeds a point is their mean, the
+   mean `sweep.json` has in `aggregates`, and its bar goes from the lowest to the highest. A
+   point is drawn only when every seed has a number; the notes or the table name each that is
+   missing. Lines differ by dash and mark, not by colour. More than 8 lines are not drawn,
+   because they could not be told apart; another field on the horizontal axis may give fewer.
+   A table under the chart has the same points, also when the lines are too many to draw.
 7. **Open run** on a completed cell copies that cell's run from the server into the app's
    own predictions folder and opens it in the viewer on the sweep's scenes, as **Open
    predictions** does for a run in Run history. Only a completed cell can be opened, and

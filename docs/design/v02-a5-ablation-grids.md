@@ -598,7 +598,9 @@ runs beside the same sweep typed by hand.
 **What a cell says.** Its number with the metric; the criterion, threshold, classes, preset or
 config, limits on range and visibility and protocol stand once above the matrix, because they
 are the same for every cell. The score threshold is not among them: it sets precision and recall
-and does not change a mean average precision. No cell is marked best.
+and does not change a mean average precision. No cell is marked best. The chart under the matrix
+came later ([section 15 of the fault studio
+note](v02-b1-fault-studio.md#15-the-chart-and-the-studio-on-by-default-b1d2b)).
 
 ## a5g in detail
 
