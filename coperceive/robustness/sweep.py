@@ -601,6 +601,8 @@ class SweepOptions:
     plugin_python: Path | None = None
     # ``--repair``: every cell's faulted poses go through this method first.
     repair: RepairSelection | None = None
+    # ``--score-only``: refuse unless every cell has a complete run, so that no model runs.
+    score_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -673,6 +675,8 @@ def run_sweep(
     """Run every cell, evaluate it, and write ``<out>/sweep.json``. ``warn`` gets one line
     before the first cell when cells of a recorded job array are about to run here: their
     runs are not complete, or ``options.force`` writes them again."""
+    if options.score_only:
+        check_scorable(options)
     model = _prepare(options)
     _check_no_open_array(options)
     cells = options.grid.cells()
@@ -761,6 +765,49 @@ def _check_no_open_array(options: SweepOptions) -> None:
         raise SweepError(f"Nothing was scored. {error}") from None
 
 
+def check_scorable(options: SweepOptions) -> int:
+    """``--score-only``: refuse unless every cell has a complete run under ``--out``, so that
+    scoring never starts the model; returns the number of cells. A cell the recorded array does
+    not know is refused first, with what differs (``_check_recorded_array``)."""
+    if options.force:
+        raise SweepError(
+            "--score-only and --force cannot be used together: --force runs the model again for "
+            "every cell. Leave out --force to score the runs that are there."
+        )
+    model = _prepare(options)
+    _check_no_open_array(options)
+    cells = options.grid.cells()
+    _check_recorded_array(options, model, cells)
+    missing = _to_run(options, model, cells)
+    if missing:
+        cell, run_id = missing[0]
+        raise SweepError(
+            f"Nothing was scored. {len(missing)} of the {_count_label(len(cells), 'cell')} have "
+            f"no complete run under {options.out}, the first is cell {cell.index} ({run_id}), "
+            "and --score-only never runs the model. Wait until every task of the job array is "
+            "completed (coperceive robustness status) and score again. For a task that failed, "
+            "leave out --score-only and --slurm: the command then runs the model for the "
+            "missing cells on the machine it is started on."
+        )
+    return len(cells)
+
+
+def _to_run(
+    options: SweepOptions, model: ModelSpec, cells: Sequence[SweepCell]
+) -> list[tuple[SweepCell, str]]:
+    """The cells the model would run for, with their run ids: the test ``run_batch`` makes for
+    each scene, which it skips when its boxes are there, unless forced."""
+    directories = _scene_directories(options.scenes, options.scene_ids)
+    scene_ids = _selected(directories, options.scene_ids)
+    planned = [(cell, run_id_for(options, model, cell.spec)) for cell in cells]
+    return [
+        (cell, run_id)
+        for cell, run_id in planned
+        if options.force
+        or not all((options.out / run_id / name / BOXES_FILE).is_file() for name in scene_ids)
+    ]
+
+
 def _check_recorded_array(
     options: SweepOptions, model: ModelSpec, cells: Sequence[SweepCell]
 ) -> str | None:
@@ -777,16 +824,7 @@ def _check_recorded_array(
         validate_run_id(options.run_id)
     except SlurmError:
         return None  # no Slurm job, so no array, can have this run id
-    directories = _scene_directories(options.scenes, options.scene_ids)
-    scene_ids = _selected(directories, options.scene_ids)
-    planned = [(cell, run_id_for(options, model, cell.spec)) for cell in cells]
-    # The test run_batch makes for each scene: skipped when its boxes are there, unless forced.
-    to_run = [
-        (cell, run_id)
-        for cell, run_id in planned
-        if options.force
-        or not all((options.out / run_id / name / BOXES_FILE).is_file() for name in scene_ids)
-    ]
+    to_run = _to_run(options, model, cells)
     if not to_run:
         return None
     try:
@@ -1572,6 +1610,7 @@ __all__ = [
     "check_array_limit",
     "check_cell_limit",
     "check_not_submitted",
+    "check_scorable",
     "default_eval",
     "emit_slurm",
     "emit_slurm_files",

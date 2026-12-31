@@ -29,6 +29,7 @@ import CapsulePanel from "./CapsulePanel";
 import CapsuleRerunPanel from "./CapsuleRerunPanel";
 import { samePlanBlocker, samePlanOptions } from "./capsuleRerun";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { JobSpecDetails } from "./JobSpecDetails";
 import { openBundleViewer, pickBundleFile } from "./local";
 import {
   Facts,
@@ -397,20 +398,23 @@ export default function RunHistory() {
           serverName={serverName || "the server"}
           effect={`this sends the script below to the scheduler as one batch job named ${rerun.preview.job_name}, which writes into the run folder of job ${rerun.entry.job_id}`}
           details={
-            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-              <li>{submissionSummary(rerun.preview)}</li>
-              {runCodeFacts(rerun.preview.code).map((fact) => (
-                <li key={fact}>{fact}</li>
-              ))}
-              <li>
-                Same plan, same run folder: coperceive model run skips each scene that already has its boxes and runs the
-                missing ones, so a run that stopped part-way is completed (and scored, when the plan scores). If every
-                scene already has its boxes, model run stops with exit 1 (&quot;already has every selected scene&quot;)
-                and the job ends failed, after scoring the run again when the plan scores. For a new run in its own
-                folder, plan it again in New evaluation.
-              </li>
-              <li>The GPU request and node features are the plan's defaults, not ones set under Advanced at the first submit.</li>
-            </ul>
+            <>
+              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                <li>{submissionSummary(rerun.preview)}</li>
+                {runCodeFacts(rerun.preview.code).map((fact) => (
+                  <li key={fact}>{fact}</li>
+                ))}
+                <li>
+                  Same plan, same run folder: coperceive model run skips each scene that already has its boxes and runs the
+                  missing ones, so a run that stopped part-way is completed (and scored, when the plan scores). If every
+                  scene already has its boxes, model run stops with exit 1 (&quot;already has every selected scene&quot;)
+                  and the job ends failed, after scoring the run again when the plan scores. For a new run in its own
+                  folder, plan it again in New evaluation.
+                </li>
+                <li>The GPU request and node features are the plan's defaults, not ones set under Advanced at the first submit.</li>
+              </ul>
+              <JobSpecDetails preview={rerun.preview} />
+            </>
           }
           command={{ state: "ready", text: rerun.preview.script }}
           commandLabel="Job script"

@@ -1,0 +1,407 @@
+{
+ "about": [
+  "The app's reader of a sweep's scores (src-tauri/src/sweep_scores.rs) and the command line are held to this file.",
+  "document is a sweep.json with made-up numbers: two cells, two evaluation configs, a number that is null and two that are equal to three decimals. tests/test_sweep_score_job.py checks it against docs/spec/robustness-sweep.schema.json; the Rust tests read it.",
+  "protocols: the protocol line coperceive eval report prints for a config, which the app writes in the same words.",
+  "score_argv: the command that scores each case of tests/fixtures/plan_parity/sweep_array_cases.json, word for word as the app renders it. tests/test_sweep_array_app_parity.py runs it with a stand-in sbatch and compares the job with the one of the same sweep typed by hand."
+ ],
+ "run_ids": [
+  "sweep-1790000000-0123456789",
+  "sweep-1790000000-abcdef0123"
+ ],
+ "document": {
+  "format": "coperceive-robustness-sweep",
+  "format_version": 1,
+  "model": {
+   "plugin": "fake",
+   "model": "default",
+   "manifest": "/data/code/fake_model_plugin/model.yaml",
+   "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "dataset": {
+   "scenes_root": "/data/scenes/prepared",
+   "scene_ids": null
+  },
+  "eval": [
+   {
+    "name": "default",
+    "path": null,
+    "config": {
+     "criterion": "iou_bev",
+     "thresholds": [
+      0.5,
+      0.7
+     ],
+     "display_threshold": 0.5,
+     "class_thresholds": {},
+     "ignore_gt_visibility_below": null,
+     "max_range_m": null,
+     "score_threshold": 0.3,
+     "gt_class_map": {},
+     "ranking_scope": "per_frame",
+     "gt_scope": "connected_union",
+     "comm_range_m": 70.0
+    }
+   },
+   {
+    "name": "metres",
+    "path": "/data/code/metres.yaml",
+    "config": {
+     "criterion": "centre",
+     "thresholds": [
+      2.0
+     ],
+     "display_threshold": 2.0,
+     "class_thresholds": {},
+     "ignore_gt_visibility_below": 0.4,
+     "max_range_m": 50.0,
+     "score_threshold": 0.3,
+     "gt_class_map": {
+      "truck": "car"
+     },
+     "ranking_scope": "pooled",
+     "gt_scope": "ego_only",
+     "comm_range_m": 70.0
+    }
+   }
+  ],
+  "grid": {
+   "axes": [
+    {
+     "name": "pose_noise_xy",
+     "unit": "m",
+     "values": [
+      0.0,
+      1.5
+     ]
+    }
+   ],
+   "seeds": [
+    0
+   ],
+   "combinations": 2,
+   "cells": 2
+  },
+  "cells": [
+   {
+    "index": 0,
+    "run_id": "sweep-1790000000-0123456789",
+    "canonical": "pose_noise_xy=0,seed=0",
+    "spec": {
+     "seed": 0,
+     "latency_frames": null,
+     "latency_ms": null,
+     "packet_loss": null,
+     "pose_noise_xy": 0.0,
+     "pose_noise_yaw": null,
+     "max_agents": null,
+     "agent_dropout": null
+    },
+    "eval": {
+     "default": {
+      "criterion": "iou_bev",
+      "thresholds": [
+       0.5,
+       0.7
+      ],
+      "mAP": {
+       "mAP@0.5 all": 0.7123456789012345,
+       "mAP@0.7 all": 0.1
+      },
+      "mAP_display": {
+       "threshold": 0.5,
+       "field": "mAP@0.5 all",
+       "value": 0.7123456789012345
+      }
+     },
+     "metres": {
+      "criterion": "centre",
+      "thresholds": [
+       2.0
+      ],
+      "mAP": {
+       "mAP@2.0 all": 1.0
+      },
+      "mAP_display": {
+       "threshold": 2.0,
+       "field": "mAP@2.0 all",
+       "value": 1.0
+      }
+     }
+    }
+   },
+   {
+    "index": 1,
+    "run_id": "sweep-1790000000-abcdef0123",
+    "canonical": "pose_noise_xy=1.5,seed=0",
+    "spec": {
+     "seed": 0,
+     "latency_frames": null,
+     "latency_ms": null,
+     "packet_loss": null,
+     "pose_noise_xy": 1.5,
+     "pose_noise_yaw": null,
+     "max_agents": null,
+     "agent_dropout": null
+    },
+    "eval": {
+     "default": {
+      "criterion": "iou_bev",
+      "thresholds": [
+       0.5,
+       0.7
+      ],
+      "mAP": {
+       "mAP@0.5 all": 0.7124,
+       "mAP@0.7 all": null
+      },
+      "mAP_display": {
+       "threshold": 0.5,
+       "field": "mAP@0.5 all",
+       "value": 0.7124
+      }
+     },
+     "metres": {
+      "criterion": "centre",
+      "thresholds": [
+       2.0
+      ],
+      "mAP": {
+       "mAP@2.0 all": 0.30000000000000004
+      },
+      "mAP_display": {
+       "threshold": 2.0,
+       "field": "mAP@2.0 all",
+       "value": 0.30000000000000004
+      }
+     }
+    }
+   }
+  ],
+  "aggregates": [
+   {
+    "index": 0,
+    "spec": {
+     "seed": null,
+     "latency_frames": null,
+     "latency_ms": null,
+     "packet_loss": null,
+     "pose_noise_xy": 0.0,
+     "pose_noise_yaw": null,
+     "max_agents": null,
+     "agent_dropout": null
+    },
+    "eval": {
+     "default": {
+      "criterion": "iou_bev",
+      "thresholds": [
+       0.5,
+       0.7
+      ],
+      "mAP": {
+       "mAP@0.5 all": {
+        "mean": 0.7123456789012345,
+        "std": 0.0,
+        "n": 1
+       },
+       "mAP@0.7 all": {
+        "mean": 0.1,
+        "std": 0.0,
+        "n": 1
+       }
+      },
+      "mAP_display": {
+       "threshold": 0.5,
+       "field": "mAP@0.5 all",
+       "mean": 0.7123456789012345,
+       "std": 0.0,
+       "n": 1
+      }
+     },
+     "metres": {
+      "criterion": "centre",
+      "thresholds": [
+       2.0
+      ],
+      "mAP": {
+       "mAP@2.0 all": {
+        "mean": 1.0,
+        "std": 0.0,
+        "n": 1
+       }
+      },
+      "mAP_display": {
+       "threshold": 2.0,
+       "field": "mAP@2.0 all",
+       "mean": 1.0,
+       "std": 0.0,
+       "n": 1
+      }
+     }
+    }
+   },
+   {
+    "index": 1,
+    "spec": {
+     "seed": null,
+     "latency_frames": null,
+     "latency_ms": null,
+     "packet_loss": null,
+     "pose_noise_xy": 1.5,
+     "pose_noise_yaw": null,
+     "max_agents": null,
+     "agent_dropout": null
+    },
+    "eval": {
+     "default": {
+      "criterion": "iou_bev",
+      "thresholds": [
+       0.5,
+       0.7
+      ],
+      "mAP": {
+       "mAP@0.5 all": {
+        "mean": 0.7124,
+        "std": 0.0,
+        "n": 1
+       },
+       "mAP@0.7 all": {
+        "mean": null,
+        "std": null,
+        "n": 0
+       }
+      },
+      "mAP_display": {
+       "threshold": 0.5,
+       "field": "mAP@0.5 all",
+       "mean": 0.7124,
+       "std": 0.0,
+       "n": 1
+      }
+     },
+     "metres": {
+      "criterion": "centre",
+      "thresholds": [
+       2.0
+      ],
+      "mAP": {
+       "mAP@2.0 all": {
+        "mean": 0.30000000000000004,
+        "std": 0.0,
+        "n": 1
+       }
+      },
+      "mAP_display": {
+       "threshold": 2.0,
+       "field": "mAP@2.0 all",
+       "mean": 0.30000000000000004,
+       "std": 0.0,
+       "n": 1
+      }
+     }
+    }
+   }
+  ],
+  "charts": []
+ },
+ "protocols": [
+  {
+   "config": {},
+   "label": "legacy (pooled, ego-only)"
+  },
+  {
+   "config": {
+    "ranking_scope": "pooled",
+    "gt_scope": "ego_only",
+    "comm_range_m": 70.0
+   },
+   "label": "legacy (pooled, ego-only)"
+  },
+  {
+   "config": {
+    "ranking_scope": "per_frame",
+    "gt_scope": "connected_union",
+    "comm_range_m": 70.0
+   },
+   "label": "ranking per_frame, ground truth connected_union (70 m)"
+  },
+  {
+   "config": {
+    "ranking_scope": "pooled",
+    "gt_scope": "connected_union",
+    "comm_range_m": 42.5
+   },
+   "label": "ranking pooled, ground truth connected_union (42.5 m)"
+  },
+  {
+   "config": {
+    "ranking_scope": "per_frame",
+    "gt_scope": "ego_only",
+    "comm_range_m": 70.0
+   },
+   "label": "ranking per_frame, ground truth ego_only"
+  }
+ ],
+ "score_argv": {
+  "two_axes_one_seed": [
+   "/data/code/venv/bin/python",
+   "-m",
+   "coperceive",
+   "robustness",
+   "sweep",
+   "{\"latency_frames\":[0,1],\"pose_noise_xy\":[0,1.5],\"seeds\":[0]}",
+   "--manifest",
+   "/data/code/fake_model_plugin/model.yaml",
+   "--model",
+   "default",
+   "--scenes",
+   "/data/scenes/prepared",
+   "--plugin-python",
+   "/data/code/plugin-env/bin/python",
+   "--out",
+   "/data/results/sweeps/sweep-1790000000",
+   "--run-id",
+   "sweep-1790000000",
+   "--slurm",
+   "--score-only",
+   "--slurm-partition",
+   "gpu-a",
+   "--slurm-time",
+   "04:00:00",
+   "--submit"
+  ],
+  "hostile_values": [
+   "/data/code/venv/bin/python",
+   "-m",
+   "coperceive",
+   "robustness",
+   "sweep",
+   "{\"max_agents\":[2,3],\"seeds\":[0,1]}",
+   "--manifest",
+   "/data/code/fake_model_plugin/model.yaml",
+   "--model",
+   "default",
+   "--scenes",
+   "/data/scenes/te st/it's $x",
+   "--scene-ids",
+   "coop",
+   "--raw-root",
+   "/data/raw/r aw",
+   "--option",
+   "misbehave=-x it's \"q\" $HOME `id` \u00fc",
+   "--option",
+   "extra=true",
+   "--out",
+   "/data/results/sweeps/sweep-1790000001",
+   "--run-id",
+   "sweep-1790000001",
+   "--slurm",
+   "--score-only",
+   "--slurm-partition",
+   "gpu-a",
+   "--slurm-time",
+   "04:00:00",
+   "--submit"
+  ]
+ }
+}

@@ -110,7 +110,7 @@ coperceive export paper --run my-run --predictions /path/to/predictions \
   --capsules --capsule-base-url https://example.org/my-paper --out paper.zip
 ```
 
-- `--allow-no-job-spec` is for a run made without `--slurm`, as `my-run` was: its capsule describes the run and holds no job. Leave it out for a run planned with `--slurm`.
+- `--allow-no-job-spec` is for a run made without `--slurm`, as `my-run` was: its capsule describes the run and holds no job. Leave it out for a run planned with `--slurm` or submitted by the desktop app, unless the app said that it wrote no job spec.
 - Imported predictions, such as `det-v1`, cannot have a capsule. Leave out `--capsule` and `--allow-no-job-spec`: the command then writes the run's version 1 repro card to the same file, and the export packs it and labels it as one.
 - Each row of the metrics table, and each run's column of a comparison, then shows its capsule's id. The legend under the table names the file in the zip and its SHA-256.
 - With an address the ids are links to `<address>/capsules/<file>`. Load `hyperref` in the paper and publish the zip's `capsules` folder at that address. A capsule names your job's settings, such as the partition, so read it first. Leave the address out for plain ids.

@@ -186,8 +186,9 @@ const CAPSULE_TOO_OLD: &str = "The cluster's coperceive cannot build a capsule f
 /// The argv of `coperceive repro export --capsule` for a built-in plan, run with the
 /// profile's coperceive command as `model list --json` is. The scenes, the predictions root
 /// and the checkpoint are the ones the run was given (`--scenes`, the plan's output folder and
-/// its `--option checkpoint=`). The app writes no job spec, so `--allow-no-job-spec` lets the
-/// exporter describe the run with `job` null. `time_limit` comes from the page (sacct's limit in
+/// its `--option checkpoint=`). This is the command for a run without a job spec (an earlier
+/// app submitted it, or its plan could have none): `--allow-no-job-spec` lets the exporter
+/// describe the run with `job` null ([`run_capsule_argv`] is the other case). `time_limit` comes from the page (sacct's limit in
 /// Run history, the submitted walltime in Job watch); it is passed only when it is a Slurm
 /// duration, and always in sacct's form (`card_time_limit`), so one run gets one capsule
 /// from either place.
@@ -268,7 +269,7 @@ fn is_slurm_duration(text: &str) -> bool {
 /// (`240`, `4:00:00`) and sacct's `04:00:00` are the same limit, so they give the same card
 /// and the same id. `None` for anything that is not a Slurm duration, and for zero, which Slurm
 /// reads as no limit.
-fn card_time_limit(text: &str) -> Option<String> {
+pub(crate) fn card_time_limit(text: &str) -> Option<String> {
     let text = text.trim();
     if !is_slurm_duration(text) {
         return None;
@@ -288,6 +289,27 @@ fn card_time_limit(text: &str) -> Option<String> {
     })
 }
 
+/// [`capsule_argv`] for the run as it is on the cluster: a run whose job spec is there gets a
+/// capsule that records its job, so neither `--allow-no-job-spec` nor a time limit is passed
+/// (the exporter takes the limit from the spec). When the check cannot be made the flag
+/// stays: it changes nothing for a run that has a job spec.
+fn run_capsule_argv(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    plan: &RunPlan,
+    time_limit: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let has_spec = runner
+        .run(&crate::job_spec::has_spec_script(plan), READ_TIMEOUT, None)
+        .is_ok_and(|found| found.success && found.stdout.lines().any(|line| line.trim() == "JOB_SPEC=1"));
+    if !has_spec {
+        return capsule_argv(profile, plan, time_limit);
+    }
+    let mut argv = capsule_argv(profile, plan, None)?;
+    argv.retain(|word| word != "--allow-no-job-spec");
+    Ok(argv)
+}
+
 /// Reads the saved plan and says what "Show capsule" will do, without running it.
 pub fn capsule_command(
     runner: &dyn RemoteRunner,
@@ -302,7 +324,7 @@ pub fn capsule_command(
             command: None,
         });
     }
-    let argv = capsule_argv(profile, &plan, time_limit)?;
+    let argv = run_capsule_argv(runner, profile, &plan, time_limit)?;
     Ok(CapsuleCommand {
         builtin: true,
         command: Some(quote_remote_argv(&argv)),
@@ -319,11 +341,11 @@ pub fn capsule_from_cluster(
     confirmed: &str,
 ) -> Result<CapsulePreview, String> {
     let plan = load_saved_plan(runner, profile, plan_id)?;
-    let command = quote_remote_argv(&capsule_argv(profile, &plan, time_limit)?);
+    let command = quote_remote_argv(&run_capsule_argv(runner, profile, &plan, time_limit)?);
     if command != confirmed {
         return Err(
             "The command that builds the capsule changed after it was shown (the saved plan or \
-             the server profile was edited). Nothing was run. Choose Show capsule again to see \
+             the server profile was edited, or the run's job spec came or went). Nothing was run. Choose Show capsule again to see \
              the new command."
                 .to_string(),
         );
@@ -945,6 +967,41 @@ mod tests {
             1,
             "a command that is not the one shown never runs"
         );
+    }
+
+    /// A run whose job spec is on the cluster gets the command without the flag that allows a
+    /// missing one, and without a time limit (the job records it). A spec that appears between
+    /// the two steps makes the confirmed command another one, and nothing runs.
+    #[test]
+    fn a_run_with_its_job_spec_gets_a_command_that_records_the_job() {
+        let case = &vectors()[0];
+        let (profile, plan) = case_plan(case);
+        let (id, limit) = (plan.id.as_str(), Some("01:00:00"));
+        let old_line = case["expect"]["line"].as_str().unwrap();
+        let answer = format!("Welcome\nJOB_SPEC=1\n{CAPSULE_TEXT}");
+        let runner = CapsuleRunner::new(&plan, true, &answer, "");
+        let line = capsule_command(&runner, &profile, id, limit).unwrap().command.unwrap();
+        let expected = quote_remote_argv(
+            &capsule_argv(&profile, &plan, None)
+                .unwrap()
+                .into_iter()
+                .filter(|word| word != "--allow-no-job-spec")
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(line, expected);
+        assert!(!line.contains("--allow-no-job-spec") && !line.contains("--time-limit"), "{line}");
+        assert_eq!(runner.exports(), 0, "showing the command runs nothing");
+        let asked = runner.calls.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            asked.ends_with(&format!(" sh {}/.slurm/{id}.job.json", plan.output_dir)),
+            "one read-only check, of the file the exporter reads: {asked}"
+        );
+        let error = capsule_from_cluster(&runner, &profile, id, limit, old_line).unwrap_err();
+        assert!(error.contains("job spec came or went"), "{error}");
+        assert_eq!(runner.exports(), 0);
+        // It was the command shown: it runs once (this runner's answer is no capsule).
+        assert!(capsule_from_cluster(&runner, &profile, id, limit, &line).is_err());
+        assert_eq!(runner.exports(), 1);
     }
 
     #[test]

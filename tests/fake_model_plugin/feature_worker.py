@@ -15,6 +15,9 @@ it act against the parent, for the tests of what the parent refuses:
 - ``overspend``: ignores the byte budget it was given;
 - ``fail``: answers every frame from 100,000 us on with an error (the scene then fails).
 
+One value is no fault: ``weights`` runs the stand-in whose fusion weighs its agents, so the
+frames also have fusion weights.
+
 Under ``transmit-model.yaml`` it also takes the plugin's ``transmit_bits`` option and drives
 its ``opencood_transmit.TransmitSession``; there ``misbehave`` can be
 
@@ -54,6 +57,7 @@ def _load(name: str, path: Path) -> Any:
 
 
 fakes = _load("feature_fakes", HERE / "feature_fakes.py")
+_load("opencood_weights", PLUGIN / "opencood_weights.py")  # opencood_features imports it
 features = _load("opencood_features", PLUGIN / "opencood_features.py")
 transmit = _load("opencood_transmit", PLUGIN / "opencood_transmit.py")
 
@@ -97,6 +101,8 @@ class Worker:
             kind = message.get("type")
             if kind == "configure":
                 self.config = message
+                if message["options"].get("misbehave") == "weights":
+                    self.engine = fakes.FakeEngine(fakes.PointPillarIntermediate(attention=True))
                 configured: dict[str, Any] = {"type": "configured", "scene_id": message["scene_id"]}
                 self.transmit.configure(message["options"].get("transmit_bits", 0), self.engine)
                 capture = self.capture.configure(message, self.engine, MODEL)
