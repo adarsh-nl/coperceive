@@ -88,8 +88,8 @@ back to `cooperative_label_path`.
   T_lidar_to_novatel`.
 - **Infrastructure pose:** `T_world_from_virtuallidar =
   T_virtuallidar_to_world`.
-- **LiDAR:** one PCD per side per frame (`x y z` + RGB); intensity is filled
-  with `0.0` because no intensity field is published.
+- **LiDAR:** one PCD per side per frame; `x y z` are read. Intensity is not read
+  and is filled with `0.0` ([DAIR-8](../geometry/conventions.md#dair-8)).
 - **Cameras:** one image per side; the adapter exposes LiDAR point clouds and
   world boxes first. Camera intrinsics/extrinsics are kept for a later
   viewer-image pass.

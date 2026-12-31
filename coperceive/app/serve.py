@@ -100,6 +100,8 @@ def run(
         lease=None if heartbeat_file is None else ViewerLease(heartbeat_file),
         # The converted topics of `coperceive ros2 live`, which starts this server itself.
         live=live,
+        # An address that other computers can reach: the app then takes no folder from a page.
+        network=host not in ("127.0.0.1", "localhost", "::1"),
     )
     if port_file is None:
         uvicorn.run(app, host=host, port=port, root_path=root_path)

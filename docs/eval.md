@@ -353,6 +353,8 @@ The command depends on the run, as the exporter's rules do, and the fold shows t
 
 For the run of an opened [result bundle](guides/bundles.md) it reads the bundle's `repro/card.json`. The file is checked as `repro check FILE` checks it, without `--predictions`: a link, a file over 4 MiB, a repro card of a version other than 1 and 2, a file that fails the check, and the capsule or version 1 card of another run are refused with the reason. The scores shown are the file's own; the viewer does not compare them with the run's current scores, so after you score a run again, run `coperceive repro check FILE --predictions PREDICTIONS --run-id RUN` to compare them, or export the capsule again. See [Capsule](viewer.md#capsule) in the viewer's page.
 
+For a run on a cluster that you open with **Open predictions**, write the file on the cluster, into the run's folder there, and choose **Open predictions** again: the app copies it with the run. Each copy replaces the capsule on this computer, or removes it when the cluster has none, so one written only on this computer is lost.
+
 ### Run a capsule's job again
 
 `coperceive repro rerun` writes the job script of a capsule's run again, on your cluster, and submits it only when you add `--submit`. (`coperceive export rerun` is unrelated: it writes a recording for the Rerun viewer.) The capsule names its paths but never stores them, so you say where each one is with `--bind NAME=PATH`:

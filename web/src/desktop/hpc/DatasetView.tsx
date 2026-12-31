@@ -144,7 +144,7 @@ function firstLine(text: string): string {
   return text.split("\n")[0] ?? text;
 }
 
-function stateExplanation(row: SceneRow, server: string): string {
+function stateExplanation(row: SceneRow, server: string, adapter: string | null | undefined): string {
   switch (row.state) {
     case "ready":
       return `${row.images === "previews" ? "Prepared with camera previews." : row.images === "originals" ? "Prepared; camera images are read from the originals." : "Prepared."} Opens in the viewer over SSH from ${server}; no job runs.`;
@@ -153,7 +153,7 @@ function stateExplanation(row: SceneRow, server: string): string {
     case "queued":
       return row.jobId ? `Waiting for prepare job ${row.jobId} to reach this scene.` : "Waiting for its prepare job to reach this scene.";
     case "stale":
-      return staleExplanation(row.reason);
+      return staleExplanation(row.reason, adapter);
     case "failed":
       return row.reason ?? "The prepare step failed.";
     default:
@@ -1794,7 +1794,7 @@ export default function DatasetView({
                 <span style={{ width: `${Math.min(100, selected.progress)}%` }} />
               </span>
             ) : null}
-            <span className="dv-explain">{stateExplanation(selected, profile.profile.name)}</span>
+            <span className="dv-explain">{stateExplanation(selected, profile.profile.name, indexDoc?.adapter || dataset.adapter)}</span>
             {(() => {
               const action = rowAction(selected);
               if (!action) return null;

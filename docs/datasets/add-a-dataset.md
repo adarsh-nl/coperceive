@@ -163,7 +163,11 @@ Reading it top to bottom:
   centre by half the height. `yaw_only` is a single angle about one axis.
 - `lidar` is headerless float32 with a stride. `ply` and `pcd` take a
   `fields` map instead. A source with no intensity says
-  `intensity: {fill: 0.0, reason: "..."}`; it is never filled silently.
+  `intensity: {fill: 0.0, reason: "..."}`; it is never filled silently. A `pcd`
+  that packs its intensity into a colour says
+  `intensity: {field: rgb, channel: red}` (OPV2V, V2XSet and V2V4Real): `channel`
+  is `red`, `green` or `blue` of the four-byte field, and its value, 0 to 255, is
+  divided by 255. A file without the field is an error, never a fill.
 
 ## 3. Check it
 

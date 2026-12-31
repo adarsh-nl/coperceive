@@ -19,6 +19,8 @@ BUILTIN_RECORD = ("json_record", "yaml_record")
 BUILTIN_TABLE = ("json_table", "csv_rows")
 BUILTIN_TEXT = ("text_rows",)
 BUILTIN_LIDAR = ("ply", "pcd", "bin_f32")
+# The channels of a colour packed as 0xRRGGBB, high byte first (the ``pcd`` reader).
+COLOUR_CHANNELS = ("red", "green", "blue")
 
 _cache: dict[str, dict[str, Callable[..., object]]] | None = None
 

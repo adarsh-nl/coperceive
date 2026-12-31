@@ -7,7 +7,8 @@ relative name, into a new folder with a small manifest. The raw boxes are first 
 with the prepared scene's, so an edit can only reach the box it was made for. Before the
 folder gets its name, the written files are read back with the same adapter and compared
 with the patched boxes. What a format cannot hold is refused, or with ``leave_out`` left out
-and listed. ``label_formats`` knows the formats.
+and listed. :func:`check_labels` gives the same result and refusals before anything is
+written. ``label_formats`` knows the formats.
 """
 
 from __future__ import annotations
@@ -143,6 +144,16 @@ class _File:
         return any(slot.old is None or slot.new is None or slot.changed for slot in self.slots)
 
 
+@dataclass(frozen=True)
+class _Ready:
+    """An export before its first write: the result, the files by name, and the check that a
+    folder that holds them reads back as the patched boxes."""
+
+    result: LabelExport
+    files: dict[str, bytes]
+    check: Callable[[Path], None]
+
+
 def export_labels(
     scene_folder: Path,
     patch: Patch,
@@ -161,6 +172,28 @@ def export_labels(
     :class:`PatchError` and leaves no folder ``out`` when anything does not fit; with
     ``leave_out`` what the format cannot hold is left out and listed in the result instead.
     """
+    ready = _prepare(scene_folder, patch, raw_root, out, patch_sha256, params or {}, leave_out)
+    text = json.dumps(ready.result.to_json(), indent=2, ensure_ascii=False) + "\n"
+    _publish(out, ready.files, text, ready.check)
+    return ready.result
+
+
+def check_labels(
+    scene_folder: Path,
+    patch: Patch,
+    raw_root: Path,
+    out: Path,
+    *,
+    patch_sha256: str,
+    params: Mapping[str, str] | None = None,
+) -> LabelExport:
+    """The result :func:`export_labels` with ``leave_out`` would have now. Nothing is written;
+    what it refuses before its first write is refused here with the same words."""
+    return _prepare(scene_folder, patch, raw_root, out, patch_sha256, params or {}, True).result
+
+
+def label_dataset(scene_folder: Path) -> str:
+    """The dataset a prepared scene is from, refused when its label format cannot be written."""
     dataset = adapter_name(scene_folder)
     if dataset not in LABEL_FORMATS:
         origin = "does not record" if dataset is None else f"is from {dataset!r}, not from"
@@ -169,12 +202,26 @@ def export_labels(
             f"be written ({', '.join(LABEL_FORMATS)}). `coperceive patches apply` writes a "
             "corrected prepared scene for any dataset."
         )
+    return dataset
+
+
+def _prepare(
+    scene_folder: Path,
+    patch: Patch,
+    raw_root: Path,
+    out: Path,
+    patch_sha256: str,
+    params: Mapping[str, str],
+    leave_out: bool,
+) -> _Ready:
+    """Everything :func:`export_labels` does before it writes."""
+    dataset = label_dataset(scene_folder)
     if not raw_root.is_dir():
         raise PatchError(f"{raw_root} is not a folder. Point --raw at the raw dataset.")
     check_new_folder(scene_folder, raw_root, out)
     scene = read_scene(scene_folder, points=False)
     patched, keys = apply_patch_with_keys(scene, patch)
-    known = _params(dataset, scene, params or {})
+    known = _params(dataset, scene, params)
     source = cast(_LabelSource, resolve_adapter(dataset))
     try:
         labels = source.labels(raw_root, scene.scene_id, known)
@@ -228,7 +275,6 @@ def export_labels(
         fields_emptied=tuple(sorted({name for file in files for name in file.editor.emptied})),
         keyframe_marks_not_written=len(patched.keyframes),
     )
-    text = json.dumps(result.to_json(), indent=2, ensure_ascii=False) + "\n"
 
     def check(folder: Path) -> None:
         try:
@@ -237,22 +283,27 @@ def export_labels(
             raise PatchError(f"the written labels cannot be read back ({error})") from None
         _read_back(files, back, ids=LABEL_FORMATS[dataset].holds_ids)
 
-    _publish(out, written, text, check)
-    return result
+    return _Ready(result, written, check)
 
 
-def _params(dataset: str, scene: Scene, given: Mapping[str, str]) -> dict[str, str]:
-    """The adapter's parameters: as given, else as the scene's agents record them."""
+def label_params(dataset: str, scene: Scene) -> dict[str, str | None]:
+    """The names of the adapter's parameters, each with the value the scene's agents record."""
     if dataset in ("generic", "dair-v2x-c"):
         names = () if dataset == "generic" else ("split",)
     else:
         names = tuple(load_manifest(builtin_manifest_path(dataset)).params)
+    recorded = dict(scene.agents[0].platform) if scene.agents else {}
+    return {name: recorded.get(name) for name in names}
+
+
+def _params(dataset: str, scene: Scene, given: Mapping[str, str]) -> dict[str, str]:
+    """The adapter's parameters: as given, else as the scene's agents record them."""
+    names = label_params(dataset, scene)
     unknown = sorted(set(given) - set(names))
     if unknown:
         allowed = f"its parameters: {', '.join(names)}" if names else "it has none"
         raise PatchError(f"{dataset} has no parameter {unknown[0]!r} ({allowed}).")
-    recorded = dict(scene.agents[0].platform) if scene.agents else {}
-    found = {name: given.get(name, recorded.get(name)) for name in names}
+    found = {name: given.get(name, recorded) for name, recorded in names.items()}
     missing = [name for name, value in found.items() if value is None]
     if missing:
         raise PatchError(
