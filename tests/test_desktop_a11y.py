@@ -1494,6 +1494,220 @@ def test_sweeps_per_agent_cells_open_from_the_task_table(desktop_server_url: str
             browser.close()
 
 
+# The same page with a plugin of three models; a sweep over two of them is a grid.
+GRID_INIT_JS = r"""
+(() => {
+  const manifest = "/data/code/fake_model_plugin/grid-model.yaml";
+  const model = (title, dataset, fusion) => ({
+    gpu: true, options: ["checkpoint"],
+    zoo: { title, dataset, fusion, method: fusion, modalities: ["lidar"] },
+  });
+  const entry = {
+    id: "builtin:fake", name: "fake", description: "", source: "builtin", spec: null,
+    registration_path: null, plugin_manifest: manifest,
+    builtin: { name: "fake", manifest, error: null, modules: [], models: {
+      late: model("Late fusion", "opv2v", "late"),
+      early: model("Early fusion", "opv2v", "early"),
+      other: model("Another dataset", "griffin", "late"),
+    } },
+  };
+  const out = "/data/results/sweeps/grid-1790000000";
+  const sha = "ab".repeat(32);
+  const command = (submit, hash) =>
+    'coperceive experiment grid \'{"format":"coperceive-experiment-grid"}\' --bind out=' + out +
+    (submit ? " --submit --yes --files-sha256 " + hash : "");
+  const cells = ["late", "early"].flatMap((key, row) => ["0", "0.5"].map((noise, column) => ({
+    index: row * 2 + column,
+    run_id: "grid-1790000000-00000000000" + (row * 2 + column),
+    argv: ["--model=" + key, "--perturb=pose_noise_xy=" + noise + ",seed=0"],
+  })));
+  const plan = (jobId, hash) => ({
+    command: command(jobId !== null, hash), out,
+    limits: {
+      lines: [
+        "array job model-fake-grid-1790000000: 4 cells, at most 1 running at once",
+        "time limit per task: 00:20:00",
+        "upper bound: 1.34 GPU hours (4 tasks x 00:20:00 x 1 GPU); a task that ends " +
+          "earlier uses less",
+      ],
+      job_name: "model-fake-grid-1790000000", tasks: 4, at_once: 1,
+      time_limit: "00:20:00", bound: "1.34 GPU hours",
+    },
+    script: "#!/bin/bash\n#SBATCH --array=0-3%1\n", task_map: "coperceive-array-tasks 2\n",
+    cells, job_id: jobId, warnings: [], files_sha256: sha,
+  });
+  window.__gridScores = null;
+  window.__rerunCalls = [];
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    window.__rerunCalls.push({ cmd, args });
+    if (cmd === "list_pipeline_options") return [entry];
+    if (cmd === "sweep_array_command") return command(args.submit, args.request.files_sha256);
+    if (cmd === "sweep_array_write") return plan(null);
+    if (cmd === "sweep_array_submit") return plan("4242", args.request.files_sha256);
+    if (cmd === "sweep_scores") return { scores: window.__gridScores, problem: null, job: null };
+    if (cmd === "sweep_score_command") {
+      const collect = "coperceive experiment grid-scores --out " + out;
+      return { command: collect, partition: "", time_limit: "" };
+    }
+    if (cmd === "sweep_score_submit") {
+      window.__gridScores = window.__gridScoresNext;
+      return "";
+    }
+    if (cmd === "sweep_array_status") {
+      const states = ["completed", "running", "completed", "pending"];
+      const tasks = states.map((state, index) => ({ index, state, reported: state }));
+      return { job_id: "4242", tasks, unanswered: [] };
+    }
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+def test_sweeps_compare_models_by_keyboard(desktop_server_url: str) -> None:
+    """Sweeps over models: a model can be ticked only once its checkpoint is named, and says
+    so; two models by two values are written, then submitted with the hash of the files shown
+    and every cell in the dialog, whose focus is on Cancel both times; the matrix has the
+    model as its rows; the scores of the finished cells are collected by a confirmed command
+    that submits no job, and a cell without one says why. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    metric = {
+        "eval": "default",
+        "path": None,
+        "field": "mAP@0.5 all",
+        "threshold": 0.5,
+        "headline": True,
+        "max_range_m": None,
+        "min_visibility": None,
+        "classes_renamed": False,
+        "criterion": "iou_bev",
+        "protocol": "ranking per_frame, ground truth connected_union (70 m)",
+        "class_thresholds": False,
+    }
+    reason = "it has no run yet"
+    scored = {
+        "metrics": [metric],
+        "preset": None,
+        "cells": [[0.75], [None], [0.5], [None]],
+        "unscored": [None, reason, None, reason],
+    }
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(GRID_INIT_JS)
+        ctx.add_init_script(f"window.__gridScoresNext = {json.dumps(scored)};")
+        page = ctx.new_page()
+        dialog = page.get_by_role("alertdialog")
+
+        def opened(button: str) -> str:
+            """The dialog the button opens by keyboard, with the focus on Cancel."""
+            page.get_by_role("button", name=button).focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            return dialog.inner_text()
+
+        def confirm(button: str) -> None:
+            page.keyboard.press("Tab")
+            assert _active(page) == button
+            page.keyboard.press("Enter")
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            page.get_by_role("button", name="Read the cluster's models").click()
+            page.get_by_label("Plugin", exact=True).select_option(
+                value="/data/code/fake_model_plugin/grid-model.yaml"
+            )
+            page.get_by_role("checkbox", name="Compare several models").focus()
+            page.keyboard.press("Space")
+            models = page.get_by_role("group", name="Models to compare")
+            models.wait_for(timeout=5000)
+            assert page.get_by_label("Model", exact=True).count() == 0
+            models.get_by_label("Trained on").select_option(label="opv2v")
+            assert models.get_by_role("checkbox").count() == 2
+            late = models.get_by_role("checkbox", name="Late fusion (late)")
+            assert late.is_disabled()
+            assert models.inner_text().count("Name its checkpoint file to choose it.") == 2
+            for key, title in (("late", "Late fusion (late)"), ("early", "Early fusion (early)")):
+                file = models.get_by_label(f"Checkpoint of {key}", exact=True)
+                file.fill(f"/data/code/ckpt/{key}.zip")
+                box = models.get_by_role("checkbox", name=title)
+                box.focus()
+                page.keyboard.press("Space")
+                assert box.is_checked()
+            page.get_by_label("Prepared scenes folder", exact=True).fill("/data/scenes/prepared")
+            page.get_by_role("status").filter(has_text="2 cells, run id grid-").wait_for(
+                timeout=5000
+            )
+            page.get_by_label("Pose noise (x, y) (m)", exact=True).fill("0, 0.5")
+            page.get_by_role("status").filter(has_text="4 cells, run id grid-").wait_for(
+                timeout=5000
+            )
+
+            shown = "--bind out=/data/results/sweeps/grid-1790000000"
+            assert shown in opened("Write job array…")
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert _calls(page, "sweep_array_write") == []
+            opened("Write job array…")
+            confirm("Write job array")
+            page.get_by_role("region", name="Job array").wait_for(timeout=5000)
+            (sent,) = _calls(page, "sweep_array_write")
+            request = sent["args"]["request"]
+            assert re.fullmatch(r"grid-\d+", request["run_id"])
+            assert (request["plugin"], request["model"]) == ("fake", "late")
+            assert request["models"] == [
+                {"key": key, "checkpoint": f"/data/code/ckpt/{key}.zip"}
+                for key in ("late", "early")
+            ]
+
+            details = opened("Submit job array…")
+            assert "1.34 GPU hours" in details
+            assert f"--submit --yes --files-sha256 {'ab' * 32}" in details
+            for index, argv in enumerate(("late", "late", "early", "early")):
+                assert f"--model={argv}" in details
+                assert f"grid-1790000000-00000000000{index}" in details
+            confirm("Submit job array")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            (submitted,) = _calls(page, "sweep_array_submit")
+            assert submitted["args"]["request"] == {**request, "files_sha256": "ab" * 32}
+            followed = page.get_by_role("region", name="Job array 4242")
+            assert followed.locator("code").inner_text() == (
+                "coperceive experiment grid-status --out /data/results/sweeps/grid-1790000000"
+                " --run-id grid-1790000000"
+            )
+            matrix = followed.get_by_role("table", name="Results matrix")
+            caption = "Rows: Model. Columns: Pose noise (x, y) (m)."
+            assert matrix.locator("caption").inner_text() == caption
+            assert matrix.get_by_role("rowheader").all_inner_texts() == ["late", "early"]
+
+            followed.get_by_role("button", name="Refresh task states").focus()
+            page.keyboard.press("Enter")
+            scores = followed.get_by_role("status", name="Scores")
+            scores.get_by_text("the scores are not collected yet").wait_for(timeout=5000)
+            text = opened("Collect the scores…")
+            assert "coperceive experiment grid-scores --out" in text and "submits no job" in text
+            confirm("Collect scores")
+            scores.get_by_text("Scores read for 2 of 4 cells: 1 metric.").wait_for(timeout=5000)
+            assert "mAP@0.5 0.750" in matrix.inner_text()
+            assert matrix.inner_text().count(f"No score when they were collected: {reason}") == 2
+            # The other two cells have not finished, so there is nothing more to collect.
+            assert followed.get_by_role("button", name="Collect the scores…").count() == 0
+            _no_axe_violations(page)
+        finally:
+            ctx.close()
+            browser.close()
+
+
 # A server that writes and submits a training; `window.__trainingServer` says how its job and
 # its run folder stand ("queued", "running", "lost", "stopped" before its run folder, "failed",
 # "trained"), and `window.__trainingSteps` how many steps its curve has.

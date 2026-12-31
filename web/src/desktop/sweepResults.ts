@@ -11,7 +11,7 @@
  */
 import { isTauriEnvironment } from "./clusterDatasets";
 import type { ImportedPredictions } from "./runPlan";
-import { SWEEP_AXES, type ArrayCell, type SweepArrayPlan, type SweepArrayRequest } from "./sweepArrayPlan";
+import { SWEEP_AXES, isGridId, type ArrayCell, type SweepArrayPlan, type SweepArrayRequest } from "./sweepArrayPlan";
 
 /** The shared job states (`JobState` in coperceive/hpc/scheduler.py and in the app). */
 export type TaskStateName = "pending" | "running" | "completed" | "failed" | "cancelled" | "unknown";
@@ -89,6 +89,12 @@ export interface OpenedSweepCell {
 export function openedCellNote(opened: OpenedSweepCell): string {
   const shown = `Opened run ${opened.run.run_id} in the viewer.`;
   if (opened.scored) return `${shown} Its failure groups are in the viewer's Failures section.`;
+  if (isGridId(opened.run.run_id)) {
+    return (
+      `${shown} It has no scores, so the viewer's Failures section has no failure groups for it. A task of a ` +
+      "sweep over models scores its run itself: the task's log in ~/logs on the server says why it did not."
+    );
+  }
   return (
     `${shown} This run is not scored yet, so the viewer's Failures section has no failure groups for it. ` +
     "To score the cells, choose Score the cells… once every task has completed, or run the sweep command " +
@@ -98,14 +104,18 @@ export function openedCellNote(opened: OpenedSweepCell): string {
 
 /**
  * A cell's fault values from its `--perturb=` argument as coperceive wrote it
- * (`latency_frames=0,pose_noise_xy=0.5,seed=0`). Only read, never written: the text has one
- * producer, coperceive's fault spec. Null when the cell has no such argument or its text is
- * in another form (the JSON form of per-agent faults): the matrix is then not drawn.
+ * (`latency_frames=0,pose_noise_xy=0.5,seed=0`), and its model from `--model=`, which only a
+ * sweep over models has. Only read, never written: the text has one producer, coperceive's
+ * fault spec. Null when the cell has neither argument or its text is in another form (the
+ * JSON form of per-agent faults): the matrix is then not drawn.
  */
 export function cellValues(cell: ArrayCell): Record<string, string> | null {
   const words = cell.argv.filter((argument) => argument.startsWith("--perturb="));
-  if (words.length !== 1) return null;
+  const models = cell.argv.filter((argument) => argument.startsWith("--model="));
   const values: Record<string, string> = {};
+  if (models.length === 1) values.model = models[0].slice("--model=".length);
+  if (models.length === 1 && words.length === 0) return values;
+  if (models.length > 1 || words.length !== 1) return null;
   for (const pair of words[0].slice("--perturb=".length).split(",")) {
     const found = /^([a-z][a-z_]*)=([^=,\s]+)$/.exec(pair);
     if (!found || found[1] in values) return null;
@@ -133,18 +143,19 @@ export function matrixKey(row: string, column: string): string {
   return `${row}\u0000${column}`;
 }
 
-/** A field's name on the page: its label and unit, or "Seed". */
+/** A field's name on the page: its label and unit, "Model" or "Seed". */
 export function axisLabel(name: string): string {
+  if (name === "model") return "Model";
   if (name === "seed") return "Seed";
   const axis = SWEEP_AXES.find((item) => item.name === name);
   return axis ? `${axis.label} (${axis.unit})` : name;
 }
 
 /**
- * The cells laid out by their fault values: the first field that varies across the cells
- * (in coperceive's order, the seed last) gives the rows, the second the columns; every other
- * varied value and the seed are written in the cell. Values keep the order of the task map,
- * which is coperceive's. Null when a cell's fault text cannot be read (see `cellValues`).
+ * The cells laid out by their model and fault values: the first of them that varies across
+ * the cells (the model, the fields in coperceive's order, the seed) gives the rows, the
+ * second the columns; every other varied value and the seed are written in the cell. Values
+ * keep the order of the task map, which is coperceive's. Null when a cell's fault text cannot be read (see `cellValues`).
  */
 export function sweepMatrix(cells: ArrayCell[]): SweepMatrix | null {
   const values: Record<string, string>[] = [];
@@ -153,7 +164,7 @@ export function sweepMatrix(cells: ArrayCell[]): SweepMatrix | null {
     if (found === null) return null;
     values.push(found);
   }
-  const order = [...SWEEP_AXES.map((axis) => axis.name), "seed"];
+  const order = ["model", ...SWEEP_AXES.map((axis) => axis.name), "seed"];
   for (const row of values) {
     for (const name of Object.keys(row)) if (!order.includes(name)) order.push(name);
   }

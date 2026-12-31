@@ -43,6 +43,7 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 | a5d (this part, below) | What the real arrays showed, what is still not seen, and the one defect they exposed: scoring a finished array after an update no longer runs its cells again. | a5a, a5b, a5c2; a real sweep over a per-agent fault (A6) |
 | a5e (done, below) | A capsule for every run of a job array: the job spec of each task, the `array` block that says which task of which array a run was, and `repro rerun` of it as a single job, from the command line and from the app. `experiment fetch` for the cells of a grid. | a5b |
 | a5f (done, below) | The scores of a sweep in the app's results matrix, and one scoring job for a finished sweep (`--score-only`), from the app and from the command line. | a5c2, a5d |
+| a5g (done, below) | A grid over several models from the app's Sweeps page, alone or with one fault field: written and submitted by `experiment grid`, its scores collected by `experiment grid-scores`. | a5b, a5c2, a5f |
 
 **The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
 array before a5c, and no app/CLI parity case exists for it until then. The command line
@@ -429,8 +430,8 @@ experiment commands (A3d) and the version 2 fault spec (A6a, A6b).
   line in shell code per cell, or one more line per task in the map. Chosen: the map, read
   with `read -r` like every other value; version 1 stays byte-identical for sweeps.
 - **No job spec per task** in a5b (as a5a): a5e, below, adds them.
-- **The app's arrays (a5c, a5c2) are robustness sweeps**: the app does not write or submit a
-  grid; the command line is the reference renderer.
+- **The app's arrays (a5c, a5c2) are robustness sweeps.** The app writes and submits a grid
+  since [a5g](#a5g-in-detail), below; the command line stays the reference renderer.
 
 ## a5e in detail
 
@@ -597,6 +598,38 @@ config, limits on range and visibility and protocol stand once above the matrix,
 are the same for every cell. The score threshold is not among them: it sets precision and recall
 and does not change a mean average precision. No cell is marked best.
 
+## a5g in detail
+
+Written on 2026-12-31. A comparison of fusion methods needed a grid file and the command line.
+
+- **What the page takes.** Several models of one plugin, alone or with one fault field and its
+  seeds: the matrix has the models as rows and the values as columns. A fusion method is a model
+  of the plugin (a5b). Per-agent axes, more fault fields and models that need separate arrays
+  stay on the command line.
+- **No experiment file.** Options: (a) the app writes two files on the cluster, then runs the
+  command; (b) the grid is one JSON word of the command, as a sweep's definition is. Chosen:
+  (b): the confirmed command holds everything and no file can change between the two steps. The
+  base experiment names the plugin, the first model and the scene selection; every other fact is
+  null, because the app has read none.
+- **Each model's checkpoint** is typed beside the model and passed as `--checkpoint MODEL=PATH`.
+  `model list --json` says which option names it (`checkpoint_option`), so a model that declares
+  one cannot be ticked before it is named. Weights that come from another option (`ckpt_root`)
+  are the user's to give under the model options, and the model's row says so.
+- **Which models fit the dataset.** The page has a scenes folder and not its dataset, so the
+  user filters by the training dataset of each model's `zoo` block, and chosen models with
+  different ones get a warning. coperceive checks sensors and resources when it writes.
+- **The files that were shown.** `--files-sha256` (script, then task map) lets coperceive refuse
+  before it submits. It covers their text (paths, resources, number of samples, cells), not the
+  list of staged scene files nor what a checkpoint holds: a cell's id has a checkpoint's size only
+  for a model other than the base experiment's. A run records the MD5 of the one it loaded, and
+  the coperceive commit that ran it, which the hash does not cover either.
+- **One request type.** `SweepArrayRequest` gains `models`, `plugin` and `files_sha256`, left
+  out when empty, so a saved sweep and its command are unchanged.
+- **Scores.** Each task scores its own run, so there is nothing to submit. Options: (a) the app
+  pools every cell's `metrics.json`; (b) a command pools them with `eval report`'s functions.
+  Chosen: (b): one producer of every number, also for a user of the command line. A cell without
+  a whole scored run is named with the reason and never has a number.
+
 ## Decisions
 
 - **One renderer.** The array is a form of the existing script: one planner, one set of
@@ -638,8 +671,11 @@ and does not change a mean average precision. No cell is marked best.
 Everything here ran on one real Slurm cluster, from 2026-12-23 to 2026-12-26, through the
 command line of the part named, on two prepared V2XSet test scenes per run. Every GPU task had
 one NVIDIA A40-class GPU, 8 CPU cores and 16 GB. The scores are for checking that the cells
-run what they record; they are not benchmark results. The pull requests of the parts have the
-commands and the full tables.
+run what they record; they are not benchmark results. The scenes were prepared before LiDAR
+intensity was read from the files, so every point had intensity 0 and the scores are not
+comparable with runs on scenes prepared now
+([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). The pull requests of the parts
+have the commands and the full tables.
 
 **The 2 × 2 sweep (a5a).** Pose noise 0 and 0.4 m × latency 0 and 1 frame, one seed, the zoo's
 CoBEVT LiDAR model. A job array counts one job per task, so the grid ran as two 2-task arrays
