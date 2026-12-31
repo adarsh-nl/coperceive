@@ -7008,7 +7008,13 @@ _FEATURE_GRID: dict[str, object] = {
 }
 
 
-def _store_features(predictions: Path, run_id: str, times: list[int], agents: list[str]) -> None:
+def _store_features(
+    predictions: Path,
+    run_id: str,
+    times: list[int],
+    agents: list[str],
+    weights: dict[str, Any] | None = None,
+) -> None:
     """Two frames of feature maps for the evaluated run, as the capture store stores them,
     then the byte budget: ``run.json`` says the scene's capture is partial and why."""
     writer: Any = load("opencood_features")  # the OpenCOOD plugin's own writer
@@ -7019,6 +7025,12 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     source = work.resolve() / "artifacts" / "m" / "features" / SCENE_FULL
     source.mkdir(parents=True)
     plane = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    model: dict[str, Any] = {"class": "Fixture", "agent_layer": "backbone"}
+    model["fused_layer"] = "fusion_net"
+    shares: Any = None
+    if weights is not None:  # equal shares, which add up to 1 in every cell
+        model["weights"] = weights
+        shares = np.full((len(agents), 2, 3), 1.0 / len(agents))
     for time_us in times:
         index, planes = writer.frame_documents(
             scene_id=SCENE_FULL,
@@ -7027,7 +7039,8 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
             agent_planes=np.array([plane * (i + 1) for i in range(len(agents))]),
             fused_plane=plane + 1.0,
             grid={**_FEATURE_GRID, "agent_id": agents[0]},
-            model={"class": "Fixture", "agent_layer": "backbone", "fused_layer": "fusion_net"},
+            model=model,
+            shares=shares,
         )
         (source / f"{time_us}.features.json").write_bytes(index)
         (source / f"{time_us}.features.bin").write_bytes(planes)
@@ -7043,22 +7056,28 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     run_json.write_text(json.dumps(meta), encoding="utf-8")
 
 
-def _write_feature_roots(base: Path) -> tuple[Path, Path, Path]:
+def _write_feature_roots(
+    base: Path, weights: dict[str, Any] | None = None
+) -> tuple[Path, Path, Path]:
     """The usual roots, with feature maps for the first two samples of the full scene's run."""
     scenes, maps, predictions = _write_roots(base)
     full = _full_scene()
     (run_id,) = [child.name for child in predictions.iterdir() if (child / "run.json").is_file()]
     times = list(pose_times(full))[:2]
-    _store_features(predictions, run_id, times, [agent.agent_id for agent in full.agents[:2]])
+    agents = [agent.agent_id for agent in full.agents[:2]]
+    _store_features(predictions, run_id, times, agents, weights)
     return scenes, maps, predictions
 
 
 @pytest.fixture
 def feature_viewer_url(tmp_path: Path) -> Iterator[str]:
+    yield from _serve_features(*_write_feature_roots(tmp_path))
+
+
+def _serve_features(scenes: Path, maps: Path, predictions: Path) -> Iterator[str]:
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
-    scenes, maps, predictions = _write_feature_roots(tmp_path)
     app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -7189,6 +7208,50 @@ def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
         switch.click()
         session.wait_for(lambda: _feature_quads(session) == [], "the maps turned off")
         assert card.count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def weights_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """As :func:`feature_viewer_url`, with the agents' shares in the fusion stored as well."""
+    said = {"measure": "fused_share", "layer": "backbone.fuse_modules.0.att", "reason": None}
+    yield from _serve_features(*_write_feature_roots(tmp_path, weights=said))
+
+
+def test_an_agents_share_in_the_fusion_can_be_chosen_and_says_what_it_is(
+    browser: Browser, weights_viewer_url: str
+) -> None:
+    """The Map list offers each agent's share after the maps before fusion. Once chosen, the
+    plane drawn is that agent's, and the legend says what the share is of, its range from 0
+    to 1, and that it is no proof that the agent helped, with a link to the guide."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, weights_viewer_url)
+    drawn = "() => window.__COPERCEIVE_STAGE__.features.children.map((mesh) => mesh.userData.plane)"
+    try:
+        session.open()
+        page.get_by_role("switch", name="Show feature maps").click()
+        session.wait_for(lambda: page.evaluate(drawn) == ["fused"], "the fused map")
+        choice = page.locator(".feature-choice select")
+        values = [option.get_attribute("value") for option in choice.locator("option").all()]
+        assert [str(value).split(":")[0] for value in values] == ["fused"] + ["agent"] * 2 + [
+            "weight"
+        ] * 2
+        assert "(share in the fusion)" in choice.locator("option").nth(4).inner_text()
+        block = page.locator(".feature-maps")
+        assert "low" in block.inner_text() and "proof" not in block.inner_text()
+        choice.select_option(index=4)
+        session.wait_for(lambda: page.evaluate(drawn) == [values[4]], "the second agent's share")
+        session.wait_for(lambda: "proof" in block.inner_text(), "the legend of the share")
+        text = block.inner_text()
+        assert "Share of the fused value that comes from this agent: 0 to 1 for every agent" in text
+        assert "It describes one step inside the model. It is not a proof that the agent" in text
+        assert "low" not in text.split("\n")
+        link = block.get_by_role("link", name="measure what an agent adds")
+        assert str(link.get_attribute("href")).endswith("/docs/guides/agent-contribution/")
+        assert "Fusion weights not available" not in text
         assert session.errors == [], session.errors
     finally:
         page.close()

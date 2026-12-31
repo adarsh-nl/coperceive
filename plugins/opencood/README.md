@@ -36,6 +36,9 @@ The plugin contract itself is [`docs/spec/model-plugin.md`](../../docs/spec/mode
   delay to OpenCOOD's per-CAV `time_delay` in whole 100 ms steps, and reports the run's
   evaluation noise as the fault spec. The faults themselves are applied by coperceive
   before a frame is sent.
+- `opencood_features.py` and `opencood_weights.py` — `--capture-features`: forward hooks that
+  save each agent's map before fusion, the fused map, and each agent's share in the fusion for
+  the fusion modules whose weights can be read.
 - `opencood_transmit.py` — `--option transmit_bits`: measures the bytes of the features each
   agent transmits, and quantises them to 16, 8, 4 or 2 bits when asked, with forward hooks on
   the loaded model.
