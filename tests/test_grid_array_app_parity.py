@@ -201,8 +201,7 @@ def test_the_same_command_is_refused_when_the_files_would_now_be_others(
     shutil.copytree(FAKE.parent, plugin, ignore=shutil.ignore_patterns("__pycache__"))
     manifest = plugin / GRID_MANIFEST.name
     words = [
-        f"manifest={manifest}" if word == f"manifest={GRID_MANIFEST}" else word
-        for word in side.app
+        f"manifest={manifest}" if word == f"manifest={GRID_MANIFEST}" else word for word in side.app
     ]
     assert words != side.app
     _emit(words)

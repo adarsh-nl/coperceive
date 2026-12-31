@@ -100,9 +100,7 @@ def _read(out: Path, cell: GridRecordCell) -> CellScores:
     totals = aggregate(rows, thresholds)
     maps = {ap_column(t): cast("float | None", totals.get(ap_column(t))) for t in thresholds}
     path = record.get("config_file")
-    return CellScores(
-        cell, None, maps, config, path if isinstance(path, str) else None, presets[0]
-    )
+    return CellScores(cell, None, maps, config, path if isinstance(path, str) else None, presets[0])
 
 
 def scores_document(run_id: str, cells: Sequence[CellScores]) -> dict[str, object]:

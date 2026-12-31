@@ -1613,7 +1613,7 @@ def test_sweeps_compare_models_by_keyboard(desktop_server_url: str) -> None:
             page.keyboard.press("Enter")
             dialog.wait_for(timeout=5000)
             assert _active(page) == "Cancel"
-            return cast(str, dialog.inner_text())
+            return dialog.inner_text()
 
         def confirm(button: str) -> None:
             page.keyboard.press("Tab")
