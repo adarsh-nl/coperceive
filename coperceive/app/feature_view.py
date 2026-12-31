@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from dataclasses import asdict
 from pathlib import Path
 from typing import Literal, cast
 
@@ -52,7 +53,8 @@ STORED_STATUSES = ("complete", "partial", "unavailable")
 
 
 class FeaturePlaneView(BaseModel):
-    kind: Literal["agent", "fused"]
+    # weight: the agent's share in the fusion, from 0 to 1 (FeatureWeightsView says which).
+    kind: Literal["agent", "fused", "weight"]
     agent_id: str | None
     rows: int
     cols: int
@@ -61,6 +63,14 @@ class FeaturePlaneView(BaseModel):
     non_finite: int
     # Where the plane starts in the frame's planes (GET .../features/{time_us}).
     offset: int
+
+
+class FeatureWeightsView(BaseModel):
+    """What a frame's ``weight`` planes hold, or why it has none (``reason``)."""
+
+    measure: Literal["fused_share", "attention_share", "channel_share"] | None
+    layer: str | None
+    reason: str | None
 
 
 class FeatureFrameView(BaseModel):
@@ -73,6 +83,8 @@ class FeatureFrameView(BaseModel):
     corners: list[list[float]]
     planes: list[FeaturePlaneView]
     bytes: int
+    # null for a frame saved in format version 1, which has no fusion weights.
+    weights: FeatureWeightsView | None
 
 
 class FeatureIndexView(BaseModel):
@@ -252,6 +264,7 @@ def _frame_view(index: FrameIndex) -> dict[str, object]:
         "corners": [list(world.apply((px, py, z))) for px, py in body],
         "planes": planes,
         "bytes": index.planes_bytes,
+        "weights": asdict(index.weights) if index.weights is not None else None,
     }
 
 

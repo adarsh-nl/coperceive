@@ -1580,6 +1580,8 @@ export interface CapsuleRerun {
   preview: SubmissionPreview;
   /** Facts of the capsule the app does not check, one sentence each. */
   notes: string[];
+  /** For a job the app wrote: whether the script is the recorded one but for the plan id. */
+  script_note?: string | null;
 }
 
 export async function pickCapsuleFile(): Promise<string | null> {
