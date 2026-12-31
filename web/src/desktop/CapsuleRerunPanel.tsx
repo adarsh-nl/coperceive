@@ -11,6 +11,7 @@
  */
 import { useId, useState } from "react";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { JobSpecDetails } from "./JobSpecDetails";
 import {
   importCapsule,
   pickCapsuleFile,
@@ -187,6 +188,8 @@ export default function CapsuleRerunPanel({
         <>
           <span>
             Planned as {planned.plan_id}, a new run of {planned.rerun_of}. {submissionSummary(planned.preview)}.
+            {planned.script_note ? ` ${planned.script_note}` : null}
+            {planned.preview.job_spec_note ? ` ${planned.preview.job_spec_note}` : null}
           </span>
           {planned.notes.length > 0 ? (
             <>
@@ -225,15 +228,19 @@ export default function CapsuleRerunPanel({
           serverName={serverName || "the server"}
           effect={`this sends the script below to the scheduler as one batch job named ${planned.preview.job_name}, a new run of ${planned.rerun_of}`}
           details={
-            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-              <li>{submissionSummary(planned.preview)}</li>
-              {runCodeFacts(planned.preview.code).map((fact) => (
-                <li key={fact}>{fact}</li>
-              ))}
-              {planned.notes.map((note) => (
-                <li key={note}>{note}.</li>
-              ))}
-            </ul>
+            <>
+              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                <li>{submissionSummary(planned.preview)}</li>
+                {runCodeFacts(planned.preview.code).map((fact) => (
+                  <li key={fact}>{fact}</li>
+                ))}
+                {planned.script_note ? <li>{planned.script_note}</li> : null}
+                {planned.notes.map((note) => (
+                  <li key={note}>{note}.</li>
+                ))}
+              </ul>
+              <JobSpecDetails preview={planned.preview} />
+            </>
           }
           command={{ state: "ready", text: planned.preview.script }}
           commandLabel="Job script"

@@ -192,6 +192,8 @@ interface Call {
   args: Record<string, unknown>;
 }
 const calls: Call[] = [];
+/** The job spec part of the next previews; none, as for a custom pipeline, by default. */
+let jobSpec: Partial<SubmissionPreview> = {};
 let renders = 0;
 let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
   throw new Error("no submit answer set");
@@ -222,7 +224,7 @@ let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
         // As the backend does, the preview names the node features the form asked for.
         const options = args.options as { constraint?: string | null } | undefined;
         const code = planned.code ? { code: ownCodeFacts } : {};
-        return { ...previewNumber(renders), constraint: options?.constraint ?? null, ...code };
+        return { ...previewNumber(renders), ...jobSpec, constraint: options?.constraint ?? null, ...code };
       }
       case "submit_run_plan":
         return await submitAnswer();
@@ -387,6 +389,44 @@ test("the job is submitted only from the dialog, with the hash of the script the
     assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
   } finally {
     await unmount();
+  }
+});
+
+test("the dialog shows the job spec that is written with the job, as text, or why there is none", async () => {
+  const note = "no plan-1.job.json written: this run uses <b>--repair</b>.";
+  const cases: Partial<SubmissionPreview>[] = [
+    {
+      job_spec: '{\n  "run_id": "plan-1",\n  "model": "<b>m</b>"\n}\n',
+      job_spec_path: "/data/results/runs/plan-1/.slurm/plan-1.job.json",
+      job_spec_note: "The job spec leaves out --account.",
+    },
+    { job_spec: null, job_spec_path: null, job_spec_note: note },
+    {},
+  ];
+  for (const given of cases) {
+    jobSpec = given;
+    const unmount = await panelWithJobScript();
+    try {
+      const page = document.body.textContent ?? "";
+      assert.ok(page.includes(given.job_spec_note ?? ""), "the line is beside the script already");
+      await click(button("Submit job…"));
+      const shown = dialog();
+      assert.ok(shown);
+      const details = shown.querySelector('[aria-label="Details"]');
+      const spec = details?.querySelector('pre[aria-label="Job spec"]')?.textContent ?? null;
+      assert.equal(spec, given.job_spec ?? null);
+      const words = details?.textContent ?? "";
+      assert.equal(words.includes("the job spec below is written to"), Boolean(given.job_spec));
+      assert.ok(words.includes(given.job_spec_path ?? ""));
+      assert.ok(words.includes(given.job_spec_note ?? ""));
+      assert.equal(shown.querySelector("b"), null, "markup in the spec or the note is text");
+      const script = shown.querySelector(".c-confirm-text pre")?.textContent;
+      assert.equal(script, previewNumber(1).script, "the script is still the text to confirm");
+      assert.deepEqual(submits(), []);
+    } finally {
+      jobSpec = {};
+      await unmount();
+    }
   }
 });
 

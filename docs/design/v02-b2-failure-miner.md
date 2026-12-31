@@ -150,10 +150,10 @@ as it is and keeps the list, the totals and the groups of one request in one obj
 - **b2a**: the open-viewer-at-a-place action, described in `docs/design/v02-b2a-open-at-frame.md`.
 - **b2b**: cause buckets, group document, named lists, the two-run delta, the
   `--group-by`, `--list` and `--against` flags, schema version 2, docs.
-- **b2c (this part)**: the run-level route, the viewer's Failures section, rows that open
+- **b2c**: the run-level route, the viewer's Failures section, rows that open
   the frame through b2a's action, and per-request bin flags on the command (below).
 - **b2c2**: CSV export of the list and of the grouping from the Failures section (split off
-  to keep b2c's size; it adds two pure functions and two buttons).
+  to keep b2c's size), described in "The CSV files (b2c2)" below.
 
 ## The app part (b2c)
 
@@ -193,6 +193,24 @@ opens); `FailuresPanel.tsx` is a right-panel section, closed until asked. A row 
 `goToViewLocation` with its scene, time, run and output, and for a two-run list the other
 run as the compared run: one history entry. The section keeps its request and answer while
 another scene's run list loads, and each Show list sends its request, also an unchanged one.
+
+## The CSV files (b2c2)
+
+`web/src/viewer/failuresCsv.ts` writes the answer on screen, without another request: a
+route would answer again, and the stored scores may have changed since. Every line repeats
+the request, so a line copied into another table still says what it is; a comment block
+above the header would break readers that expect a plain table. The request is the one the
+answer belongs to, never the form, which may have been edited since. The document echoes
+all its weights; the file holds only the text sent, because the echo is long, on every
+line, and the desktop app refuses to write more than 10 MB from the page. The section has
+no score or IoU threshold of its own (those are the run's evaluation config), so the limits
+in the file are the bucket edges and the weights.
+
+`saveCsv.ts` saves as the dataset report does: the desktop app's save dialog, else a
+download. The formula rule is `csvField` of "What agents send", used as it is. The app keeps
+one chosen destination, so both buttons are off while a save runs. The section itself holds
+that state: a new request, another run or hiding the section neither offers a second save
+nor loses the sentence the first one ends with.
 
 ## Risks
 

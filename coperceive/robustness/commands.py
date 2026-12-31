@@ -32,6 +32,11 @@ from coperceive.models.slurm import (
 )
 from coperceive.models.spec import ModelSpecError, select_model
 from coperceive.robustness.array import array_status
+from coperceive.robustness.score_job import (
+    DEFAULT_SCORE_TIME,
+    check_score_flags,
+    write_score_job,
+)
 from coperceive.robustness.sweep import (
     DEFAULT_ARRAY_LIMIT,
     DEFAULT_MAX_CELLS,
@@ -130,6 +135,15 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         ),
     )
     sweep.add_argument(
+        "--score-only",
+        action="store_true",
+        help=(
+            "Score the finished cells and write sweep.json; never run the model. Refused while "
+            "a cell has no complete run under --out, and with --force. With --slurm: write one "
+            "short job without a GPU that does this on the cluster."
+        ),
+    )
+    sweep.add_argument(
         "--config",
         action="append",
         default=[],
@@ -189,7 +203,10 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     sweep.add_argument(
         "--submit",
         action="store_true",
-        help="With --slurm-array: also sbatch the array and record its job id.",
+        help=(
+            "With --slurm-array: also sbatch the array and record its job id. With --slurm "
+            "--score-only: also sbatch the scoring job."
+        ),
     )
     sweep.add_argument(
         "--slurm-python", default=None, help="Interpreter on the node; default this one."
@@ -209,6 +226,15 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help=(
             "Node features for --slurm, written as #SBATCH --constraint: feature names joined "
             "by '&' or by '|'. Default: the manifest's resources.slurm_constraint."
+        ),
+    )
+    sweep.add_argument(
+        "--slurm-time",
+        default=None,
+        metavar="HH:MM:SS",
+        help=(
+            "With --slurm --score-only: the scoring job's time limit (also D-HH:MM:SS); default "
+            f"{DEFAULT_SCORE_TIME}. It is a limit, not an estimate."
         ),
     )
     sweep.add_argument("--slurm-logs", default=None, help="Slurm log directory; default ~/logs.")
@@ -257,7 +283,15 @@ def _guarded(action: Callable[[argparse.Namespace], None], args: argparse.Namesp
 
 
 def _check_slurm_flags(args: argparse.Namespace) -> None:
-    """The array flags depend on each other; a wrong combination is refused before any work."""
+    """The Slurm flags depend on each other; a wrong combination is refused before any work."""
+    if args.score_only:
+        check_score_flags(args)
+        return
+    if args.slurm_time is not None:
+        raise SweepError(
+            "--slurm-time needs --slurm and --score-only: it is the time limit of the job that "
+            "scores a finished sweep. The jobs that run the cells get coperceive's own estimate."
+        )
     if args.slurm_array and not args.slurm:
         raise SweepError("--slurm-array needs --slurm")
     if args.slurm_array_limit is not None and not args.slurm_array:
@@ -304,12 +338,16 @@ def _sweep(args: argparse.Namespace) -> None:
         slurm=None,
         plugin_python=_plugin_python(args),
         repair=repair_selection(args),
+        score_only=bool(args.score_only),
     )
     # Every cell is a perturbed run: a model that reads nothing from its frames is refused
     # before the first cell, and a manifest that does not say gets one warning.
     warning = check_fault_target(manifest, select_model(manifest, options.model))
     if warning is not None:
         print(f"warning: {warning}", file=sys.stderr)
+    if args.slurm and args.score_only:
+        write_score_job(args, options, _partition(args), submit=bool(args.submit))
+        return
     if args.slurm:
         options = _with_slurm(options, args)
         if args.slurm_array:
@@ -379,6 +417,16 @@ def _emit_array(options: SweepOptions, *, submit: bool) -> None:
     )
 
 
+def _partition(args: argparse.Namespace) -> str:
+    partition = (args.slurm_partition or os.environ.get("COPERCEIVE_SLURM_PARTITION") or "").strip()
+    if not partition:
+        raise SweepError(
+            "Choose a Slurm partition with --slurm-partition (or set "
+            "COPERCEIVE_SLURM_PARTITION). Coperceive never guesses a site partition."
+        )
+    return validate_partition(partition)
+
+
 def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions:
     scratch = args.slurm_scratch_template or os.environ.get("COPERCEIVE_SLURM_SCRATCH_TEMPLATE")
     if not scratch:
@@ -387,12 +435,7 @@ def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions
             "scratch_template (for example /scratch/$USER/$SLURM_JOB_ID) and pass it with "
             "--slurm-scratch-template or COPERCEIVE_SLURM_SCRATCH_TEMPLATE."
         )
-    partition = (args.slurm_partition or os.environ.get("COPERCEIVE_SLURM_PARTITION") or "").strip()
-    if not partition:
-        raise SweepError(
-            "Choose a Slurm partition with --slurm-partition (or set "
-            "COPERCEIVE_SLURM_PARTITION). Coperceive never guesses a site partition."
-        )
+    partition = _partition(args)
     # Outer whitespace is dropped and a blank value is "not given", as for `model run`.
     gres = (args.slurm_gres or "").strip() or None
     constraint = (args.slurm_constraint or "").strip() or None
@@ -410,7 +453,7 @@ def _with_slurm(options: SweepOptions, args: argparse.Namespace) -> SweepOptions
         results_dir=(
             Path(args.slurm_results) if isinstance(args.slurm_results, str) else home / "results"
         ),
-        partition=validate_partition(partition),
+        partition=partition,
         scratch_template=validate_scratch_template(scratch),
         gres=None if gres is None else validate_gres(gres),
         constraint=None if constraint is None else validate_constraint(constraint),

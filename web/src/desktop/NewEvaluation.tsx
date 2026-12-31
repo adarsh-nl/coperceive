@@ -74,6 +74,7 @@ import { runCodeFacts, takesOwnCode } from "./runCode";
 import { errorText } from "./errors";
 import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { JobSpecDetails } from "./JobSpecDetails";
 import { InspectorSection, MiniBar, PageLayout, usePageHeader } from "./components/Page";
 
 /**
@@ -1460,6 +1461,9 @@ export default function NewEvaluation() {
                   <div style={{ fontSize: "0.78rem", color: "var(--text)" }}>
                     {submissionSummary(submitPreview)}
                   </div>
+                  {submitPreview.job_spec_note ? (
+                    <div style={{ fontSize: "0.78rem", color: "var(--text-subtle)" }}>{submitPreview.job_spec_note}</div>
+                  ) : null}
                   <pre
                     aria-label="Submission job script"
                     style={{ margin: "0.3rem 0 0.5rem", padding: "0.75rem", borderRadius: "8px", backgroundColor: "var(--panel)", border: "1px solid var(--line-elevated)", fontSize: "0.72rem", color: "var(--text)", overflowX: "auto", whiteSpace: "pre-wrap" }}
@@ -1487,15 +1491,18 @@ export default function NewEvaluation() {
                       serverName={profileName}
                       effect={`this sends the script below to the scheduler as one batch job named ${confirming.job_name}`}
                       details={
-                        confirming.code ? (
-                          <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-                            {[submissionSummary(confirming), ...runCodeFacts(confirming.code)].map((fact) => (
-                              <li key={fact}>{fact}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          submissionSummary(confirming)
-                        )
+                        <>
+                          {confirming.code ? (
+                            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                              {[submissionSummary(confirming), ...runCodeFacts(confirming.code)].map((fact) => (
+                                <li key={fact}>{fact}</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            submissionSummary(confirming)
+                          )}
+                          <JobSpecDetails preview={confirming} />
+                        </>
                       }
                       command={{ state: "ready", text: confirming.script }}
                       commandLabel="Job script"

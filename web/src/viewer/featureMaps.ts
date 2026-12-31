@@ -6,9 +6,11 @@
  * are checked by the server against what wrote them; nothing here reads a file.
  */
 import * as THREE from "three";
+import { WEIGHT_PREFIX, isFusionWeights, type FusionWeights } from "./fusionWeights.ts";
 
 export type FeaturePlane = {
-  kind: "agent" | "fused";
+  /** `weight`: the agent's share in the fusion, from 0 to 1. */
+  kind: "agent" | "fused" | "weight";
   agent_id: string | null;
   rows: number;
   cols: number;
@@ -26,6 +28,8 @@ export type FeatureFrame = {
   corners: number[][];
   planes: FeaturePlane[];
   bytes: number;
+  /** What the `weight` planes hold, or why there are none; null for maps saved without them. */
+  weights?: FusionWeights | null;
 };
 
 export type FeatureStatus = "complete" | "partial" | "unavailable" | "not_captured";
@@ -52,7 +56,7 @@ export type FeatureIndex = {
   frames: FeatureFrame[];
 };
 
-/** "fused", or "agent:<id>" for one agent's map before fusion. */
+/** "fused", "agent:<id>" for one agent's map before fusion, or "weight:<id>" for its share in the fusion. */
 export type PlaneChoice = string;
 export const FUSED: PlaneChoice = "fused";
 
@@ -63,7 +67,7 @@ function isPlane(value: unknown): value is FeaturePlane {
   const plane = value as Partial<FeaturePlane> | null;
   return (
     !!plane &&
-    (plane.kind === "agent" || plane.kind === "fused") &&
+    (plane.kind === "agent" || plane.kind === "fused" || plane.kind === "weight") &&
     textOrNull(plane.agent_id) &&
     [plane.rows, plane.cols, plane.offset, plane.non_finite].every((n) => Number.isInteger(n) && (n as number) >= 0) &&
     (plane.rows as number) > 0 &&
@@ -85,6 +89,7 @@ function isFrame(value: unknown): value is FeatureFrame {
     frame.planes.length >= 2 &&
     frame.planes.every(isPlane) &&
     Number.isInteger(frame.bytes) &&
+    isFusionWeights(frame.weights) &&
     frame.planes.every((plane) => plane.offset + plane.rows * plane.cols <= (frame.bytes as number))
   );
 }
@@ -181,22 +186,35 @@ export function featureNote(index: FeatureIndex, times: readonly number[], timeU
   return `No map at this sample: the run saved no map for this time. ${count}.`;
 }
 
-/** The planes a run's frames offer, fused first, then each agent once, in the order seen. */
-export function planeChoices(index: FeatureIndex): { value: PlaneChoice; agentId: string | null }[] {
-  const agents: string[] = [];
-  for (const frame of index.frames) {
-    for (const plane of frame.planes) {
-      if (plane.kind === "agent" && plane.agent_id !== null && !agents.includes(plane.agent_id)) agents.push(plane.agent_id);
-    }
-  }
-  return [{ value: FUSED, agentId: null }, ...agents.map((agentId) => ({ value: `agent:${agentId}`, agentId }))];
+/** The choice that shows `plane`. */
+function choiceOf(plane: FeaturePlane): PlaneChoice {
+  return plane.kind === "fused" ? FUSED : `${plane.kind === "weight" ? WEIGHT_PREFIX : "agent:"}${plane.agent_id ?? ""}`;
+}
+
+/**
+ * The planes a run's frames offer: fused first, then each agent's map before fusion and then
+ * each agent's share in the fusion, each once, in the order seen.
+ */
+export function planeChoices(index: FeatureIndex): { value: PlaneChoice; kind: FeaturePlane["kind"]; agentId: string | null }[] {
+  const planes = index.frames.flatMap((frame) => frame.planes);
+  const each = (kind: FeaturePlane["kind"]) => {
+    const agents = new Set(planes.flatMap((plane) => (plane.kind === kind && plane.agent_id !== null ? [plane.agent_id] : [])));
+    return [...agents].map((agentId) => ({ value: `${kind}:${agentId}`, kind, agentId }));
+  };
+  return [{ value: FUSED, kind: "fused", agentId: null }, ...each("agent"), ...each("weight")];
+}
+
+/**
+ * The choice to show for `index`: the user's, or the fused map when no frame has that plane (a
+ * share chosen in one run, then a run without shares), so the list never names another map.
+ */
+export function shownChoice(index: FeatureIndex | null, choice: PlaneChoice): PlaneChoice {
+  return index && !planeChoices(index).some((item) => item.value === choice) ? FUSED : choice;
 }
 
 /** The plane of `frame` for `choice`; null when the frame has no such agent. */
 export function pickPlane(frame: FeatureFrame, choice: PlaneChoice): FeaturePlane | null {
-  if (choice === FUSED) return frame.planes.find((plane) => plane.kind === "fused") ?? null;
-  const agentId = choice.startsWith("agent:") ? choice.slice("agent:".length) : null;
-  return frame.planes.find((plane) => plane.kind === "agent" && plane.agent_id === agentId) ?? null;
+  return frame.planes.find((plane) => choiceOf(plane) === choice) ?? null;
 }
 
 /**
@@ -263,7 +281,7 @@ export function buildFeatureMesh(frame: FeatureFrame, plane: FeaturePlane, texel
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = "feature-map";
   mesh.renderOrder = 1;
-  mesh.userData.plane = plane.kind === "fused" ? "fused" : `agent:${plane.agent_id ?? ""}`;
+  mesh.userData.plane = choiceOf(plane);
   return mesh;
 }
 
