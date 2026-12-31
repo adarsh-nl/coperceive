@@ -791,15 +791,14 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_file_the_cluster_stops_reading_part_way_is_named_with_what_to_do() {
-        use std::os::unix::fs::PermissionsExt;
         let base = scratch("read-error");
         let (store, local) = stored(&base, SCENE, 1);
         let before = tree(&local);
         // A `cat` that sends a part, then fails with a message of its own.
         let tools = base.join("tools");
         fs::create_dir_all(&tools).unwrap();
-        fs::write(tools.join("cat"), "#!/bin/sh\nprintf half\necho 'cat: Input/output error' >&2\nexit 1\n").unwrap();
-        fs::set_permissions(tools.join("cat"), fs::Permissions::from_mode(0o700)).unwrap();
+        let fails = "#!/bin/sh\nprintf half\necho 'cat: Input/output error' >&2\nexit 1\n";
+        crate::test_seams::write_executable_atomically(&tools.join("cat"), fails).unwrap();
         let run = |command: &str, timeout: Duration, limit: usize| {
             let tools = shell_quote(&tools.to_string_lossy());
             shell(&format!("PATH={tools}:\"$PATH\"; export PATH; {command}"), timeout, limit)
