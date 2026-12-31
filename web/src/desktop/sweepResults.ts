@@ -10,8 +10,17 @@
  * job watcher by the same rule (one vector file holds the two readers equal).
  */
 import { isTauriEnvironment } from "./clusterDatasets";
+import { readFaultText } from "./experimentBuilder";
 import type { ImportedPredictions } from "./runPlan";
-import { SWEEP_AXES, isGridId, type ArrayCell, type SweepArrayPlan, type SweepArrayRequest } from "./sweepArrayPlan";
+import {
+  SWEEP_AXES,
+  agentAxisLabel,
+  isGridId,
+  type AgentFault,
+  type ArrayCell,
+  type SweepArrayPlan,
+  type SweepArrayRequest,
+} from "./sweepArrayPlan";
 
 /** The shared job states (`JobState` in coperceive/hpc/scheduler.py and in the app). */
 export type TaskStateName = "pending" | "running" | "completed" | "failed" | "cancelled" | "unknown";
@@ -102,12 +111,54 @@ export function openedCellNote(opened: OpenedSweepCell): string {
   );
 }
 
+const isBlock = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// A fault of one agent has the key `["<agent id>","<path>",...]`; a shared field its own name.
+const isAgentKey = (name: string): boolean => name.startsWith("[");
+
+/** Adds every number under an agent's block to `values`; false when something else is there. */
+function readAgentFaults(block: unknown, path: string[], values: Record<string, string>): boolean {
+  if (typeof block === "number") {
+    values[JSON.stringify(path)] = String(block);
+    return true;
+  }
+  return isBlock(block) && Object.entries(block).every(([key, inner]) => readAgentFaults(inner, [...path, key], values));
+}
+
+/** The numbers of the JSON form; null when it holds anything that is no number. */
+function jsonFaultValues(text: string): Record<string, string> | null {
+  const read = readFaultText(text);
+  if ("error" in read) return null;
+  const { format: _format, format_version: _version, agents, ...shared } = read.fault;
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(shared)) {
+    if (typeof value !== "number") return null;
+    values[name] = String(value);
+  }
+  return readAgentFaults(agents, [], values) ? values : null;
+}
+
 /**
- * A cell's fault values from its `--perturb=` argument as coperceive wrote it
- * (`latency_frames=0,pose_noise_xy=0.5,seed=0`), and its model from `--model=`, which only a
- * sweep over models has. Only read, never written: the text has one producer, coperceive's
- * fault spec. Null when the cell has neither argument or its text is in another form (the
- * JSON form of per-agent faults): the matrix is then not drawn.
+ * The numbers of coperceive's own fault text, `latency_frames=0,pose_noise_xy=0.5,seed=0` or
+ * the JSON it writes when there are faults of single agents; null for any other text.
+ */
+export function faultValues(text: string): Record<string, string> | null {
+  if (text.startsWith("{")) return jsonFaultValues(text);
+  const values: Record<string, string> = {};
+  for (const pair of text.split(",")) {
+    const found = /^([a-z][a-z_]*)=([^=,\s]+)$/.exec(pair);
+    if (!found || found[1] in values) return null;
+    values[found[1]] = found[2];
+  }
+  return values;
+}
+
+/**
+ * A cell's fault values from its `--perturb=` argument as coperceive wrote it, and its model
+ * from `--model=`, which only a sweep over models has. Only read, never written: the text has
+ * one producer, coperceive's fault spec. Null when the cell has neither argument or its text is
+ * in another form: the matrix is then not drawn.
  */
 export function cellValues(cell: ArrayCell): Record<string, string> | null {
   const words = cell.argv.filter((argument) => argument.startsWith("--perturb="));
@@ -116,12 +167,41 @@ export function cellValues(cell: ArrayCell): Record<string, string> | null {
   if (models.length === 1) values.model = models[0].slice("--model=".length);
   if (models.length === 1 && words.length === 0) return values;
   if (models.length > 1 || words.length !== 1) return null;
-  for (const pair of words[0].slice("--perturb=".length).split(",")) {
-    const found = /^([a-z][a-z_]*)=([^=,\s]+)$/.exec(pair);
-    if (!found || found[1] in values) return null;
-    values[found[1]] = found[2];
+  const faults = faultValues(words[0].slice("--perturb=".length));
+  return faults && { ...values, ...faults };
+}
+
+/** A shared field's number in one spelling: the pairs form has 6 digits (`1e-05`), the JSON all. */
+function oneSpelling(text: string): string {
+  const value = Number(text);
+  return String(Number.isInteger(value) ? value : Number(value.toPrecision(6)));
+}
+
+/**
+ * The values of all cells, comparable with each other. coperceive leaves a 0 of a single
+ * agent's fault out of a cell's text, and writes a cell with no such fault left in the pairs
+ * form, so one sweep can hold both forms. The left out fault is written as 0 here and the
+ * shared numbers get one spelling, or one row of the matrix would be drawn as two. A shared
+ * field that a cell lacks stays absent: that is another fault than its 0. Null when a cell's
+ * text cannot be read.
+ */
+export function sweepValues(cells: ArrayCell[]): Record<string, string>[] | null {
+  const values: Record<string, string>[] = [];
+  for (const cell of cells) {
+    const found = cellValues(cell);
+    if (found === null) return null;
+    values.push(found);
   }
-  return values;
+  const single = new Set(values.flatMap((row) => Object.keys(row).filter(isAgentKey)));
+  if (single.size === 0) return values;
+  return values.map((row) => {
+    const own: Record<string, string> = {};
+    for (const [name, text] of Object.entries(row)) {
+      own[name] = name === "model" || isAgentKey(name) ? text : oneSpelling(text);
+    }
+    for (const name of single) own[name] ??= "0";
+    return own;
+  });
 }
 
 export interface MatrixCell {
@@ -143,31 +223,38 @@ export function matrixKey(row: string, column: string): string {
   return `${row}\u0000${column}`;
 }
 
-/** A field's name on the page: its label and unit, "Model" or "Seed". */
+/** The agent and the path of a key of `faultValues` for a fault of one agent, else null. */
+export function agentFault(name: string): AgentFault | null {
+  if (!isAgentKey(name)) return null;
+  const [agent, ...path] = JSON.parse(name) as string[];
+  return { agent, path };
+}
+
+/** A field's name on the page: its label and unit (and the agent), "Model" or "Seed". */
 export function axisLabel(name: string): string {
   if (name === "model") return "Model";
   if (name === "seed") return "Seed";
+  const single = agentFault(name);
+  if (single) return agentAxisLabel(single.agent, single.path);
   const axis = SWEEP_AXES.find((item) => item.name === name);
   return axis ? `${axis.label} (${axis.unit})` : name;
 }
 
 /**
  * The cells laid out by their model and fault values: the first of them that varies across
- * the cells (the model, the fields in coperceive's order, the seed) gives the rows, the
- * second the columns; every other varied value and the seed are written in the cell. Values
- * keep the order of the task map, which is coperceive's. Null when a cell's fault text cannot be read (see `cellValues`).
+ * the cells (the model, the fields in coperceive's order, those of single agents, the seed)
+ * gives the rows, the second the columns; every other varied value and the seed are written in
+ * the cell. Values keep the order of the task map, which is coperceive's. Null when a cell's
+ * fault text cannot be read (see `cellValues`).
  */
 export function sweepMatrix(cells: ArrayCell[]): SweepMatrix | null {
-  const values: Record<string, string>[] = [];
-  for (const cell of cells) {
-    const found = cellValues(cell);
-    if (found === null) return null;
-    values.push(found);
-  }
-  const order = ["model", ...SWEEP_AXES.map((axis) => axis.name), "seed"];
+  const values = sweepValues(cells);
+  if (values === null) return null;
+  const order = ["model", ...SWEEP_AXES.map((axis) => axis.name)];
   for (const row of values) {
-    for (const name of Object.keys(row)) if (!order.includes(name)) order.push(name);
+    for (const name of Object.keys(row)) if (name !== "seed" && !order.includes(name)) order.push(name);
   }
+  order.push("seed");
   const varied = order.filter((name) => new Set(values.map((row) => row[name] ?? "")).size > 1);
   const rowAxis = varied[0] ?? null;
   const columnAxis = varied[1] ?? null;

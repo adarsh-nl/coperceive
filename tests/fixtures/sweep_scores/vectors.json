@@ -402,6 +402,33 @@
    "--slurm-time",
    "04:00:00",
    "--submit"
+  ],
+  "agents_and_a_repair": [
+   "/data/code/venv/bin/python",
+   "-m",
+   "coperceive",
+   "robustness",
+   "sweep",
+   "{\"pose_noise_xy\":[0,0.2],\"agents\":{\"it's \\\"q\\\" $HOME `id` \u00fc\":{\"pose_offset_x\":[0,1.5],\"sensor_dropout\":{\"li dar's\":[0.5]},\"lidar_calibration\":{\"li dar's\":{\"drift_per_s\":{\"yaw\":[0.1]}}}},\"uav\":{\"time_offset_ms\":[100]}},\"seeds\":[0]}",
+   "--manifest",
+   "/data/code/fake_model_plugin/model.yaml",
+   "--model",
+   "default",
+   "--scenes",
+   "/data/results/coperceive-cache/v2xset/0123456789ab/test",
+   "--repair=bev-grid-search",
+   "--repair-option=cell_m=0.5",
+   "--out",
+   "/data/results/sweeps/sweep-1790000003",
+   "--run-id",
+   "sweep-1790000003",
+   "--slurm",
+   "--score-only",
+   "--slurm-partition",
+   "gpu-a",
+   "--slurm-time",
+   "04:00:00",
+   "--submit"
   ]
  }
 }

@@ -193,6 +193,22 @@ test("the chosen models become the request of a grid, alone or with one fault fi
   assert.deepStrictEqual(formProblems(one), ["Choose at least two models to compare."]);
   const two = requestFromForm({ ...FORM, axes: { pose_noise_xy: "0 1", latency_frames: "0 1" } }, "sweep-1");
   assert.match(formProblems(two).join(" "), /at most one fault field.*coperceive experiment grid on the cluster\.$/);
+  // Fields with one value each stand beside the one that is compared: they add no combination.
+  const uav = { agent: "uav", path: ["pose_offset_x"], values: "0 1" };
+  const beside = requestFromForm(
+    { ...FORM, axes: { pose_noise_xy: "0.2", latency_frames: "1" }, agents: [uav], repair: "bev-grid-search" },
+    "sweep-1",
+  );
+  assert.strictEqual(cellCount(beside), 4);
+  assert.deepStrictEqual(formProblems(beside), []);
+  // A comparison has no repair: the typed name stays in the form for a sweep of one model.
+  assert.ok(!("repair" in beside));
+  const both = requestFromForm({ ...FORM, axes: { pose_noise_xy: "0 1" }, agents: [uav] }, "sweep-1");
+  assert.match(formProblems(both).join(" "), /with several values for at most one fault field/);
+  const drift = { agent: "uav", path: ["lidar_calibration", "top", "drift_per_s", "yaw"], values: "0.1" };
+  assert.deepStrictEqual(formProblems(requestFromForm({ ...FORM, agents: [drift] }, "sweep-1")), [
+    "Comparing models has no LiDAR calibration faults: remove those fields, or make one sweep per model.",
+  ]);
   const values = Array.from({ length: 33 }, (_, n) => String(n)).join(" ");
   const many = requestFromForm({ ...FORM, axes: { latency_frames: values } }, "sweep-1");
   assert.match(formProblems(many).join(" "), /66 cells, more than coperceive's limit of 64/);

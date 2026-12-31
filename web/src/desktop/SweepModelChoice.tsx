@@ -84,8 +84,8 @@ export function SweepModelChoice({
         {datasetWarning(plugin, comparison)}
       </p>
       <p className="c-step-note" style={{ margin: 0 }}>
-        Each model is one more cell per fault value. Use values for at most one fault field, or none. Faults of single
-        agents are not part of this page: write them in a grid file and run coperceive experiment grid on the cluster.
+        Each model is one more cell per fault value. Give several values to at most one fault field; the others can hold
+        one value each. A repair and LiDAR calibration faults need one sweep per model.
       </p>
     </fieldset>
   );

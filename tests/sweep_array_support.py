@@ -4,9 +4,13 @@ line, and how an emitted script is made independent of the machine that wrote it
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
+from coperceive.model import Modality, Sensor
+from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
@@ -29,6 +33,26 @@ def write_coop(root: Path) -> Path:
     scenes = root / "scenes"
     write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
     return scenes
+
+
+def write_request_scene(request: Mapping[str, Any], scenes: Path) -> None:
+    """The scene of ``write_coop`` at ``<scenes>/coop`` for a sweep the app asks for: with one
+    more agent for each agent ``request`` faults and the scene lacks, which has a LiDAR for
+    each of its sensors the request names."""
+    scene = replace(cooperative_scene(), scene_id="coop")
+    known = {agent.agent_id: agent for agent in scene.agents}
+    named: dict[str, set[str]] = {}
+    for axis in request.get("agents", []):
+        if axis["agent"] not in known:
+            named.setdefault(axis["agent"], set()).update(axis["path"][1:2])
+    agents = tuple(replace(known["mast"], agent_id=agent_id) for agent_id in named)
+    sensors = tuple(
+        Sensor(sensor_id, agent_id, Modality.LIDAR, SE3.identity())
+        for agent_id, sensor_ids in named.items()
+        for sensor_id in sorted(sensor_ids)
+    )
+    scene = replace(scene, agents=scene.agents + agents, sensors=scene.sensors + sensors)
+    write_scene(scene, scenes / "coop")
 
 
 def sweep_argv(

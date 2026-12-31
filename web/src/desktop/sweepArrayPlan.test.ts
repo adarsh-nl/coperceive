@@ -6,6 +6,7 @@ import {
   ARRAY_LIMIT_MAX,
   MAX_CELLS,
   SWEEP_AXES,
+  agentAxisLabel,
   cellCount,
   changedLimitsNote,
   formProblems,
@@ -58,6 +59,51 @@ test("an empty or oversized form says what it still needs", () => {
   const big = requestFromForm({ ...FORM, axes: { pose_noise_xy: "0 1 2 3 4 5 6 7 8", latency_frames: "0 1 2 3 4 5 6 7" } }, "sweep-1");
   assert.strictEqual(cellCount(big), 72);
   assert.match(formProblems(big)[0], /72 cells, more than coperceive's limit of 64/);
+});
+
+test("faults of single agents and a repair are part of the request only when the form has them", () => {
+  const plain = requestFromForm({ ...FORM, agents: [], repair: " ", repairOptions: "\n" }, "sweep-1");
+  assert.deepStrictEqual(plain, requestFromForm(FORM, "sweep-1"));
+  assert.ok(!("agents" in plain) && !("repair" in plain));
+  const agents = [
+    { agent: "uav", path: ["pose_offset_x"], values: "0, 1 2" },
+    { agent: "uav", path: ["sensor_dropout", "top"], values: "0.5" },
+  ];
+  const full = requestFromForm(
+    { ...FORM, axes: { pose_noise_xy: "0 1" }, agents, repair: " bev-grid-search ", repairOptions: " cell_m=0.5 \n\n" },
+    "sweep-1",
+  );
+  assert.deepStrictEqual(full.agents, [
+    { agent: "uav", path: ["pose_offset_x"], values: ["0", "1", "2"] },
+    { agent: "uav", path: ["sensor_dropout", "top"], values: ["0.5"] },
+  ]);
+  assert.deepStrictEqual(full.repair, { name: "bev-grid-search", options: ["cell_m=0.5"] });
+  assert.strictEqual(cellCount(full), 6);
+  assert.deepStrictEqual(formProblems(full), []);
+  // A fault of one agent is enough, and a field without a value is said, never dropped.
+  const alone = requestFromForm({ ...FORM, axes: {}, agents }, "sweep-1");
+  assert.strictEqual(cellCount(alone), 3);
+  assert.deepStrictEqual(formProblems(alone), []);
+  const emptied = requestFromForm({ ...FORM, agents: [{ ...agents[0], values: " " }] }, "sweep-1");
+  assert.deepStrictEqual(formProblems(emptied), [
+    "uav: Pose offset x (m, world x) has no value. Give at least one, or remove the field.",
+  ]);
+  const unnamed = requestFromForm({ ...FORM, repairOptions: "cell_m=0.5" }, "sweep-1");
+  assert.deepStrictEqual(formProblems(unnamed), ["Name the repair method the options are for, or remove the options."]);
+});
+
+test("a fault of one agent is named with its agent, its sensor and its unit", () => {
+  assert.strictEqual(agentAxisLabel("car-2", ["time_offset_ms"]), "car-2: Time offset (ms, ≥ 0)");
+  assert.strictEqual(agentAxisLabel("car-2", ["sensor_dropout", "lidar_top"]), "car-2: Dropout of lidar_top (fraction, 0 to 1)");
+  assert.strictEqual(
+    agentAxisLabel("car-2", ["lidar_calibration", "lidar_top", "drift_per_s", "yaw"]),
+    "car-2: Drift yaw of lidar_top (deg/s, body yaw)",
+  );
+  assert.strictEqual(
+    agentAxisLabel("car-2", ["lidar_calibration", "lidar_top", "offset", "x"]),
+    "car-2: Offset x of lidar_top (m, body x)",
+  );
+  assert.strictEqual(agentAxisLabel("car-2", ["lidar_calibration", "lidar_top", "scale", "x"]), "car-2: lidar_calibration lidar_top scale x");
 });
 
 test("a sweep's run id is sweep-<seconds>", () => {
