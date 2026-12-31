@@ -95,7 +95,7 @@ test("a model can be chosen only once its checkpoint is named, and every other r
   assert.match(html, /<fieldset[^>]*><legend[^>]*>Models to compare<\/legend>/);
   assert.strictEqual(html.match(/type="checkbox"[^>]*disabled/g)?.length, 4, "only the model without a checkpoint is free");
   assert.ok(html.includes("Name its checkpoint file to choose it."));
-  assert.ok(html.includes("Faults of single agents are not part of this page"));
+  assert.ok(html.includes("A repair and LiDAR calibration faults need one sweep per model."));
 });
 
 test("an edit that takes a model's checkpoint or dataset away also takes the choice away", () => {
