@@ -44,6 +44,7 @@ const INTENSITY_KEPT =
   " Scenes prepared before v0.2.0 have LiDAR intensity 0 for every point, which LiDAR models read; it is now taken from the files.";
 const CONVERSION_CHANGES: ReadonlyMap<string, string> = new Map([
   ["opv2v", INTENSITY_KEPT],
+  ["v2v4real", INTENSITY_KEPT],
   ["v2xset", INTENSITY_KEPT],
 ]);
 

@@ -271,8 +271,8 @@ dataset's current fingerprint is `stale` even if it was ready (`reason`:
 `raw dataset fingerprint changed`). So is a scene whose `COMPLETE.json` records
 another `manifest_sha256` than the adapter's current manifest (`reason`:
 `adapter manifest changed`): Coperceive's conversion rules for the dataset changed,
-as for scenes prepared with v0.1.1 before the v0.1.2 adapter fixes, and for OPV2V and
-V2XSet scenes prepared before v0.2.0, which have LiDAR intensity 0
+as for scenes prepared with v0.1.1 before the v0.1.2 adapter fixes, and for OPV2V,
+V2XSet and V2V4Real scenes prepared before v0.2.0, which have LiDAR intensity 0
 ([what to do](opv2v.md#scenes-prepared-before-v020)). A prepare
 builds a stale scene again; local `coperceive ingest` does the same instead of
 skipping it. `job_id` is the

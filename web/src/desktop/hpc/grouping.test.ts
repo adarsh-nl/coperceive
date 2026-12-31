@@ -109,7 +109,7 @@ test("a stale scene says which change made it stale", () => {
   assert.match(manifest, /Re-prepare/);
   assert.doesNotMatch(manifest, /raw files changed/);
   assert.doesNotMatch(manifest, /intensity/);
-  for (const adapter of ["opv2v", "v2xset"]) {
+  for (const adapter of ["opv2v", "v2v4real", "v2xset"]) {
     const why = staleExplanation(MANIFEST_CHANGED, adapter);
     assert.ok(why.startsWith(manifest), adapter);
     assert.match(why, /before v0\.2\.0 have LiDAR intensity 0/, adapter);

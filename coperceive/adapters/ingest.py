@@ -32,7 +32,7 @@ COMPLETE = "COMPLETE.json"
 # The key of COMPLETE.json that records the digest of the adapter manifest used.
 MANIFEST_SHA256 = "manifest_sha256"
 # Built-in adapters that keep the LiDAR intensity since v0.2.0 and stored 0 before.
-INTENSITY_SINCE_0_2_0 = ("opv2v", "v2xset")
+INTENSITY_SINCE_0_2_0 = ("opv2v", "v2v4real", "v2xset")
 
 
 class Adapter(Protocol):

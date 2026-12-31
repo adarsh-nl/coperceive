@@ -127,7 +127,7 @@ def _lidar_payload(**lidar: object) -> dict[str, object]:
 
 
 def test_the_intensity_can_be_one_channel_of_a_packed_colour(tmp_path: Path) -> None:
-    for name in ("opv2v", "v2xset"):
+    for name in ("opv2v", "v2v4real", "v2xset"):
         lidar = load_manifest(builtin_manifest_path(name)).streams.lidar
         assert lidar is not None
         assert lidar.intensity_channel == ("rgb", "red")

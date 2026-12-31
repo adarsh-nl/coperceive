@@ -66,7 +66,7 @@ The labels below are rows of [Geometry conventions](../geometry/conventions.md).
 
 ### Scenes prepared before v0.2.0
 
-This holds for OPV2V and V2XSet. A scene prepared by an earlier version has intensity 0 for every LiDAR point. This change does not touch positions, boxes, poses or images, and the viewer does not show intensity, so such a scene does not look wrong. A model that reads LiDAR intensity, as the [OpenCOOD models](../models/opencood.md) do, got 0 where it was trained on the real values.
+This holds for OPV2V, V2XSet and V2V4Real. A scene prepared by an earlier version has intensity 0 for every LiDAR point. This change does not touch positions, boxes, poses or images, and the viewer does not show intensity, so such a scene does not look wrong. A model that reads LiDAR intensity, as the [OpenCOOD models](../models/opencood.md) do, got 0 instead of the values in the files.
 
 - **Prepare the scenes again** from the same raw files. `coperceive adapters ingest` into the same folder builds them again instead of skipping them: it removes the old scene folder first, so have the complete raw files at hand. On a cluster the scenes show as **Stale** with a **Re-prepare** action, and do not open until that is done. Nothing is deleted or rebuilt by itself.
 - **Make the runs again** to compare them with runs on scenes prepared now, with a new `--run-id`. The result cache of a run does not look at the points, so the old run id would return the old boxes; `--force --no-cache` writes into it with new ones.

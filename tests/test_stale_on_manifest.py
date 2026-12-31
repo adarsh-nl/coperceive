@@ -37,8 +37,9 @@ from tests.opencood_release import write_release as write_opencood
 OLD_DIGEST = "0" * 64
 
 
-def _raw(root: Path) -> Path:
-    write_opencood(root, "test", [two_cav_scene("scene_0001"), two_cav_scene("scene_0002")])
+def _raw(root: Path, pose_form: str = "six") -> Path:
+    scenes = [two_cav_scene("scene_0001"), two_cav_scene("scene_0002")]
+    write_opencood(root, "test", scenes, pose_form=pose_form)
     return root
 
 
@@ -100,12 +101,13 @@ def _prepared_with_the_fill(tmp_path: Path, name: str) -> tuple[Path, list[Path]
     earlier["streams"]["lidar"]["intensity"] = {"fill": 0.0, "reason": "as before v0.2.0"}
     manifest = tmp_path / "earlier.yaml"
     manifest.write_text(yaml.safe_dump(earlier), encoding="utf-8")
-    raw, out = _raw(tmp_path / "raw"), tmp_path / "scenes"
+    form = "matrix" if name == "v2v4real" else "six"  # its pose is a 4x4 matrix
+    raw, out = _raw(tmp_path / "raw", form), tmp_path / "scenes"
     ingest(resolve_adapter(str(manifest)), raw, out, params={"split": "test"}, workers=1)
     return raw, [out / "scene_0001", out / "scene_0002"]
 
 
-@pytest.mark.parametrize("name", ["opv2v", "v2xset"])
+@pytest.mark.parametrize("name", ["opv2v", "v2v4real", "v2xset"])
 def test_a_scene_prepared_with_the_intensity_filled_is_built_again_with_the_files_values(
     tmp_path: Path, name: str
 ) -> None:
@@ -118,7 +120,7 @@ def test_a_scene_prepared_with_the_intensity_filled_is_built_again_with_the_file
     assert 0.0 not in kept and min(kept) > 0.6 and max(kept) < 1.0
 
 
-@pytest.mark.parametrize("name", ["opv2v", "v2xset"])
+@pytest.mark.parametrize("name", ["opv2v", "v2v4real", "v2xset"])
 def test_scenes_prepared_with_the_intensity_filled_are_reported_until_prepared_again(
     tmp_path: Path, name: str
 ) -> None:

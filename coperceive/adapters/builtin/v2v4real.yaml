@@ -123,12 +123,9 @@ streams:
     path: "{agent_root}/{frame:06d}.pcd"
     missing: skip
     fields: {x: x, y: y, z: z}
-    intensity:
-      fill: 0.0
-      reason: >-
-        Not read. The official loader takes the intensity from the first colour channel
-        (V2V4Real opencood/utils/pcd_utils.py, pcd_to_np), but no source documents the
-        encoding or the scale of the released files (conventions V4R-3).
+    # The red channel of the packed rgb, 0 to 255, scaled to 0..1, as the official loader
+    # reads it. Which quantity it is, and its scale, are not documented (conventions V4R-3).
+    intensity: {field: rgb, channel: red}
 
 checks:
   required_per_sample: [poses]
