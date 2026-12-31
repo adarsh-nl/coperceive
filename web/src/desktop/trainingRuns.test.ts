@@ -13,6 +13,7 @@ import {
   jobStateText,
   newTrainingRunId,
   readExperiment,
+  rememberEnded,
   rememberTraining,
   requestFromForm,
   resumeOptions,
@@ -193,6 +194,12 @@ test("submitted trainings are kept on this computer, newest first, and damaged o
   assert.deepStrictEqual(savedTrainings(), [good]);
   kept.set(SAVED_TRAININGS_KEY, "{");
   assert.deepStrictEqual(savedTrainings(), []);
+
+  // An ended training is marked, and only that one; a mark of another kind is damage.
+  storage.full = false;
+  kept.set(SAVED_TRAININGS_KEY, JSON.stringify([{ ...good, jobId: "8" }, good, { ...good, ended: "yes" }]));
+  rememberEnded(good);
+  assert.deepStrictEqual(savedTrainings(), [{ ...good, jobId: "8" }, { ...good, ended: true }]);
 });
 
 test("the page calls the app's commands with the names of their arguments", () => {
@@ -202,6 +209,7 @@ test("the page calls the app's commands with the names of their arguments", () =
   const camel = (name: string) => name.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
   for (const command of [
     "training_command", "training_write", "training_submit", "training_resume_request", "training_checkpoints", "training_status",
+    "training_curve",
   ]) {
     const found = new RegExp(`async fn ${command}\\(([^)]*)\\)`).exec(rust);
     assert.ok(found, `${command} is a command of the app`);

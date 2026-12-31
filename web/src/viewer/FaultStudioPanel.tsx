@@ -2,6 +2,7 @@
 import { useId, useMemo, useState, type ReactNode, type RefObject } from "react";
 import type { AgentInks } from "./agentPalette";
 import { EyeToggle, Segmented } from "./controls";
+import FaultRecompute from "./FaultRecompute";
 import {
   AGENT_FIELDS,
   ALL_AGENT_FIELDS,
@@ -29,6 +30,7 @@ import {
 import "./faultStudio.css";
 import { perturbationSummary } from "./perturbationSummary";
 import type { RunInfo } from "./predictionTypes";
+import { draftFromSpec } from "./studioRecompute";
 import type { SceneSummary, SensorRow } from "./types";
 import { useFaultModels, useFaultOverlay, usePreview, type EgoSeen, type FaultStage, type LoadPoints } from "./useFaultPreview";
 
@@ -131,6 +133,13 @@ export default function FaultStudioPanel(props: Props) {
   // While the ego is not known no agent block is sent: that answer only names the ego.
   const finding = ego === undefined && built.withheld.length > 0;
   const shown = finding ? null : preview;
+  // The spec does not depend on the sample: its canonical text stays known while the next
+  // sample's preview is read, until the faults, the model or the scene change.
+  const specKey = JSON.stringify([egoKey, built.text]);
+  const [answered, setAnswered] = useState({ key: "", spec: "" });
+  const answer = shown?.spec;
+  if (answer !== undefined && (answered.key !== specKey || answered.spec !== answer)) setAnswered({ key: specKey, spec: answer });
+  const spec = answer ?? (!finding && answered.key === specKey ? answered.spec : null);
   const overlayNote = useFaultOverlay(props.stageRef, shown, on ? mode : "recorded", {
     hidden: props.hidden,
     pointsOn: props.pointsOn,
@@ -342,6 +351,20 @@ export default function FaultStudioPanel(props: Props) {
                     ? `${repairText(chosenRepair)}. A run gets it with --repair ${chosenRepair.name}; the preview above is before any repair.`
                     : "A repair method corrects the sent poses in a run (model run --repair); the preview shows the faults before any repair."}
             </p>
+            <FaultRecompute
+              state={{ sceneId, spec, ego: ego ?? null, model: picked, repair: chosenRepair }}
+              choices={choices}
+              repairsOf={(item) => repairChoices(models, item)}
+              runs={runs}
+              onCompare={props.onCompare}
+              onLoad={(faults, chosen) => {
+                const loaded = draftFromSpec(faults);
+                if (!loaded) return;
+                setDraft(() => loaded);
+                setChoice(chosen.model?.value ?? "");
+                setRepair(chosen.repair?.name ?? "");
+              }}
+            />
             <fieldset className="fault-group">
               <legend>Clean against faulted run</legend>
               <Choice label="Clean run (no fault spec)" value={cleanRun?.run_id ?? ""} disabled={clean.length === 0} onChange={setCleanId}>

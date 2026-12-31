@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive model list|inspect|check|run|train|checkpoints|package|clone`` and
+"""``coperceive model list|inspect|check|run|train|checkpoints|curve|package|clone`` and
 ``model cache prune`` (spec §CLI)."""
 
 from __future__ import annotations
@@ -58,6 +58,13 @@ from coperceive.models.curve import (
     best_checkpoint,
     list_checkpoints,
     read_curve,
+)
+from coperceive.models.curve_view import (
+    DEFAULT_POINTS,
+    MAX_POINTS,
+    MIN_POINTS,
+    curve_view,
+    view_lines,
 )
 from coperceive.models.faults import FaultRefused, check_fault_target
 from coperceive.models.inputs import InputError
@@ -667,6 +674,33 @@ def _add_train_parsers(new_parser: Callable[..., argparse.ArgumentParser]) -> No
     checkpoints.add_argument("--run-id", required=True, help="The run id given to model train.")
     checkpoints.add_argument("--json", action="store_true", help="One JSON document; no paths.")
     checkpoints.set_defaults(func=checkpoints_command)
+
+    curve = new_parser(
+        "curve",
+        help="Show the loss and validation values of a training run, also while it runs.",
+        description=(
+            "Reads the curve file of the run folder <out>/<run-id> once and prints its "
+            "training values per step and its validation values per epoch. A long training is "
+            "thinned: the steps are cut into equal parts and each part keeps its lowest and "
+            "highest value; the first, the last and the best validation point always stay, "
+            "a value that is not a finite number keeps a place between the points around it, "
+            "and nothing is averaged. A last line that is still being written is left out. "
+            "Reads only; needs no GPU."
+        ),
+    )
+    _plugin_arguments(curve)
+    curve.add_argument("--out", required=True, help="Folder that holds training runs.")
+    curve.add_argument("--run-id", required=True, help="The run id given to model train.")
+    curve.add_argument(
+        "--points",
+        type=int,
+        default=DEFAULT_POINTS,
+        metavar="N",
+        help=f"At most N training points and N validation points, {MIN_POINTS} to {MAX_POINTS} "
+        f"(default {DEFAULT_POINTS}).",
+    )
+    curve.add_argument("--json", action="store_true", help="One JSON document; no paths.")
+    curve.set_defaults(func=curve_command)
 
     package = new_parser(
         "package",
@@ -1494,13 +1528,7 @@ def _checkpoints(args: argparse.Namespace) -> None:
             f"The {manifest.name} plugin does not declare training (its manifest has no "
             "train block), so it has no checkpoints to list."
         )
-    run_id = _check_run_id(str(args.run_id))
-    run_dir = Path(args.out).resolve() / run_id
-    if not run_dir.is_dir():
-        raise TrainError(
-            f"{run_dir} is not a folder, so it holds no training run. Check --out and "
-            "--run-id: model train writes its run into <out>/<run-id>."
-        )
+    run_id, run_dir = _training_run(args)
     found = list_checkpoints(run_dir, train.checkpoints)
     curve_path = run_dir / CURVE_FILE
     points = read_curve(curve_path).points if curve_path.is_file() else ()
@@ -1531,6 +1559,40 @@ def _checkpoints(args: argparse.Namespace) -> None:
     if found:
         newest = shlex.quote(str(run_dir / found[-1].name))  # ready to paste into a shell
         print(f"resume: the same model train command with --resume-from {newest}")
+
+
+def _training_run(args: argparse.Namespace) -> tuple[str, Path]:
+    """The run id and the run folder ``<out>/<run-id>`` of a training, which must exist."""
+    run_id = _check_run_id(str(args.run_id))
+    run_dir = Path(args.out).resolve() / run_id
+    if not run_dir.is_dir():
+        raise TrainError(
+            f"{run_dir} is not a folder, so it holds no training run. Check --out and "
+            "--run-id: model train writes its run into <out>/<run-id>."
+        )
+    return run_id, run_dir
+
+
+def curve_command(args: argparse.Namespace) -> None:
+    _guarded(_curve, args)
+
+
+def _curve(args: argparse.Namespace) -> None:
+    manifest = _manifest(args)
+    if manifest.train is None:
+        raise TrainError(
+            f"The {manifest.name} plugin does not declare training (its manifest has no "
+            "train block), so it has no training curve."
+        )
+    if not MIN_POINTS <= args.points <= MAX_POINTS:
+        raise TrainError(f"--points must be from {MIN_POINTS} to {MAX_POINTS}, not {args.points}.")
+    run_id, run_dir = _training_run(args)
+    view = curve_view(run_dir, run_id, manifest.name, manifest.train.curve, args.points)
+    if args.json:
+        print(json.dumps(view, sort_keys=True, allow_nan=False))
+        return
+    for line in view_lines(view):
+        print(line)
 
 
 def package_command(args: argparse.Namespace) -> None:

@@ -592,9 +592,16 @@ def test_the_model_list_names_the_repairs_each_model_can_take(root: Path) -> Non
     --repair accepts for what it reads (activate's rule), and none where faults are refused."""
     document = cast(dict[str, Any], fault_models())
     assert FaultModels.model_validate(document).model_dump() == document
+    # The options a run records when none is given: a run repaired with others is told apart.
+    recorded = activate(RepairSelection("bev-grid-search"), perturbed=True, modalities=("lidar",))
+    assert recorded is not None
+    options = recorded.record()["options"]
+    assert isinstance(options, dict) and options["cell_m"] == "0.4"
+    known = {"name": "bev-grid-search", "source": "builtin", "version": "1"}
+    unread = {"version": None, "modalities": None, "options": None}
     assert document["repairs"] == [
-        {"name": "bev-grid-search", "source": "builtin", "version": "1", "modalities": ["lidar"]},
-        {"name": "zz-package-fix", "source": "package", "version": None, "modalities": None},
+        {**known, "modalities": ["lidar"], "options": options},
+        {"name": "zz-package-fix", "source": "package", **unread},
     ]
     plugins = {row["name"]: row for row in document["plugins"]}
     named = {

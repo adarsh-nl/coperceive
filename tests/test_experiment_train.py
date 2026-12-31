@@ -786,6 +786,39 @@ def test_a_training_without_a_run_folder_is_said_in_the_words_the_app_reads(
 ) -> None:
     argv = ["model", "checkpoints", f"--manifest={FAKE}", f"--out={tmp_path}", "--run-id=r9"]
     assert CASES["app"]["no_run_folder"] in _refused([*argv, "--json"], capsys)
+    argv[1] = "curve"
+    assert CASES["app"]["no_run_folder"] in _refused([*argv, "--json"], capsys)
+
+
+def test_the_apps_curve_command_works_on_a_training(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Plan parity, app side: the command the app renders to read a training's curve (the Rust
+    test holds it word for word), run on a run of the fake trainer in the app's folder."""
+    app = CASES["app"]
+    _path, paths = _plain(tmp_path)
+    out = tmp_path / "results" / "training"
+    train = ["model", "train", f"--manifest={FAKE}", f"--out={out}", "--epochs=2"]
+    train += [f"--run-id={app['curve']['run_id']}", f"--config={paths['config']}"]
+    train += [f"--train-root={paths['train_root']}", f"--validate-root={paths['validate_root']}"]
+    main(train)
+    capsys.readouterr()
+    # The file that says which coperceive trained lies beside the curve and is no part of it.
+    assert (out / app["curve"]["run_id"] / "coperceive-code.json").is_file()
+
+    here = {
+        f"--manifest={app['manifest']}": f"--manifest={FAKE}",
+        f"--out={app['out']}": f"--out={out}",
+    }
+    skip = len(app["profile"]["environment"]["coperceive_command"])
+    words: list[str] = app["curve"]["argv"][skip:]
+    main([here.get(word, word) for word in words])
+    view = json.loads(capsys.readouterr().out)
+    assert (view["run_id"], view["train_points"], view["validation_points"]) == (
+        app["curve"]["run_id"],
+        4,
+        2,
+    )
 
 
 # -- the format --------------------------------------------------------------------------------

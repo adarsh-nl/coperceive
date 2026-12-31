@@ -498,6 +498,7 @@ coperceive model train <plugin> --out RUNS --run-id ID [--manifest FILE] [--mode
     [--override KEY=VALUE ...] [--option k=v ...] [--resume-from CHECKPOINT]
     [--slurm --slurm-time HH:MM:SS [--stage-data] [--submit]]
 coperceive model checkpoints <plugin> --out RUNS --run-id ID [--manifest FILE] [--json]
+coperceive model curve <plugin> --out RUNS --run-id ID [--manifest FILE] [--points N] [--json]
 coperceive model package <plugin> --out RUNS --run-id ID --to DIR [--manifest FILE] [--checkpoint FILE_NAME]
 coperceive model cache prune --out ROOT [--run-id ID] [--plugin NAME] [--model NAME]
 coperceive model clone --url URL --commit COMMIT --package NAME [--python PATH] --results-root DIR [--run]

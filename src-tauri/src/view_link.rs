@@ -258,7 +258,7 @@ fn units(value: &str) -> usize {
 }
 
 /// `isRunId` of the viewer: a directory name without control characters.
-fn is_run_id(value: &str) -> bool {
+pub(crate) fn is_run_id(value: &str) -> bool {
     !value.is_empty()
         && units(value) <= MAX_ID_UNITS
         && !value.starts_with('.')
@@ -267,7 +267,7 @@ fn is_run_id(value: &str) -> bool {
 }
 
 /// `isSceneId` of the viewer: a run id without `..` that does not end in `.partial`.
-fn is_scene_id(value: &str) -> bool {
+pub(crate) fn is_scene_id(value: &str) -> bool {
     is_run_id(value) && !value.contains("..") && !value.ends_with(".partial")
 }
 

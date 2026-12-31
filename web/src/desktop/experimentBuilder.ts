@@ -182,6 +182,20 @@ export function faultSummary(read: ReadFault): string {
     : `No fault is set; seed ${read.seed}.`;
 }
 
+/**
+ * What a fault spec that names agents asks of a job with several scenes, or null. Agent ids
+ * belong to a scene, and `coperceive model run` checks the spec against every selected scene
+ * before it writes or starts anything.
+ */
+export function agentScenesNote(faultText: string | null, sceneCount: number): string | null {
+  const read = faultText === null ? null : readFaultText(faultText);
+  if (!read || "error" in read || read.agents.length === 0 || sceneCount < 2) return null;
+  return (
+    `The faults name agents of one scene (${read.agents.join(", ")}). If a ticked scene lacks one of them, or it ` +
+    "is that scene's ego, coperceive refuses the whole job before the model starts. Keep only the scenes that have them."
+  );
+}
+
 /** The repair fields as typed: the method's name, and one row per option. */
 export interface RepairFields {
   name: string;
@@ -400,6 +414,8 @@ export function confirmationFacts(
   if (choices.faultText !== null) {
     const read = readFaultText(choices.faultText);
     facts.push("error" in read ? read.error : faultSummary(read));
+    const scenes = agentScenesNote(choices.faultText, choices.sceneIds.length);
+    if (scenes) facts.push(scenes);
   } else {
     facts.push("No faults are injected.");
   }
