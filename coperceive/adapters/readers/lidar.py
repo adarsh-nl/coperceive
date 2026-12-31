@@ -246,8 +246,10 @@ def _stored(column: npt.NDArray[np.float64], kind: str, name: str, path: Path) -
     """The values of an ASCII column as the header's type stores them in four bytes."""
     with np.errstate(over="ignore", invalid="ignore"):
         stored = column.astype(np.dtype(f"<{kind}"))
-    exact = np.isfinite(stored) if kind == "f4" else stored.astype(np.float64) == column
-    if not bool(np.all(exact)):
+    exact: npt.NDArray[np.bool_] = (
+        np.isfinite(stored) if kind == "f4" else stored.astype(np.float64) == column
+    )
+    if not exact.all():
         raise LidarError(
             f"{path}: field {name!r} holds a value that is not a packed colour of its TYPE "
             "in the header. Use the dataset's original point files"
