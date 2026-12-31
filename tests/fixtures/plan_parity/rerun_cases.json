@@ -132,6 +132,10 @@
     {
       "case": "own_code_overrides",
       "app": "app/own_code_overrides.sbatch"
+    },
+    {
+      "case": "path_options",
+      "app": "app/path_options.sbatch"
     }
   ],
   "no_job_spec": [

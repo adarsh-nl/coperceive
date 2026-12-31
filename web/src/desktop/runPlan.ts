@@ -594,6 +594,11 @@ export interface SubmissionPreview {
   /** The node features the script asks for (the run's own, else the model's), if any. */
   constraint?: string | null;
   script: string;
+  /** The job spec written on the cluster just before the job is submitted, and where. */
+  job_spec?: string | null;
+  job_spec_path?: string | null;
+  /** Why a built-in run has no job spec, or what the spec leaves out. */
+  job_spec_note?: string;
   preview_hash: string;
   /** The registered code the script runs, read with it; absent for the plugin's own. */
   code?: CodeFacts | null;
@@ -615,16 +620,19 @@ export interface JobSubmitOutcome {
   state: string;
   queue_reason: string | null;
   plan_id: string;
+  /** Why the submitted run has no job spec on the cluster; absent when it has one. */
+  job_spec_note?: string | null;
 }
 
-/** Plain-language scheduler state, including the pending queue reason. */
+/** Plain-language scheduler state, including the pending queue reason, and the line that
+ * says why the run has no job spec when it has none. */
 export function jobStateLabel(outcome: JobSubmitOutcome): string {
+  const note = outcome.job_spec_note ? ` (${outcome.job_spec_note.replace(/\.$/, "")})` : "";
   if (outcome.state === "pending") {
-    return outcome.queue_reason
-      ? `PENDING — waiting in the queue: ${outcome.queue_reason}`
-      : "PENDING — waiting in the queue";
+    const waiting = "PENDING — waiting in the queue";
+    return (outcome.queue_reason ? `${waiting}: ${outcome.queue_reason}` : waiting) + note;
   }
-  return outcome.state.toUpperCase();
+  return outcome.state.toUpperCase() + note;
 }
 
 /** A live view of a submitted run (mirrors the Rust JobWatchStatus). */

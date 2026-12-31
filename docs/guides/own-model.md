@@ -103,7 +103,7 @@ A saved plan holds to its registration. If you remove the registration from the 
 
 In New experiment, registered code and [config overrides](experiments.md#config-overrides-in-the-app) can be used together. The check of the overrides then uses the same clone folder, package, build choice and interpreter as the job, and imports none of the code. Choose the code first: a check that passed before does not count after you change it. The app also reads the clone's state and the recorded interpreter when it prepares and runs that check, and **Check plan** then reads them twice: to hold the plan to the check, and to build it.
 
-The experiment names the code in `model.code`, and so does the capsule of the finished run, once the worker has reported the same commit.
+The experiment names the code in `model.code`, and so does the capsule of the finished run, once the worker has reported the same commit. The app also writes the job spec of such a run, so its capsule can be run again: **Run again from a capsule…** then asks for the clone folder and, when the job named one, the interpreter, because a capsule holds no path.
 
 ### Save feature maps
 

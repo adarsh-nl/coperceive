@@ -637,6 +637,16 @@ RERUN_INIT_JS = r"""
   // A completed run of another plan: every scene has its boxes, so its plan is not offered.
   const completed = { ...entry, job_id: "4241", plan_id: "plan-1789999999-aabbccddeeff",
                       state: "completed", elapsed: "00:30:00" };
+  // What the app says of the script and the job spec it writes with each of the two.
+  const scriptNote = "The script is the recorded one but for the plan id " +
+    "(script_sha256 agrees).";
+  const spec = (id) => ({
+    job_spec: JSON.stringify({ run_id: id, model: "<b>fusion-net</b>" }, null, 2) + "\n",
+    job_spec_path: "/data/results/runs/" + id + "/.slurm/" + id + ".job.json",
+    job_spec_note: "",
+  });
+  window.__scriptNote = scriptNote;
+  window.__jobSpecs = [spec(fresh).job_spec, spec(plan).job_spec];
   window.__rerunScript = script;
   window.__sameScript = sameScript;
   window.__rerunOptions = options;
@@ -657,14 +667,16 @@ RERUN_INIT_JS = r"""
                preview: { plan_id: fresh, job_name: "coperceive-run-" + fresh,
                           partition: "cpu-a", walltime: "00:20:00", cpus_per_task: 8,
                           gres: "gpu:typea:1", constraint: null, script,
-                          preview_hash: "00000000000000aa" },
+                          preview_hash: "00000000000000aa", ...spec(fresh) },
+               script_note: scriptNote,
                notes: ["model.manifest_sha256 is not checked when the app plans the run; " +
                        "coperceive repro rerun on the cluster checks or notes it"] };
     }
     if (cmd === "preview_submission") {
       return { plan_id: plan, job_name: "coperceive-run-" + plan, partition: "cpu-a",
                walltime: args.options.walltime, cpus_per_task: null, gres: null,
-               constraint: null, script: sameScript, preview_hash: "00000000000000bb" };
+               constraint: null, script: sameScript, preview_hash: "00000000000000bb",
+               ...spec(plan) };
     }
     if (cmd === "submit_run_plan") {
       return { job_id: args.planId === fresh ? "4343" : "4344", state: "pending",
@@ -758,6 +770,8 @@ def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> No
                 region.inner_text()
             )
             assert "model.manifest_sha256 is not checked" in region.inner_text()
+            note = page.evaluate("() => window.__scriptNote")
+            assert note in region.inner_text()
 
             # The dialog: focus on Cancel, the exact script, Escape submits nothing.
             dialog = page.get_by_role("alertdialog")
@@ -766,6 +780,10 @@ def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> No
             dialog.wait_for(timeout=5000)
             assert _active(page) == "Cancel"
             assert page.evaluate("() => window.__rerunScript").strip() in dialog.inner_text()
+            details = dialog.get_by_label("Details", exact=True)
+            assert note in details.inner_text()
+            written = details.get_by_label("Job spec", exact=True)
+            assert written.text_content() == page.evaluate("() => window.__jobSpecs[0]")
             page.keyboard.press("Escape")
             dialog.wait_for(state="detached", timeout=5000)
             assert _calls(page, "submit_run_plan") == []
@@ -854,6 +872,10 @@ def test_run_history_reruns_the_same_plan_after_the_shared_dialog(desktop_server
             text = dialog.inner_text()
             assert page.evaluate("() => window.__sameScript").strip() in text
             assert "writes into the run folder of job 4242" in text
+            written = dialog.get_by_label("Details", exact=True).get_by_label(
+                "Job spec", exact=True
+            )
+            assert written.text_content() == page.evaluate("() => window.__jobSpecs[1]")
             assert "skips each scene that already has its boxes" in text
             assert "model run stops with exit 1" in text
             assert "the job ends failed" in text

@@ -1825,14 +1825,15 @@ options:
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
                         scratch folder). Its md5 must equal the one the run recorded.
-  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
-                        the desktop app submitted, or one planned before job specs existed), write
-                        the capsule with job set to null instead of refusing. Such a capsule
-                        describes the run and cannot be run again. The same holds for a task of a
-                        job array whose files cannot be shown to be the ones that ran: the array
-                        kept no job specs, was planned again since, or its record is gone or holds
-                        no job number. --time-limit, --gpus and --memory then record the scheduler
-                        request; a job spec that is there is still used and its request wins.
+  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script
+                        (planned before job specs existed, or with a value a job spec cannot
+                        hold), write the capsule with job set to null instead of refusing. Such a
+                        capsule describes the run and cannot be run again. The same holds for a
+                        task of a job array whose files cannot be shown to be the ones that ran:
+                        the array kept no job specs, was planned again since, or its record is
+                        gone or holds no job number. --time-limit, --gpus and --memory then record
+                        the scheduler request; a job spec that is there is still used and its
+                        request wins.
 ```
 
 ## `coperceive repro check`
