@@ -57,9 +57,11 @@ done in a part.
 
 **What fails.** The `desktop-windows` job's step "Run Windows fail-fast self-test"
 (`scripts/desktop/test_windows_failfast.ps1`) starts a stand-in step that hangs on purpose
-(`planted-hang`) and checks that the watchdog's evidence file for it holds every expected line. In
-the runs below one evidence collector did not answer within its time limit, so a line was missing
-and the self-test threw `watchdog evidence (planted-hang) lacks '<line>'`.
+(`planted-hang`) and one that waits too long (`planted-wait`), and checks that the watchdog's
+evidence file for each holds every expected line. In the runs below one evidence collector did not
+answer within its time limit, so a line was missing and the self-test threw
+`watchdog evidence (<stand-in>) lacks '<line>'`: for `planted-wait` in the last run, for
+`planted-hang` in the others.
 
 **Where it was seen.** Each time on the first attempt of the run:
 
@@ -68,21 +70,21 @@ and the self-test threw `watchdog evidence (planted-hang) lacks '<line>'`.
 | 51136938602 | `f55a6b4` on `release/v0.1.4` | `foreground window: hwnd=` | foreground window and hung-window flags: `<not collected: timed out after 15 s>` |
 | 51122454383 | #322, head `5ae52cd` of the F10 part | `foreground window: hwnd=` | foreground window and hung-window flags: `<not collected: timed out after 15 s>` |
 | 51413349089 | #337, head `cdd6d8e` of the B3b part | `saved as ` | screenshot: `<not collected: timed out after 10 s>` |
+| 52268896165 | #405, head `a589f4b` of the B6d part | `saved as ` | screenshot: `<not collected: timed out after 10 s>` |
 
 **Why the cause is outside those changes.**
 
 - The same step fails in the same way (the foreground-window collector timing out after 15 s) on
   `release/v0.1.4` (run 51136938602 on `f55a6b4`), whose history since the point where
   `release/v0.2.0` began holds none of the v0.2 parts.
-- The self-test and the helpers it loads live under `scripts/desktop/`. Neither #322 nor #337
-  changes any file under `scripts/`.
+- The self-test and the helpers it loads live under `scripts/desktop/`. None of #322, #337 and
+  #405 changes any file under `scripts/`.
 - The job passed on the second attempts of runs 51122454383 (#322) and 51413349089 (#337).
-- The screenshot collector's 10 s timeout (#337's run) has not been seen on a commit without a v0.2
+- The screenshot collector's 10 s timeout (the runs of #337 and #405) has not been seen on a commit without a v0.2
   part; it is a different collector in the same evidence file and the same step.
 
 **What would unblock it.** Since these runs, #350 ("precompile SmokeWindows helper outside timed
 15s Windows evidence collector", merged into `release/v0.1.4`) has reached `release/v0.2.0`; it
-targets the 15 s foreground-window timeouts. Whether it removes them, and whether the 10 s
-screenshot timeout recurs, is not yet known. If either recurs: a maintainer's decision on the
-collectors' time limits on hosted Windows runners, or a measure of how long each collector takes
-there.
+targets the 15 s foreground-window timeouts. The 10 s screenshot timeout has recurred with it (#405's run). It
+needs a maintainer's decision on the collectors' time limits on hosted Windows runners, or a
+measure of how long each collector takes there.

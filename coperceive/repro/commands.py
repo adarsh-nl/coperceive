@@ -84,8 +84,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     export.add_argument(
         "--allow-no-job-spec",
         action="store_true",
-        help="With --capsule: when the run has no job spec beside its job script (a run the "
-        "desktop app submitted, or one planned before job specs existed), write the capsule "
+        help="With --capsule: when the run has no job spec beside its job script (planned "
+        "before job specs existed, or with a value a job spec cannot hold), write the capsule "
         "with job set to null instead of refusing. Such a capsule describes the run and cannot "
         "be run again. The same holds for a task of a job array whose files cannot be shown to "
         "be the ones that ran: the array kept no job specs, was planned again since, or its "

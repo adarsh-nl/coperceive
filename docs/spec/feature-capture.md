@@ -1,6 +1,6 @@
-# Feature capture, format 1
+# Feature capture, formats 1 and 2
 
-`coperceive model run --capture-features` asks a model plugin to save, for every frame the model runs, a small picture of what the network computed: one bird's-eye-view map per agent before fusion and one map of the fused features. This page is the contract for those files: the reduction, the quantisation, the grid, the two files of a frame, the scene index, the entry in `run.json`, and the byte budget. The protocol keys that carry the request are in the [model-plugin spec](model-plugin.md#protocol). The OpenCOOD plugin is the first writer ([its page](../models/opencood.md#capture-feature-maps)).
+`coperceive model run --capture-features` asks a model plugin to save, for every frame the model runs, a small picture of what the network computed: one bird's-eye-view map per agent before fusion, one map of the fused features and, for models whose fusion has one, each agent's share in the fusion. This page is the contract for those files: the reduction, the quantisation, the grid, the two files of a frame, the scene index, the entry in `run.json`, and the byte budget. The protocol keys that carry the request are in the [model-plugin spec](model-plugin.md#protocol). The OpenCOOD plugin is the first writer ([its page](../models/opencood.md#capture-feature-maps)).
 
 No raw feature tensor is written: the reduction below runs inside the plugin, on the tensor a forward hook receives, and only its result is kept. Nothing is captured unless the option is given, and the run's boxes are the same with and without it.
 
@@ -25,6 +25,24 @@ A plane is one 2-D map, `rows × cols` cells, one byte per cell.
 - **Quantisation, `uint8`.** `scale = max(m) / 255` over the plane's finite values, and the stored byte is `q = round(m / scale)`, rounding halves to even, limited to 0 to 255. A reader recovers `m ≈ scale · q`; the error is at most `scale / 2`. A value that is not finite is stored as 0 and counted in `non_finite`. A plane with no positive value is all zeros with `scale` 0.
 - **Scales are per plane.** Compare two planes by `scale · q`, never by `q`.
 
+## Fusion weights
+
+Format version 2 adds one more kind of plane, `weight`: for each agent, at each cell of the fused map, its share in the fusion. A share is a number from 0 to 1, and the agents' shares at a cell add up to 1; for a frame with one agent, every cell is 1. The stored byte is `q = round(255 · share)`, halves to even, so `scale` is always 1/255, whatever the plane holds, and planes of different agents and frames compare byte for byte. Rounding moves each share by at most 1/510, so the stored shares of `A` agents add up to 1 within `A / 510`, plus the 0.001 a writer allows before rounding (**Not available**, below).
+
+What the share is a share of depends on how the model fuses. The index names one of three measures in `model.weights.measure`, and the module it was read from in `model.weights.layer`. For `A` agents, the agent `j`, and the cell `(r, c)`:
+
+| Measure | Models | Definition |
+| --- | --- | --- |
+| `fused_share` | PointPillar attentive fusion, first scale (the one whose fused map is stored) | The fusion is scaled dot-product attention among the agents' feature vectors `x_1 … x_A` at one cell, and the row kept as the fused value is that of the agent the model fuses into, `x_1`. The share is that row's weight, `w_j = exp(x_1 · x_j / s) / Σ_k exp(x_1 · x_k / s)`, with `s` the module's own scale. The fused value at the cell is exactly `Σ_j w_j · x_j`. There is one head and no window. The model fuses again at its coarser scales with weights of their own, which are not stored. |
+| `attention_share` | CoBEVT with its agent mask on | The last fusion block's **window** attention, whose tokens are the cells of one window in every agent slot. The softmax gives a weight from each token to each token. The share is the weights averaged over the heads, added up over all cells of the window for the agent `j`, and averaged over the agent slots of the cell `(r, c)`, because the model averages those slots into the fused map. It is a share of attention, not of the fused value: the residual connections, the feed-forward layers, the grid attention after it and the earlier blocks also shape that value and are not counted. |
+| `channel_share` | F-Cooper | The fusion keeps the largest value per channel and has no weights. The share is the part of the channels whose fused value is the agent's own; a channel in which `n` agents hold the largest value counts `1 / n` for each. A channel that is 0 for every agent is such a tie. |
+
+The window attention is used rather than the grid attention of the same block because its weights stay within the window around the cell, so the share belongs to the place it is drawn at; the grid attention's weights go to cells spread over the whole map.
+
+**A share is not a proof that the agent helped.** `fused_share` and `channel_share` say which agents the fused value at a cell comes from; `attention_share` says only where one attention layer looks, not where the fused value comes from. An agent can have a large share where it adds nothing to the boxes, and an agent without data at a cell can still have a share there: attentive fusion has no mask, so an agent whose features are all 0 gets the weight `exp(0)` like any other score. What an agent adds is measured by leaving it out ([agent contribution](../guides/agent-contribution.md)).
+
+**Not available.** When the plugin does not know the model's fusion, or a frame's weights do not pass its checks (every share 0 or more, adding up to 1 within 0.001 before rounding; for `fused_share`, the weighted sum must also give the module's own output), the frame has no `weight` plane and `model.weights.reason` says why. Its other planes are stored as before, and capture goes on.
+
 ## The planes file
 
 `<time_us>.features.bin` is the frame's planes one after another in the order the index lists them, each row by row (row 0 first, column 0 first), with no header and no padding. Its length is the sum of `rows · cols` over the planes.
@@ -37,16 +55,16 @@ It is plain bytes and not `.npy` because a plane has nothing to describe that th
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `format`, `format_version` | str, int | `coperceive-features`, `1`. |
+| `format`, `format_version` | str, int | `coperceive-features`, `1` or `2` (§Versions). |
 | `scene_id`, `time_us` | str, int | The scene and the sample time of the frame. |
-| `reduction`, `dtype` | str | `mean_abs`, `uint8`: the only values in version 1. |
+| `reduction`, `dtype` | str | `mean_abs`, `uint8`: the only values. `mean_abs` is the reduction of the `agent` and `fused` planes. |
 | `planes_file` | str | `<time_us>.features.bin`: the file beside this one, never a path. |
 | `planes_bytes`, `planes_sha256` | int, str | The planes file's length and SHA-256 (64 lowercase hexadecimal characters). |
-| `model` | object | `class`, `agent_layer`, `fused_layer`: the model class and the two modules whose outputs were reduced, as the plugin names them. For people; nothing is placed by them. |
+| `model` | object | `class`, `agent_layer`, `fused_layer`: the model class and the two modules whose outputs were reduced, as the plugin names them. For people; nothing is placed by them. In version 2 also `weights`, exactly `{measure, layer, reason}`: the measure and its module with `reason` `null`, or `measure` and `layer` `null` with the `reason` the frame has no weights. |
 | `grid` | object | Where the planes lie (§The grid). |
-| `planes` | list | One object per agent, each agent once, then the fused plane last. |
+| `planes` | list | One object per agent, each agent once, then the fused plane. In version 2, when `model.weights.measure` is not `null`, one `weight` plane per agent follows, in the same agent order and with the fused plane's rows and columns. |
 
-Each plane: `kind` (`agent` or `fused`), `agent_id` (the scene's agent id, `null` for the fused plane), `rows`, `cols`, `scale` (a finite number, 0 or more) and `non_finite` (how many cells were not finite).
+Each plane: `kind` (`agent`, `fused` or, in version 2, `weight`), `agent_id` (the scene's agent id, `null` for the fused plane), `rows`, `cols`, `scale` (a finite number, 0 or more) and `non_finite` (how many cells were not finite). A `weight` plane has `scale` 1/255 and `non_finite` 0.
 
 ## The grid
 
@@ -54,7 +72,7 @@ All planes of a frame cover the same rectangle. It is given in the **body frame*
 
 | Key | Meaning |
 | --- | --- |
-| `frame` | `body`: the only value in version 1. |
+| `frame` | `body`: the only value. |
 | `agent_id` | The agent whose body frame the rectangle is in (the agent the model fuses into). |
 | `world_from_body` | That agent's pose as the plugin received it for this frame, `{qw, qx, qy, qz, tx, ty, tz}` as in the protocol. It is the pose the frame's boxes were placed with, so `p_world = world_from_body · p_body` puts the planes where the boxes are. |
 | `corner_xy_m` | `[x, y]` of the outer corner of the cell at row 0, column 0. |
@@ -76,7 +94,7 @@ A reader refuses a grid it could not draw: a `world_from_body` whose quaternion 
 
 | Key | Meaning |
 | --- | --- |
-| `format`, `format_version` | `coperceive-features`, `1`. |
+| `format`, `format_version` | `coperceive-features`, `1`: the version of this block, not of the frames, whose own indexes say theirs. |
 | `scenes` | One entry per scene that completed while capture was asked for, in the order they were stored; the keys of an entry are under this table. A scene that failed, or that was written without the option, has no entry and no `features` folder. |
 | `status` | `complete`: capture did not stop in any listed scene, nor in this invocation. `partial`: it stopped somewhere, so at least one listed scene has not all of its frames, or a scene of this invocation failed after capture had stopped. `unavailable`: no scene has features because the plugin or model cannot be captured. The run's own `status` is separate and is never changed by capture. |
 | `reason` | `null` when `complete`; else the first reason in the order of `scenes`, then this invocation's own. It starts with `byte budget reached` when the budget stopped capture. |
@@ -94,12 +112,20 @@ So `run.json` lists each scene's index with its size and hash, and the index lis
 
 Capture stops for the rest of an invocation at the first thing it cannot store: the budget, a frame whose files are refused, or a frame the plugin cannot describe (for example a model that kept fewer agents than were sent, so its feature rows cannot be matched to agents). Later frames and scenes of that invocation have boxes and no maps.
 
+## Versions
+
+- **1** has the `agent` and `fused` planes. **2** adds `model.weights` and the `weight` planes; everything else is the same. The scene index and the block in `run.json` are the same for both and keep their version 1.
+- A reader of version 2 reads every version 1 file. Such a frame has no word on fusion weights.
+- A reader of version 1 refuses a version 2 frame by its version: `the frame index is not coperceive-features version 1`. The top-level keys are the same in both, so it gets as far as the version. An older coperceive cannot show the maps of such a run; its boxes are not affected.
+- The parent says the highest version it reads in its request (`configure.capture.features.format_version`), and the plugin writes version 2 only when asked for 2 or more. So an older coperceive with a newer plugin still gets version 1, and a newer coperceive with an older plugin gets version 1 and reads it.
+
 ## Byte budget and sizes
 
 - **Budget.** A run folder stores at most `--capture-max-bytes` bytes of frame files, 268,435,456 (256 MiB) by default. The two files of every stored frame count, those of scenes stored by earlier invocations on the same run id included; the scene indexes do not. A frame is taken whole or not at all: when the next frame does not fit, capture stops for the rest of the run, the run goes on, and `status` is `partial`. The plugin stops writing, and the parent refuses a frame that does not fit whatever the plugin does. A later invocation whose budget is below what the run folder already stores adds nothing and removes nothing. To capture what did not fit, give a larger budget and run those scenes again with `--force`: a scene that already has its boxes is skipped otherwise.
 - **Size of a frame.** `A · R · C + R_f · C_f + index_bytes` bytes, for `A` agents in the frame, per-agent planes of `R × C` cells and a fused plane of `R_f × C_f`. The grid is the model's own (nothing is resampled), so the worst case for a model is `A_max · R · C + R_f · C_f + 65,536` with `A_max` the most agents it fuses. As an illustration of the arithmetic, not a measured shape: 5 agents on a 100 × 352 grid with a fused map of the same size would be 6 × 35,200 = 211,200 bytes of planes per frame.
-- **Limits a reader enforces.** `rows` and `cols` at most 4,096, a plane at most 1,048,576 cells, at most 65 planes, an index of at most 65,536 bytes, text values of at most 300 characters.
+- **Fusion weights** add `A · R_f · C_f` bytes, and count against the budget like every other plane. With planes of one size a frame grows from `A + 1` to `2A + 1` planes, less than twice as many: by the same arithmetic, two agents on 100 × 352 cells go from 105,600 to 176,000 bytes. They are stored whenever the model has them, without an option of their own; the budget bounds the run as before, and is reached after fewer frames.
+- **Limits a reader enforces.** `rows` and `cols` at most 4,096, a plane at most 1,048,576 cells, at most 65 planes in version 1 and 129 in version 2, an index of at most 65,536 bytes, text values of at most 300 characters.
 
-## What version 1 does not hold
+## What the format does not hold
 
-Fusion or attention weights, single channels, more than one layer per kind, and resampled grids. A later version adds them as new plane kinds or keys under a higher `format_version`; a reader of version 1 refuses a version it does not know.
+Single channels, single attention heads, more than one layer per kind, and resampled grids. A later version adds them as new plane kinds or keys under a higher `format_version`; a reader refuses a version it does not know.

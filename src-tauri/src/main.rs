@@ -39,6 +39,7 @@ use coperceive_desktop::sweep_array;
 use coperceive_desktop::{training, training_curves};
 
 mod model_code_commands;
+mod sweep_score_commands;
 
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarSession>>,
@@ -5830,6 +5831,9 @@ fn main() {
             sweep_array_submit,
             sweep_array_status,
             open_sweep_cell,
+            sweep_score_commands::sweep_scores,
+            sweep_score_commands::sweep_score_command,
+            sweep_score_commands::sweep_score_submit,
             remote_view_cache,
             remote_scan,
             pick_save_path,

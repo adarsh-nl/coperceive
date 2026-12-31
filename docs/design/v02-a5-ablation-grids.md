@@ -42,6 +42,7 @@ cell opens its run and that run's failure groups. Verified with a real grid of a
 | a5c2 (done, above) | The app's results side: per-task status read by the app's job watcher (held to the command line's reader by one vector file), the results matrix of the cells by their fault values, whose cells open their run in the viewer (whose Failures section lists the run's failure groups once the cell is scored), and submitted sweeps kept on the computer so a sweep can be opened again after a restart. Moved out of a5c to keep a5c under the size limit. | a5c, failure groups (B2) |
 | a5d (this part, below) | What the real arrays showed, what is still not seen, and the one defect they exposed: scoring a finished array after an update no longer runs its cells again. | a5a, a5b, a5c2; a real sweep over a per-agent fault (A6) |
 | a5e (done, below) | A capsule for every run of a job array: the job spec of each task, the `array` block that says which task of which array a run was, and `repro rerun` of it as a single job, from the command line and from the app. `experiment fetch` for the cells of a grid. | a5b |
+| a5f (done, below) | The scores of a sweep in the app's results matrix, and one scoring job for a finished sweep (`--score-only`), from the app and from the command line. | a5c2, a5d |
 
 **The app side is parts a5c and a5c2.** a5a changes no app code: the app cannot emit or submit an
 array before a5c, and no app/CLI parity case exists for it until then. The command line
@@ -566,6 +567,35 @@ its own options and config overrides. Python plans the real array, holds the kep
 the fixture and compares the command line's rerun with the app's script through the listed
 differences; Rust runs the same job spec again in the app and compares the script byte for
 byte.
+
+## a5f in detail
+
+**Where scoring runs.** It is one short CPU job. On a login node it would be heavy work: it
+reads every scene and matches every box of every frame of every cell in one Python process,
+and a missing run would start the model there. Scoring inside the array's own tasks would not
+help a sweep that has already run, would change the array's script, and `sweep.json` needs all
+cells anyway. `--score-only` closes the way to the model: it applies the test `run_batch`
+applies to skip a scene, before anything is written. The job runs the user's own command with
+that flag, so there is no second way to score, and a run that only skips finished scenes keeps
+its stored job ids. Two scoring jobs would write the same files, so a second submission needs
+the scheduler's word that the first has ended; no answer is not that word, and a marker file
+stands for a submission whose job id was not recorded.
+
+**What the app reads.** `sweep.json`, at most 4 MiB, and `<run-id>.score.json`, which names the
+scoring job. Names are closed, a link is not followed, and a file that is cut short, foreign, of
+another version, or about other cells than the task map's shows no number and says why. The
+thresholds must follow the config loader's own rules, and a file with more than 64 metrics is
+refused before any number is looked at, so a damaged file cannot fill the page. A file that
+names a preset must hold that preset's one config, so no other numbers get its name. The
+numbers are those of `sweep.json`: scoring one cell again by itself does not change them.
+`tests/fixtures/sweep_scores/vectors.json` holds the reader and the command line together: the
+document, the protocol lines and the scoring command, which `tests/test_sweep_array_app_parity.py`
+runs beside the same sweep typed by hand.
+
+**What a cell says.** Its number with the metric; the criterion, threshold, classes, preset or
+config, limits on range and visibility and protocol stand once above the matrix, because they
+are the same for every cell. The score threshold is not among them: it sets precision and recall
+and does not change a mean average precision. No cell is marked best.
 
 ## Decisions
 

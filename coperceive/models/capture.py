@@ -34,7 +34,8 @@ from coperceive.evaluation.predictions import QUATERNION_TOLERANCE, check_scene_
 
 FORMAT = "coperceive-features"
 INDEX_FORMAT = "coperceive-feature-index"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # the highest frame version read: 1 has no fusion weights
+LISTING_VERSION = 1  # of a scene index and of run.json's feature_capture block
 FEATURES_DIR = "features"
 SCENE_INDEX = "index.json"
 INDEX_SUFFIX = ".features.json"
@@ -42,7 +43,10 @@ PLANES_SUFFIX = ".features.bin"
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 MAX_INDEX_BYTES = 65536
 MAX_SCENE_INDEX_BYTES = 1 << 26
-MAX_PLANES = 65
+MAX_PLANES = 65  # of version 1: 64 agents and the fused plane
+MAX_WEIGHTED_PLANES = 129  # of version 2: one more per agent
+WEIGHT_SCALE = 1 / 255  # a weight plane's fixed scale: its range is 0 to 1
+MEASURES = ("fused_share", "attention_share", "channel_share")
 MAX_PLANE_SIDE = 4096
 MAX_PLANE_CELLS = 1 << 20
 TEXT_LIMIT = 300
@@ -70,12 +74,22 @@ class FeatureError(CoperceiveError):
 
 @dataclass(frozen=True)
 class Plane:
-    kind: str  # agent | fused
+    kind: str  # agent | fused | weight
     agent_id: str | None
     rows: int
     cols: int
     scale: float  # value ~ scale * stored byte
     non_finite: int
+
+
+@dataclass(frozen=True)
+class Weights:
+    """What a version 2 frame says of its fusion weights: which share its ``weight`` planes
+    hold and from which module, or (``measure`` and ``layer`` ``None``) why it has none."""
+
+    measure: str | None
+    layer: str | None
+    reason: str | None
 
 
 @dataclass(frozen=True)
@@ -90,6 +104,7 @@ class FrameIndex:
     planes_sha256: str
     grid: Mapping[str, object]
     model: Mapping[str, object]
+    weights: Weights | None = None  # None: a version 1 frame
 
 
 # -- the reader --------------------------------------------------------------------------------
@@ -133,10 +148,10 @@ def _numbers(value: object, what: str, count: int) -> list[float]:
     return [_number(item, f"{what}[{i}]") for i, item in enumerate(items)]
 
 
-def _plane(value: object, what: str) -> Plane:
+def _plane(value: object, what: str, version: int) -> Plane:
     raw = _obj(value, what, _PLANE_KEYS)
     kind, agent_id = raw["kind"], raw["agent_id"]
-    if kind == "agent":
+    if kind == "agent" or (kind == "weight" and version > 1):
         agent_id = _text(agent_id, f"{what}.agent_id")
     elif kind != "fused" or agent_id is not None:
         raise FeatureError(f"{what} must be an agent plane, or a fused plane with a null agent_id")
@@ -148,7 +163,41 @@ def _plane(value: object, what: str) -> Plane:
     if scale < 0:
         raise FeatureError(f"{what}.scale must not be negative")
     non_finite = _int(raw["non_finite"], f"{what}.non_finite", 0, rows * cols)
+    if kind == "weight" and (scale != WEIGHT_SCALE or non_finite != 0):
+        raise FeatureError(f"{what} must have the scale 1/255 of a weight plane, all cells finite")
     return Plane(str(kind), agent_id, rows, cols, scale, non_finite)
+
+
+def _weights(value: object) -> Weights:
+    raw = _obj(value, "model.weights", frozenset({"measure", "layer", "reason"}))
+    measure, layer, reason = raw["measure"], raw["layer"], raw["reason"]
+    if measure is None:
+        if layer is not None:
+            raise FeatureError("model.weights must name no layer when it has no measure")
+        return Weights(None, None, _text(reason, "model.weights.reason"))
+    if measure not in MEASURES or reason is not None:
+        raise FeatureError("model.weights must have a measure this version knows, or a reason")
+    return Weights(str(measure), _text(layer, "model.weights.layer"), None)
+
+
+def _check_planes(planes: tuple[Plane, ...], weights: Weights | None) -> list[str | None]:
+    """The agents of ``planes``, whose order must be: one plane per agent, the fused plane,
+    then, for a frame with fusion weights, one weight plane per agent in the same order."""
+    fused = next((i for i, plane in enumerate(planes) if plane.kind == "fused"), len(planes))
+    agents = [plane.agent_id for plane in planes[:fused]]
+    kinds = {plane.kind for plane in planes[:fused]}
+    if fused == len(planes) or kinds != {"agent"} or len(set(agents)) != len(agents):
+        raise FeatureError("planes must be one plane per agent, each agent once, then the fused")
+    shares = planes[fused + 1 :]
+    shape = (planes[fused].rows, planes[fused].cols)
+    wanted = agents if weights is not None and weights.measure is not None else []
+    found = [(plane.kind, plane.agent_id, (plane.rows, plane.cols)) for plane in shares]
+    if found != [("weight", agent_id, shape) for agent_id in wanted]:
+        raise FeatureError(
+            "after the fused plane come one weight plane per agent, in the agents' order and of "
+            "the fused plane's size, when the frame has fusion weights, and nothing otherwise"
+        )
+    return agents
 
 
 def parse_frame_index(data: bytes) -> FrameIndex:
@@ -161,10 +210,13 @@ def parse_frame_index(data: bytes) -> FrameIndex:
         raise FeatureError(f"the frame index is not JSON: {type(exc).__name__}") from None
     doc = _obj(loaded, "the frame index", _FRAME_KEYS)
     version = doc["format_version"]
-    if doc["format"] != FORMAT or type(version) is not int or version != FORMAT_VERSION:
-        raise FeatureError(f"the frame index is not {FORMAT} version {FORMAT_VERSION}")
+    if doc["format"] != FORMAT or type(version) is not int or not 1 <= version <= FORMAT_VERSION:
+        raise FeatureError(
+            f"the frame index is not {FORMAT} version 1 or {FORMAT_VERSION}, which this "
+            "coperceive reads"
+        )
     if doc["reduction"] != "mean_abs" or doc["dtype"] != "uint8":
-        raise FeatureError("version 1 has only the reduction mean_abs and the type uint8")
+        raise FeatureError("the format has only the reduction mean_abs and the type uint8")
     time_us = _int(doc["time_us"], "time_us", 0, 2**63 - 1)
     grid = _obj(doc["grid"], "grid", _GRID_KEYS)
     if grid["frame"] != "body":
@@ -183,19 +235,21 @@ def parse_frame_index(data: bytes) -> FrameIndex:
     z_min, z_max = _numbers(grid["z_range_m"], "grid.z_range_m", 2)
     if z_min > z_max:
         raise FeatureError("grid.z_range_m must be [z_min, z_max] with z_min not above z_max")
-    model = _obj(doc["model"], "model", frozenset({"class", "agent_layer", "fused_layer"}))
-    for key, value in model.items():
-        _text(value, f"model.{key}")
+    named = ("class", "agent_layer", "fused_layer")
+    more = ("weights",) if version > 1 else ()
+    model = _obj(doc["model"], "model", frozenset({*named, *more}))
+    for key in named:
+        _text(model[key], f"model.{key}")
+    weights = _weights(model["weights"]) if version > 1 else None
     listed = cast(list[object], doc["planes"]) if isinstance(doc["planes"], list) else []
-    if not 2 <= len(listed) <= MAX_PLANES:
-        raise FeatureError(f"planes must list 2 to {MAX_PLANES} planes")
-    planes = tuple(_plane(item, f"planes[{i}]") for i, item in enumerate(listed))
-    agents = [plane.agent_id for plane in planes[:-1]]
-    if planes[-1].kind != "fused" or None in agents or len(set(agents)) != len(agents):
-        raise FeatureError("planes must be one plane per agent, each agent once, then the fused")
+    most = MAX_PLANES if version == 1 else MAX_WEIGHTED_PLANES
+    if not 2 <= len(listed) <= most:
+        raise FeatureError(f"planes must list 2 to {most} planes")
+    planes = tuple(_plane(item, f"planes[{i}]", version) for i, item in enumerate(listed))
+    agents = _check_planes(planes, weights)
     if _text(grid["agent_id"], "grid.agent_id") not in agents:
         raise FeatureError("grid.agent_id must be the agent of one of the planes")
-    planes_bytes = _int(doc["planes_bytes"], "planes_bytes", 2, MAX_PLANES * MAX_PLANE_CELLS)
+    planes_bytes = _int(doc["planes_bytes"], "planes_bytes", 2, most * MAX_PLANE_CELLS)
     if planes_bytes != sum(plane.rows * plane.cols for plane in planes):
         raise FeatureError("planes_bytes is not the sum of rows x cols over the planes")
     digest = doc["planes_sha256"]
@@ -212,6 +266,7 @@ def parse_frame_index(data: bytes) -> FrameIndex:
         planes_sha256=digest,
         grid=grid,
         model=model,
+        weights=weights,
     )
 
 
@@ -243,8 +298,8 @@ def parse_scene_index(data: bytes, scene_id: str) -> tuple[StoredFrame, ...]:
     keys = frozenset({"format", "format_version", "scene_id", "frames"})
     doc = _obj(loaded, "the scene index", keys)
     version = doc["format_version"]
-    if doc["format"] != INDEX_FORMAT or type(version) is not int or version != FORMAT_VERSION:
-        raise FeatureError(f"the scene index is not {INDEX_FORMAT} version {FORMAT_VERSION}")
+    if doc["format"] != INDEX_FORMAT or type(version) is not int or version != LISTING_VERSION:
+        raise FeatureError(f"the scene index is not {INDEX_FORMAT} version {LISTING_VERSION}")
     if doc["scene_id"] != scene_id:
         raise FeatureError("the scene index names another scene")
     listed = cast(list[object], doc["frames"]) if isinstance(doc["frames"], list) else None
@@ -262,7 +317,7 @@ def parse_scene_index(data: bytes, scene_id: str) -> tuple[StoredFrame, ...]:
         digests = (raw["index_sha256"], raw["planes_sha256"])
         if not all(isinstance(d, str) and _SHA256.fullmatch(d) for d in digests):
             raise FeatureError(f"frames[{i}] must give two SHA-256 digests")
-        most = MAX_INDEX_BYTES + MAX_PLANES * MAX_PLANE_CELLS
+        most = MAX_INDEX_BYTES + MAX_WEIGHTED_PLANES * MAX_PLANE_CELLS
         size = _int(raw["bytes"], f"frames[{i}].bytes", 2, most)
         index_sha, planes_sha = str(digests[0]), str(digests[1])
         frames.append(StoredFrame(time_us, names[0], index_sha, names[1], planes_sha, size))
@@ -390,6 +445,10 @@ class FeatureStore:
         self.status = "complete"
         self.reason: str | None = None
         self.budget_reached = False
+        # Per frame this invocation kept, why it has no fusion weights ("" when it has them);
+        # the open scene's are apart until the scene is kept.
+        self._weight_reasons: list[str] = []
+        self._open_reasons: list[str] = []
         self._asking = requested
         self._scenes: dict[str, dict[str, object]] = {}
         self._open: tuple[str, list[dict[str, object]]] | None = None
@@ -459,7 +518,7 @@ class FeatureStore:
         status, reason = self._summary()
         return {
             "format": FORMAT,
-            "format_version": FORMAT_VERSION,
+            "format_version": LISTING_VERSION,
             "status": status,
             "reason": reason,
             "max_bytes": self.max_bytes,
@@ -471,16 +530,21 @@ class FeatureStore:
     # -- one scene -------------------------------------------------------------------------
 
     def request(self) -> dict[str, object] | None:
-        """``configure.capture`` for the next scene, or ``None`` once capture has ended."""
+        """``configure.capture`` for the next scene, or ``None`` once capture has ended.
+
+        ``format_version`` is the highest this reader takes: a plugin that knows it may add
+        fusion weights, and one that does not writes version 1."""
         if not self._asking:
             return None
-        return {"features": {"max_bytes": max(0, self.remaining)}}
+        free = max(0, self.remaining)
+        return {"features": {"max_bytes": free, "format_version": FORMAT_VERSION}}
 
     def begin_scene(self, scene_id: str) -> None:
         """A scene of a run that asked for capture starts (also after capture has ended: the
         scene is then listed without features, with the reason)."""
         if self.requested:
             self._open = (scene_id, [])
+            self._open_reasons = []
 
     def _end(self, status: str, reason: str) -> None:
         self._asking = False
@@ -547,6 +611,8 @@ class FeatureStore:
             why = str(exc) if isinstance(exc, FeatureError) else type(exc).__name__
             self._end("partial", f"capture stopped: a frame's files were refused ({why})")
             return
+        if index.weights is not None:
+            self._open_reasons.append(index.weights.reason or "")
         frames.append(
             {
                 "time_us": time_us,
@@ -567,7 +633,7 @@ class FeatureStore:
         if frames:
             body = {
                 "format": INDEX_FORMAT,
-                "format_version": FORMAT_VERSION,
+                "format_version": LISTING_VERSION,
                 "scene_id": scene_id,
                 "frames": frames,
             }
@@ -584,6 +650,7 @@ class FeatureStore:
         if frames:
             self._clear_source(scene_id)
             self._open = None
+            self._weight_reasons += self._open_reasons
         else:
             self.abandon_scene()
         entry["frames"] = len(frames)
@@ -604,6 +671,19 @@ class FeatureStore:
                 (self.run_dir / scene_id).rmdir()  # only when nothing else is in it
             except OSError:
                 pass
+
+    def describe_weights(self) -> str | None:
+        """One line for the command's output when frames this invocation kept have no fusion
+        weights: that there are none, or for how many frames they are missing."""
+        reasons = [reason for reason in self._weight_reasons if reason]
+        if not reasons:
+            return None
+        # The child's words, for one printed line: no line break, no control character.
+        why = "".join(c for c in " ".join(reasons[0].split()) if c.isprintable())
+        if len(reasons) == len(self._weight_reasons):
+            return f"fusion weights not available: {why}"
+        counted = f"{len(reasons)} of {len(self._weight_reasons)} frames"
+        return f"fusion weights missing for {counted}; reason at the first of them: {why}"
 
     def _clear_source(self, scene_id: str) -> None:
         """Remove what the child left for this scene, and the folders that are now empty, so

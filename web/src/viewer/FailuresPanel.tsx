@@ -20,6 +20,7 @@ import {
   type FailuresRequest,
   type ListChoice,
 } from "./failures";
+import FailuresExport, { type Saving } from "./FailuresExport";
 import type { RunInfo } from "./predictionTypes";
 import { goToViewLocation } from "./viewLocation";
 import "./failuresPanel.css";
@@ -141,7 +142,7 @@ function Results({ view, onBucket }: { view: FailureMinerView; onBucket: (cause:
   );
 }
 
-function FailuresBody({ run, runs, token }: { run: string; runs: readonly RunInfo[]; token: string }) {
+function FailuresBody({ run, runs, token, saving, onSaving }: Props & { run: string; saving: Saving; onSaving: (next: Saving) => void }) {
   const uid = useId();
   const [form, setForm] = useState<FailuresRequest>(() => defaultRequest(run));
   const [asked, setAsked] = useState<Asked>(() => ({ request: form, n: 0 }));
@@ -175,6 +176,7 @@ function FailuresBody({ run, runs, token }: { run: string; runs: readonly RunInf
     const clean = cleanRequest(next);
     setForm(clean);
     setAsked((current) => ({ request: clean, n: current.n + 1 }));
+    if (!saving.busy) onSaving({ busy: false, note: "" });
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -319,6 +321,7 @@ function FailuresBody({ run, runs, token }: { run: string; runs: readonly RunInf
           <Results view={load.view} onBucket={(cause, bucket) => ask({ ...form, list: { kind: "bucket", cause, bucket } })} />
         </>
       ) : null}
+      <FailuresExport view={load?.state === "ready" ? load.view : null} request={asked.request} saving={saving} onSaving={onSaving} />
     </div>
   );
 }
@@ -334,6 +337,9 @@ export default function FailuresPanel({ run, runs, token }: Props) {
   // request, its answer and the rows stay when the run is shown there; a scene without the run starts the section afresh.
   const [last, setLast] = useState<{ run: string; runs: readonly RunInfo[] } | null>(null);
   const named = typeof run === "string" ? { run, runs } : null;
+  // Kept here, so hiding the section, a new request or another run neither offers a second save during one nor drops its result.
+  const [saving, setSaving] = useState<Saving>({ busy: false, note: "" });
+  if (run !== undefined && last?.run !== named?.run && saving.note !== "") setSaving({ busy: false, note: "" });
   if (run !== undefined && (last?.run !== named?.run || last?.runs !== named?.runs)) setLast(named);
   const shown = run === undefined ? last : named;
   return (
@@ -345,7 +351,7 @@ export default function FailuresPanel({ run, runs, token }: Props) {
         </button>
       </h3>
       {!open ? null : shown !== null ? (
-        <FailuresBody key={shown.run} run={shown.run} runs={shown.runs} token={token} />
+        <FailuresBody key={shown.run} run={shown.run} runs={shown.runs} token={token} saving={saving} onSaving={setSaving} />
       ) : run === undefined ? (
         <p className="muted">Waiting for the scene's prediction runs…</p>
       ) : (

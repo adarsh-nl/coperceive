@@ -637,6 +637,16 @@ RERUN_INIT_JS = r"""
   // A completed run of another plan: every scene has its boxes, so its plan is not offered.
   const completed = { ...entry, job_id: "4241", plan_id: "plan-1789999999-aabbccddeeff",
                       state: "completed", elapsed: "00:30:00" };
+  // What the app says of the script and the job spec it writes with each of the two.
+  const scriptNote = "The script is the recorded one but for the plan id " +
+    "(script_sha256 agrees).";
+  const spec = (id) => ({
+    job_spec: JSON.stringify({ run_id: id, model: "<b>fusion-net</b>" }, null, 2) + "\n",
+    job_spec_path: "/data/results/runs/" + id + "/.slurm/" + id + ".job.json",
+    job_spec_note: "",
+  });
+  window.__scriptNote = scriptNote;
+  window.__jobSpecs = [spec(fresh).job_spec, spec(plan).job_spec];
   window.__rerunScript = script;
   window.__sameScript = sameScript;
   window.__rerunOptions = options;
@@ -657,14 +667,16 @@ RERUN_INIT_JS = r"""
                preview: { plan_id: fresh, job_name: "coperceive-run-" + fresh,
                           partition: "cpu-a", walltime: "00:20:00", cpus_per_task: 8,
                           gres: "gpu:typea:1", constraint: null, script,
-                          preview_hash: "00000000000000aa" },
+                          preview_hash: "00000000000000aa", ...spec(fresh) },
+               script_note: scriptNote,
                notes: ["model.manifest_sha256 is not checked when the app plans the run; " +
                        "coperceive repro rerun on the cluster checks or notes it"] };
     }
     if (cmd === "preview_submission") {
       return { plan_id: plan, job_name: "coperceive-run-" + plan, partition: "cpu-a",
                walltime: args.options.walltime, cpus_per_task: null, gres: null,
-               constraint: null, script: sameScript, preview_hash: "00000000000000bb" };
+               constraint: null, script: sameScript, preview_hash: "00000000000000bb",
+               ...spec(plan) };
     }
     if (cmd === "submit_run_plan") {
       return { job_id: args.planId === fresh ? "4343" : "4344", state: "pending",
@@ -758,6 +770,8 @@ def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> No
                 region.inner_text()
             )
             assert "model.manifest_sha256 is not checked" in region.inner_text()
+            note = page.evaluate("() => window.__scriptNote")
+            assert note in region.inner_text()
 
             # The dialog: focus on Cancel, the exact script, Escape submits nothing.
             dialog = page.get_by_role("alertdialog")
@@ -766,6 +780,10 @@ def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> No
             dialog.wait_for(timeout=5000)
             assert _active(page) == "Cancel"
             assert page.evaluate("() => window.__rerunScript").strip() in dialog.inner_text()
+            details = dialog.get_by_label("Details", exact=True)
+            assert note in details.inner_text()
+            written = details.get_by_label("Job spec", exact=True)
+            assert written.text_content() == page.evaluate("() => window.__jobSpecs[0]")
             page.keyboard.press("Escape")
             dialog.wait_for(state="detached", timeout=5000)
             assert _calls(page, "submit_run_plan") == []
@@ -854,6 +872,10 @@ def test_run_history_reruns_the_same_plan_after_the_shared_dialog(desktop_server
             text = dialog.inner_text()
             assert page.evaluate("() => window.__sameScript").strip() in text
             assert "writes into the run folder of job 4242" in text
+            written = dialog.get_by_label("Details", exact=True).get_by_label(
+                "Job spec", exact=True
+            )
+            assert written.text_content() == page.evaluate("() => window.__jobSpecs[1]")
             assert "skips each scene that already has its boxes" in text
             assert "model run stops with exit 1" in text
             assert "the job ends failed" in text
@@ -947,6 +969,20 @@ SWEEP_INIT_JS = r"""
     if (cmd === "sweep_array_command") return command(args.submit);
     if (cmd === "sweep_array_write") return plan(null);
     if (cmd === "sweep_array_submit") return plan("4242");
+    if (cmd === "sweep_scores") {
+      if (window.__sweepHeld) await window.__sweepHeld;
+      return window.__sweepScores ?? { scores: null, problem: null, job: null };
+    }
+    if (cmd === "sweep_score_command") {
+      const scoring = command(false) + " --score-only";
+      return { command: scoring, partition: "test-cpu", time_limit: "04:00:00" };
+    }
+    if (cmd === "sweep_score_submit") return "4250";
+    if (cmd === "sweep_array_status" && window.__sweepHeld) throw new Error("no scheduler");
+    if (cmd === "sweep_array_status" && window.__sweepDone) {
+      const done = (index) => ({ index, state: "completed", reported: "COMPLETED" });
+      return { job_id: "4242", tasks: [0, 1, 2, 3].map(done), unanswered: [] };
+    }
     if (cmd === "sweep_array_status") {
       return {
         job_id: "4242",
@@ -1212,6 +1248,171 @@ def test_sweeps_task_states_matrix_open_run_and_saved_by_keyboard(desktop_server
             for theme in ("dark", "light"):
                 page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
                 page.wait_for_timeout(100)
+                violations = _axe_serious_violations(page)
+                assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+        finally:
+            ctx.close()
+            browser.close()
+
+
+def test_sweeps_score_a_finished_sweep_and_read_its_scores_by_keyboard(
+    desktop_server_url: str,
+) -> None:
+    """Sweeps, from a finished sweep to its scores: after a refresh each cell says that it is
+    not scored; Score the cells… shows the exact command with the focus on Cancel, Escape runs
+    nothing, and the confirmed command is sent as shown, after which the focus is on Refresh
+    task states; the buttons work again only when both questions of a refresh have ended,
+    also when the first one failed; a later refresh shows each cell's
+    number with its metric, the metric can be changed, and every digit can be shown. The page
+    then says how the numbers were made. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    config = {
+        "eval": "default",
+        "path": None,
+        "max_range_m": None,
+        "min_visibility": None,
+        "classes_renamed": False,
+        "criterion": "iou_bev",
+        "protocol": "ranking per_frame, ground truth connected_union (70 m)",
+        "class_thresholds": False,
+    }
+    scored = {
+        "scores": {
+            "metrics": [
+                {**config, "field": "mAP@0.5 all", "threshold": 0.5, "headline": True},
+                {**config, "field": "mAP@0.7 all", "threshold": 0.7, "headline": False},
+            ],
+            "preset": None,
+            "cells": [[0.7123456789012345, 0.25], [0.7124, 0.125], [0.5, None], [0.375, 0.0]],
+        },
+        "problem": None,
+        "job": None,
+    }
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme="dark")
+        ctx.add_init_script("window.__AUDIT_THEME__ = 'dark';")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(SWEEP_INIT_JS)
+        ctx.add_init_script("window.__sweepDone = true;")
+        page = ctx.new_page()
+
+        def calls(name: str) -> list[dict[str, Any]]:
+            found = page.evaluate("() => window.__sweepCalls")
+            return [call for call in cast(list[dict[str, Any]], found) if call["cmd"] == name]
+
+        def press(button: str) -> None:
+            page.get_by_role("button", name=button).focus()
+            page.keyboard.press("Enter")
+
+        def confirm(button: str) -> None:
+            press(button)
+            page.get_by_role("alertdialog").wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.get_by_role("button", name=re.compile(r"^Sweeps\b")).first.click()
+            page.get_by_role("button", name="Read the cluster's models").click()
+            page.get_by_label("Plugin", exact=True).select_option(
+                value="/data/code/fake_model_plugin/model.yaml"
+            )
+            page.get_by_label("Model", exact=True).select_option(value="default")
+            page.get_by_label("Prepared scenes folder", exact=True).fill("/data/scenes/prepared")
+            page.get_by_label("Pose noise (x, y) (m)", exact=True).fill("0, 1.5")
+            page.get_by_label("Latency (frames)", exact=True).fill("0, 1")
+            page.get_by_role("status").filter(has_text="4 cells").wait_for(timeout=5000)
+            confirm("Write job array…")
+            page.get_by_role("region", name="Job array").wait_for(timeout=5000)
+            confirm("Submit job array…")
+            page.get_by_role("heading", name="Job array 4242").wait_for(timeout=5000)
+            followed = page.get_by_role("region", name="Job array 4242")
+            matrix = followed.get_by_role("table", name="Results matrix")
+            scores = followed.get_by_role("status", name="Scores")
+            assert scores.inner_text() == ""
+            assert followed.get_by_role("button", name="Score the cells…").count() == 0
+
+            press("Refresh task states")
+            scores.get_by_text("The sweep has no scores on the server.").wait_for(timeout=5000)
+            assert matrix.inner_text().count("Not scored yet") == 4
+            (asked,) = calls("sweep_scores")
+            assert re.fullmatch(r"sweep-\d+", asked["args"]["runId"])
+            assert asked["args"]["cells"] == [f"sweep-1790000000-000000000{i}" for i in range(4)]
+
+            press("Score the cells…")
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            assert dialog.get_by_role("button", name="Cancel").evaluate(
+                "(button) => button === document.activeElement"
+            )
+            text = dialog.inner_text()
+            assert "Score the cells of this sweep?" in text and "no GPU" in text
+            shown = page.evaluate("() => window.__sweepCommand(false) + ' --score-only'")
+            assert shown in text
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert calls("sweep_score_submit") == []
+
+            confirm("Score the cells…")
+            pending = "Scoring job 4250 is pending. Refresh again when it has ended."
+            scores.get_by_text(pending).wait_for(timeout=5000)
+            (sent,) = calls("sweep_score_submit")
+            (submitted,) = calls("sweep_array_submit")
+            assert sent["args"]["command"] == shown
+            assert sent["args"]["request"] == submitted["args"]["request"]
+            assert followed.get_by_role("button", name="Score the cells…").count() == 0
+            # The button that opened the dialog is gone: the focus is on the next step.
+            page.wait_for_function(
+                "() => document.activeElement?.textContent === 'Refresh task states'", timeout=5000
+            )
+
+            # The scheduler's answer fails while the scores are still being read.
+            page.evaluate(
+                "() => { window.__sweepHeld = new Promise((done) => {"
+                " window.__sweepRelease = done; }); }"
+            )
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "() => window.__sweepCalls.filter((c) => c.cmd === 'sweep_scores').length === 2",
+                timeout=5000,
+            )
+            assert followed.get_by_role("button", name="Asking the scheduler…").is_disabled()
+            assert followed.get_by_role("alert").count() == 0
+            page.evaluate("() => { window.__sweepRelease(); window.__sweepHeld = null; }")
+            followed.get_by_role("alert").filter(has_text="no scheduler").wait_for(timeout=5000)
+            assert followed.get_by_role("button", name="Refresh task states").is_enabled()
+
+            page.evaluate(f"() => {{ window.__sweepScores = {json.dumps(scored)}; }}")
+            press("Refresh task states")
+            scores.get_by_text("Scores read for 4 cells: 2 metrics.").wait_for(timeout=5000)
+            # Two numbers that are equal to three decimals never read the same.
+            for number in ("0.7123", "0.7124", "0.5000", "0.3750"):
+                assert f"mAP@0.5 {number}" in matrix.inner_text(), number
+            note = "Protocol: ranking per_frame, ground truth connected_union (70 m)."
+            assert note in followed.inner_text()
+            page.get_by_label("Show every digit").focus()
+            page.keyboard.press("Space")
+            matrix.get_by_text("mAP@0.5 0.7123456789012345").wait_for(timeout=5000)
+            # The arrow keys open the list on some systems, so the choice is made by its name.
+            page.get_by_label("Metric in the cells").select_option(label="mAP@0.7")
+            matrix.get_by_text("No mAP@0.7: no class has ground truth").wait_for(timeout=5000)
+            assert "mAP@0.7 0.125" in matrix.inner_text()
+            name = "Open run sweep-1790000000-0000000003 in the viewer"
+            assert followed.get_by_role("button", name=name).is_enabled()
+
+            for theme in ("dark", "light"):
+                page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+                # Until no colour is on its way to the other theme's.
+                page.wait_for_function(
+                    "() => !document.getAnimations().some((a) => a instanceof CSSTransition)",
+                    timeout=5000,
+                )
                 violations = _axe_serious_violations(page)
                 assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
         finally:
