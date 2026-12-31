@@ -119,6 +119,18 @@ test("a full capsule says what ran, on what data, which code, its fingerprints a
   ]);
 });
 
+test("the commit of a job the app wrote is the cluster's, never the app's", () => {
+  for (const [commit, said] of [
+    [HEX("7", 40), `The cluster's coperceive was at commit ${HEX("7", 12)} when the run was planned.`],
+    [null, "The commit of the cluster's coperceive was not recorded."],
+  ]) {
+    const capsule = fullCapsule();
+    capsule.job = { renderer: { name: "app", coperceive_commit: commit }, script_sha256: HEX("8") };
+    const code = lines(capsuleSummary(capsule), "Which code");
+    assert.deepStrictEqual(code.slice(-2), ["The job script was written by the desktop app.", said]);
+  }
+});
+
 test("a capsule of an app run without a job says it cannot run again and lists what is unknown", () => {
   const capsule = fullCapsule();
   const experiment = capsule.experiment as Record<string, unknown>;
@@ -143,7 +155,7 @@ test("a capsule of an app run without a job says it cannot run again and lists w
     "a.new.field",
   ];
   const summary = capsuleSummary(capsule);
-  assert.match(summary.rerun, /cannot run it again \(runs submitted from the desktop app have no job spec\)\.$/);
+  assert.match(summary.rerun, /cannot run it again \(a run an earlier version of the desktop app submitted has no job spec\)\.$/);
   assert.ok(lines(summary, "What ran").includes("The checkpoint file name was not recorded."));
   assert.ok(lines(summary, "What ran").includes("No faults were injected."));
   assert.ok(lines(summary, "What ran").includes("Run without a scheduler job id."));

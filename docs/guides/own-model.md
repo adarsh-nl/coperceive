@@ -103,11 +103,13 @@ A saved plan holds to its registration. If you remove the registration from the 
 
 In New experiment, registered code and [config overrides](experiments.md#config-overrides-in-the-app) can be used together. The check of the overrides then uses the same clone folder, package, build choice and interpreter as the job, and imports none of the code. Choose the code first: a check that passed before does not count after you change it. The app also reads the clone's state and the recorded interpreter when it prepares and runs that check, and **Check plan** then reads them twice: to hold the plan to the check, and to build it.
 
-The experiment names the code in `model.code`, and so does the capsule of the finished run, once the worker has reported the same commit.
+The experiment names the code in `model.code`, and so does the capsule of the finished run, once the worker has reported the same commit. The app also writes the job spec of such a run, so its capsule can be run again: **Run again from a capsule…** then asks for the clone folder and, when the job named one, the interpreter, because a capsule holds no path.
 
 ### Save feature maps
 
 A run of registered code can also save [feature maps](../models/opencood.md#capture-feature-maps): **Save feature maps** in New evaluation, or `--capture-features` on the command line. Whether there are any depends on the model class the code builds, which is known only once the job has loaded the model. The plugin looks for its feature modules by class name (`PointPillarCoBEVT`, `PointPillarFCooper` and `PointPillarIntermediate`), so code derived from OpenCOOD that kept such a class and its modules has maps wherever OpenCOOD's own model would (not with early fusion, for example). Any other class has none: the run is not refused, it finishes with the same boxes, and `run.json` and the viewer say why there are no maps. The plugin knows these classes from OpenCOOD itself. It cannot tell a class of your code that kept the name and changed what the modules compute, so check in that case that the maps show what you expect.
+
+Each agent's [share in the fusion](../models/opencood.md#capture-feature-maps) is looked for by class name too. For attentive fusion the shares are checked on every frame against the fusion module's own output, so a changed attention gives no shares instead of wrong ones. For CoBEVT and F-Cooper only the size of the map and the sum over the agents are checked: if your code kept those names and changed the fusion, for example the order of the attention's tokens, the shares can be wrong without a message, so compare them with your module before you use them.
 
 ## Run a model from the clone
 

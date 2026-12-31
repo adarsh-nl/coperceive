@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useId } from "react";
 import { EyeToggle } from "./controls";
-import { FUSED, RAMP, legendText, planeChoices, type FeatureIndex, type FeaturePlane, type PlaneChoice } from "./featureMaps";
+import { RAMP, legendText, planeChoices, type FeatureIndex, type FeaturePlane, type PlaneChoice } from "./featureMaps";
+import { CONTRIBUTION_GUIDE_URL, WEIGHT_CAUTION, weightLegend, weightsNote } from "./fusionWeights";
 
 type Props = {
   on: boolean;
@@ -17,14 +18,16 @@ type Props = {
   name: (agentId: string) => string;
 };
 
-/** The ramp as a strip, low to high, with words at both ends (the colours alone say nothing). */
-function RampStrip() {
+const CHOICE_TEXT = { fused: "after fusion", agent: "before fusion", weight: "share in the fusion" };
+
+/** The ramp as a strip, low to high, with words or numbers at both ends (the colours alone say nothing). */
+function RampStrip({ low, high }: { low: string; high: string }) {
   const stops = RAMP.map(([r, g, b], i) => `rgb(${r} ${g} ${b}) ${(i / (RAMP.length - 1)) * 100}%`).join(", ");
   return (
     <div className="feature-ramp" aria-hidden="true">
-      <span>low</span>
+      <span>{low}</span>
       <span className="feature-ramp-strip" style={{ background: `linear-gradient(to right, ${stops})` }} />
-      <span>high</span>
+      <span>{high}</span>
     </div>
   );
 }
@@ -32,6 +35,7 @@ function RampStrip() {
 export default function FeatureMapsPanel({ on, onToggle, index, note, choice, onChoice, plane, name }: Props) {
   const selectId = useId();
   const choices = index ? planeChoices(index) : [];
+  const noWeights = index ? weightsNote(index) : "";
   return (
     <details open>
       <summary>
@@ -43,7 +47,8 @@ export default function FeatureMapsPanel({ on, onToggle, index, note, choice, on
         {!on ? (
           <p className="muted panel-note">
             Draws the bird's-eye-view feature maps the selected run saved (model run --capture-features) under the
-            scene, for the sample on screen: each agent's map before fusion, or the fused map.
+            scene, for the sample on screen: each agent's map before fusion, the fused map, or an agent's share in the
+            fusion where the model has one.
           </p>
         ) : (
           <>
@@ -56,18 +61,31 @@ export default function FeatureMapsPanel({ on, onToggle, index, note, choice, on
                 <select id={selectId} value={choice} onChange={(event) => onChoice(event.target.value)}>
                   {choices.map((item) => (
                     <option key={item.value} value={item.value}>
-                      {item.value === FUSED ? "Fused (after fusion)" : `${name(item.agentId ?? "")} (before fusion)`}
+                      {`${item.agentId === null ? "Fused" : name(item.agentId)} (${CHOICE_TEXT[item.kind]})`}
                     </option>
                   ))}
                 </select>
               </label>
             ) : null}
-            {plane ? (
+            {plane && index && plane.kind === "weight" ? (
               <>
-                <RampStrip />
+                <RampStrip low="0" high="1" />
+                <p className="muted panel-note">{weightLegend(index, plane)}</p>
+                <p className="muted panel-note">
+                  {WEIGHT_CAUTION}{" "}
+                  <a href={CONTRIBUTION_GUIDE_URL} target="_blank" rel="noreferrer" style={{ color: "inherit" }}>
+                    measure what an agent adds
+                  </a>
+                  .
+                </p>
+              </>
+            ) : plane ? (
+              <>
+                <RampStrip low="low" high="high" />
                 <p className="muted panel-note">{legendText(plane)}</p>
               </>
             ) : null}
+            {noWeights ? <p className="muted panel-note">{noWeights}</p> : null}
             {index?.model_class ? (
               <p className="muted panel-note">
                 Model {index.model_class}: agent maps from {index.agent_layer}, fused map from {index.fused_layer}.

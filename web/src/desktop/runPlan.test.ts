@@ -407,6 +407,23 @@ test("the run-plan source has no submission call and no site-specific values", (
   }
 });
 
+test("job state label says why a submitted run has no job spec, and nothing when it has one", () => {
+  const outcome = { plan_id: "plan-1", job_id: "1", state: "pending", queue_reason: "Priority" };
+  const note = "no plan-1.job.json written: the disk is full.";
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, job_spec_note: note }),
+    "PENDING — waiting in the queue: Priority (no plan-1.job.json written: the disk is full)",
+  );
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, state: "running", job_spec_note: note }),
+    "RUNNING (no plan-1.job.json written: the disk is full)",
+  );
+  assert.strictEqual(
+    jobStateLabel({ ...outcome, job_spec_note: null }),
+    "PENDING — waiting in the queue: Priority",
+  );
+});
+
 test("job state label shows the pending queue reason plainly", () => {
   assert.strictEqual(
     jobStateLabel({
