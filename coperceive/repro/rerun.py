@@ -784,9 +784,10 @@ def _sha256(text: str) -> str:
 def _storable(check: Check) -> object:
     """``check.found`` as the rerun record holds it: an option value of a changed repair
     method that is not free text, such as a path, is left out as null."""
-    if check.binding != REPAIR or not isinstance(check.found, dict):
-        return check.found
-    options = cast(dict[str, object], check.found)
+    found = check.found
+    if check.binding != REPAIR or not isinstance(found, dict):
+        return found
+    options = cast(dict[str, object], found)
     return {
         name: value if value == "" or fits(value, "label") else None
         for name, value in options.items()

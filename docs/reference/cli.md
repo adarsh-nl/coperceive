@@ -1833,7 +1833,8 @@ options:
                         the array kept no job specs, was planned again since, or its record is
                         gone or holds no job number. --time-limit, --gpus and --memory then record
                         the scheduler request; a job spec that is there is still used and its
-                        request wins.
+                        request wins. A run made with --repair always needs its job spec, which
+                        alone names the repair.
 ```
 
 ## `coperceive repro check`
@@ -1884,8 +1885,9 @@ options:
                         folder.
   --accept-changed NAME
                         Plan the job although what is bound to NAME does not match what the
-                        capsule records; NAME is a binding, or evaluation for how the job scores
-                        the run. Each change is printed and written into the new run's rerun
+                        capsule records; NAME is a binding, evaluation for how the job scores the
+                        run, or repair for the job's repair method (its version and checked
+                        options). Each change is printed and written into the new run's rerun
                         record.
   --submit  Submit the written script with sbatch. Without it nothing is submitted.
                         Refused when a folder of the run id already exists under the bound out
