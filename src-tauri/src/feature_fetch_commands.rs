@@ -84,8 +84,10 @@ pub fn ask_in_main_window(
     state.feature_fetch.ask(run_id, scene_id)?;
     // Opening a run hides the main window; one the user minimized is not hidden.
     let shown = main.is_visible().unwrap_or(true) || main.is_minimized().unwrap_or(false);
-    state.feature_fetch.main_comes_forward(!shown);
+    // Asked again before the answer: the window is shown now, but the first question showed it.
+    let was_hidden = state.feature_fetch.main_goes_back() || !shown;
     present_main_window(&main);
+    state.feature_fetch.main_comes_forward(was_hidden);
     let asked = serde_json::json!({ "run_id": run_id, "scene_id": scene_id });
     main.emit_to("main", "fetch-feature-maps", asked)
         .map_err(|error| format!("The main window could not be asked: {error}. Try again."))

@@ -1046,4 +1046,21 @@ mod tests {
         assert!(desk.main_goes_back());
         assert!(!desk.main_goes_back(), "once");
     }
+
+    /// A unit test has no windows, so this reads how the shell calls the desk: whatever else
+    /// shows the main window (the Library, a scene to prepare, a notification) keeps it shown.
+    #[test]
+    fn a_main_window_shown_for_another_reason_is_not_hidden_by_the_answer() {
+        let part = |source: &str, start: &str| {
+            let source = source.replace("\r\n", "\n");
+            let from = source.split_once(start).unwrap_or_else(|| panic!("{start}")).1.to_string();
+            from.split_once("\n}\n").unwrap().0.to_string()
+        };
+        let at = |body: &str, what: &str| body.find(what).unwrap_or_else(|| panic!("{what}"));
+        let present = part(include_str!("main.rs"), "fn present_main_window(");
+        assert!(at(&present, "feature_fetch.main_goes_back()") < at(&present, "main.show()"));
+        let ask = part(include_str!("feature_fetch_commands.rs"), "planned(state, run_id, scene_id)?;");
+        assert!(at(&ask, "main_goes_back() || !shown") < at(&ask, "present_main_window(&main)"));
+        assert!(at(&ask, "present_main_window(&main)") < at(&ask, "main_comes_forward(was_hidden)"));
+    }
 }

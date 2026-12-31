@@ -1076,7 +1076,14 @@ where
     false
 }
 
+/// Shows the main window and puts it in front. It stays: a question about feature maps that
+/// was to hide it again after the answer no longer does (that question notes its own hiding
+/// after this call).
 fn present_main_window(main: &tauri::WebviewWindow) -> bool {
+    use tauri::Manager;
+    if let Some(state) = main.try_state::<Arc<AppState>>() {
+        state.feature_fetch.main_goes_back();
+    }
     let _ = main.unminimize();
     let _ = main.show();
     let visible = wait_until_window_visible(
