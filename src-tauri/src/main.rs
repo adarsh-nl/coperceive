@@ -37,7 +37,7 @@ use coperceive_desktop::slurm_adapter::SshRunner;
 use coperceive_desktop::state::{self, AppPersistentState};
 use coperceive_desktop::studio_job;
 use coperceive_desktop::sweep_array;
-use coperceive_desktop::{training, training_curves};
+use coperceive_desktop::{training, training_curves, training_package};
 
 mod model_code_commands;
 mod sweep_score_commands;
@@ -4477,6 +4477,33 @@ async fn training_curve(
     .await
 }
 
+/// The command that packages a checkpoint for an evaluation, as the dialog shows it.
+#[tauri::command]
+async fn training_package_command(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+    checkpoint: training::TrainingCheckpoint,
+) -> Result<String, String> {
+    let entry = find_server_entry(&profile_id)?;
+    training_package::package_command(&entry.profile, &request, &out, &checkpoint)
+}
+
+/// Runs the confirmed command that packages a checkpoint. No job is submitted.
+#[tauri::command]
+async fn training_package_checkpoint(
+    profile_id: String,
+    request: training::TrainingRequest,
+    out: String,
+    checkpoint: training::TrainingCheckpoint,
+    command: String,
+) -> Result<training_package::PackagedCheckpoint, String> {
+    on_server(profile_id, "package the checkpoint", move |runner, profile| {
+        training_package::package_checkpoint(runner, profile, &request, &out, &checkpoint, &command)
+    })
+    .await
+}
+
 /// The state of a training's job, read only (`squeue`, then `sacct`).
 #[tauri::command]
 async fn training_status(
@@ -5933,6 +5960,8 @@ fn main() {
             training_resume_request,
             training_checkpoints,
             training_curve,
+            training_package_command,
+            training_package_checkpoint,
             training_status,
             sweep_array_command,
             sweep_array_write,

@@ -33,6 +33,7 @@ import {
   type PredictionSourceCount,
 } from "./runPlan";
 import { errorText } from "./errors";
+import { showHpcSection, type EvaluationPage } from "./evaluationHandover";
 import { observeJob } from "./jobNotifications";
 import { recordStudioJob, type NotedJob } from "./studioJob";
 import CapsulePanel from "./CapsulePanel";
@@ -84,6 +85,7 @@ export default function JobWatch({
   serverName = "",
   timeLimit = null,
   studio = null,
+  section = "evaluation",
 }: {
   profileId: string;
   planId: string;
@@ -103,6 +105,9 @@ export default function JobWatch({
   timeLimit?: string | null;
   /** A job set up from the viewer's fault studio: its panel shows every state this watch reads. */
   studio?: NotedJob | null;
+  /** The section of the HPC workspace this watch is in: a click on the notification of its job
+   * leads there. */
+  section?: EvaluationPage;
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);
   const [error, setError] = useState("");
@@ -180,14 +185,14 @@ export default function JobWatch({
         name: `Job ${initialOutcome.job_id}`,
         failureSummary: "Open the job in Coperceive to see its error output.",
         open: () => {
-          window.dispatchEvent(new CustomEvent("coperceive-open-evaluation"));
-          // Once the Evaluation tab is shown again; a hidden panel cannot be scrolled to.
+          showHpcSection(section);
+          // Once the section is shown again; a hidden panel cannot be scrolled to.
           window.requestAnimationFrame(() => panelRef.current?.scrollIntoView({ block: "nearest" }));
         },
       },
       watchedState,
     );
-  }, [profileId, initialOutcome.job_id, watchedState]);
+  }, [profileId, initialOutcome.job_id, watchedState, section]);
   const read = status && status.job_id === initialOutcome.job_id ? status : null;
   const queueReason = read ? read.queue_reason : initialOutcome.queue_reason;
   const exitCode = read?.exit_code ?? null;

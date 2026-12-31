@@ -52,7 +52,7 @@ Each part is its own pull request and can merge alone.
 | a4b | `coperceive experiment train`: a training block in the experiment and capsule format, mapped onto a4a's request; the run record; a checkpoint packaged for evaluation without hand work (`coperceive model package`). This pull request; see "a4b in detail". | a4a2, the experiment commands (a3d), the capsule writer (a1b) |
 | a4c | The app's training screen, first half (this pull request): start a training and resume one through the shared confirmation dialog, the checkpoint table with Resume, the job's state, the trainings kept on this computer; the app's renderer of the training's command and its side of the parity cases (`tests/fixtures/plan_parity/train_cases.json`). See "a4c in detail". | a4b, the dialog (a3c) |
 | a4c2 | The training screen's second half, split off before a4c was written to keep it reviewable (this pull request): loss and validation curves read while the job runs over the existing SSH path (`coperceive model curve`), and a notification when a training ends. See "a4c2 in detail". | a4c |
-| a4c3 | Evaluate for a checkpoint in the app (packaged, then planned as an evaluation), split off from a4c2 to keep both reviewable. Until it lands the app does not evaluate a checkpoint. | a4c2 |
+| a4c3 | Evaluate for a checkpoint in the app: packaged on the server, then opened as a new evaluation (this pull request). Split off from a4c2 to keep both reviewable. See "a4c3 in detail". | a4c2 |
 | a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c3 |
 
 **The app cannot start a training before a4c.** The parts before it change no app code.
@@ -320,9 +320,47 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
 - **A training's end goes through the notifier of the other jobs** with the same setting. An
   ended training is marked on this computer and not asked about again after a restart; one that
   ended while the app was closed is not announced, as for every job.
-- **Not in a4c2:** evaluating a checkpoint from the app (a4c3; until then it is packaged on the
-  server with `coperceive model package`), cancelling a training from the app, its log on the
-  page, and trainings that were started elsewhere.
+- **Not in a4c2:** evaluating a checkpoint from the app (a4c3), cancelling a training from the
+  app, its log on the page, and trainings that were started elsewhere.
+
+## a4c3 in detail
+
+- **Packaging runs on the login node up to 1 GiB.** `model package` reads the checkpoint three
+  times (the check that it is whole, the copy with its digest, the archive's digest) and writes
+  it once; it loads nothing. Using an archive again writes nothing and reads both files twice.
+  Making it part of the evaluation job would have changed the job script of every evaluation.
+  Above 1 GiB the app names the command to run in a job. How long 1 GiB takes depends on the
+  site's file system: **unverified**.
+- **An archive that is there is used only when it is this checkpoint's.** `--reuse` recomputes
+  the digests: the archive must be the one its provenance file describes, and each file in it
+  must equal the run folder's file byte for byte. Anything else is refused as before.
+- **Where archives lie.** `<results folder>/training-packages`, beside the runs, which only read
+  what they wrote. A checkpoint had to lie in a data or code folder; the checks of a
+  checkpoint's own path now also accept this one folder. Every other path keeps its rule, and
+  so does a link that leads out of the folder. The folder is compared as the profile writes it:
+  where the results folder is itself reached through a link, the archive is refused, and the
+  message names the folder and what to do. A grid on the Sweeps page keeps the old rule: its
+  checkpoint must lie in a data or code folder.
+- **Evaluate opens New experiment** when the app offers that page, New evaluation otherwise. It
+  fills in the server, the model, the archive and the training's interpreter (the server's
+  default where the training named none) and starts nothing. The consent to unpickle the
+  checkpoint is never filled in. New experiment lists models once a dataset is chosen, which
+  only the user can do, so the checkpoint waits for that, and is filled in again when another
+  dataset has emptied the model. New evaluation holds one plan and watches its job: the plan is
+  closed, and the page says that and names the job.
+- **The newest of two that fill New experiment in wins, and what stays is said.** The viewer's
+  Fault studio fills the same steps. A checkpoint that arrives ends an open Fault studio
+  request, also one whose scenes are still being read; a request that arrives ends a
+  checkpoint, also one that still waits for its dataset. So one note stands above the steps,
+  never two that contradict each other. A checkpoint clears neither the ticked scenes nor the
+  faults nor the config overrides that are on the page: they can be the user's own work, so the
+  note names them and the job has them unless the user changes them. A Fault studio request
+  ticks one scene, so the note says how many of the prepared scenes are ticked when it is not
+  all of them. A plan that was checked before is closed, which the note says as well. The config
+  that an opened experiment file names is left out, as for a Fault studio request, because
+  Check plan would refuse a checkpoint with another config; the note says that too.
+- **Not in a4c3:** a checkpoint evaluated without the user's steps in between, packaging a
+  checkpoint over 1 GiB from the app, and a training's checkpoint handed to a sweep.
 
 ## Risks
 
@@ -378,3 +416,6 @@ In general terms; commands, job ids, hardware and measured values go into the pu
 4. a4c2: the app's curve reader run on a copy of a real training's run folder and compared with
    the curve file number by number, also with a copy cut in the middle of a line and one that
    grows between two reads. Its pull request says what ran.
+5. a4c3: a checkpoint of a real training packaged with the command the dialog shows, used again,
+   and refused once the run folder has changed; the checkpoint checks of a new evaluation run on
+   the archive. Its pull request says what ran.

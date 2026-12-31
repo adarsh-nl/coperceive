@@ -178,7 +178,10 @@ it, so a gap in the training stays visible. The output says how many points the 
   training ran with, its own overrides included; `coperceive model overrides` prints them
   beside the new ones.
 - **No file is written over.** An archive or provenance file of that name is refused; choose
-  another `--to`, or move it away.
+  another `--to`, or move it away. With `--reuse` an archive that is already there is used when
+  it holds exactly this checkpoint (every digest is computed again); any other is still refused.
+- **Where to run it.** The checkpoint is read and copied on the machine you type this on. For
+  one of many gigabytes, run the command in a job instead of on a login node.
 
 The archive holds the run's `config.yaml` as the training wrote it, with the data folders
 it read. Keep it on the cluster with your other results rather than sharing it as it is.
@@ -219,6 +222,24 @@ line writes.
 5. **Resume** beside a checkpoint asks for the epochs in all, the time limit and the plugin
    options, then goes through steps 2 and 3 as a new run. The earlier run's options are filled
    in, except `trust_checkpoint_pickle=true`, which OpenCOOD needs: give it for each resume.
+6. **Evaluate…** beside a checkpoint shows the `coperceive model package --reuse` command that
+   puts it into an archive in `<results folder>/training-packages`; Cancel has the focus. It
+   runs on the login node and takes the checkpoint's size again on disk, so a checkpoint over
+   1 GiB is refused with the command to run in a job. Then **New experiment** opens (**New
+   evaluation** where New experiment is not offered) with the server, the model, the archive
+   and the training's interpreter (the server's default if the training named none). New
+   experiment fills in the model once you have chosen the dataset; a model it does not list
+   goes through **Use New evaluation instead**. The ticked scenes, the config overrides and the
+   faults that are already in New experiment stay there, and the page says so: a request from
+   the Fault studio leaves one scene ticked, so tick the others for a full evaluation. The
+   config that an opened experiment file names is left out. A request from the
+   [Fault studio](fault-studio.md) and a checkpoint do not mix: the later one fills the steps
+   in. Nothing is planned or submitted by itself, and OpenCOOD's consent to unpickle is yours
+   to give there.
+   New evaluation holds one plan: the one that was open there is closed, and the page says so.
+   If your results folder is itself reached through a link, the archive is refused as a
+   checkpoint outside your folders: give the results folder by its real path in the server's
+   settings, then choose the archive by its real path in the form.
 
 **The curve.** Two charts over the epochs: the training loss per step, a solid line, and the
 validation value per epoch, a dashed line with a square at each epoch and a ring around the
@@ -234,11 +255,8 @@ finishes** is on and the app is open with the Training page opened once since it
 ([Notifications when a job ends](evaluate-on-hpc.md#notifications-when-a-job-ends)).
 
 Runs go to `<results folder>/training/train-<number>/`. The last 20 trainings you submitted
-are shown again after a restart. The app does not evaluate a checkpoint yet: package one on
-the server ([above](#package-a-checkpoint-for-evaluation)) into one of the server's data or
-code folders, then give the archive as the checkpoint in **New evaluation**. A cluster whose
-coperceive is older than 0.2.0 has no `model curve`: the page says to update it, and shows the
-state all the same.
+are shown again after a restart. A cluster whose coperceive is older than 0.2.0 has no
+`model curve`: the page says to update it, and shows the state all the same.
 
 ## Exit codes
 

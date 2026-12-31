@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { CurveRead } from "./curvePlot";
 import { errorText } from "./errors";
+import { showHpcSection } from "./evaluationHandover";
 import { jobOutcome, observeJob } from "./jobNotifications";
 import type { JobWatchStatus } from "./runPlan";
 import {
@@ -37,8 +38,7 @@ export function observeTraining(entry: SavedTraining, state: string): void {
       name: `Training ${entry.request.run_id}`,
       failureSummary: "Open the training in Coperceive to see where its logs are.",
       open: () => {
-        window.dispatchEvent(new CustomEvent("coperceive-open-evaluation"));
-        window.dispatchEvent(new CustomEvent("coperceive-hpc-section", { detail: { tab: "training" } }));
+        showHpcSection("training");
         // Once the page is shown again; a hidden section cannot be scrolled to.
         window.requestAnimationFrame(() => document.getElementById(trainingSectionId(entry))?.scrollIntoView({ block: "start" }));
       },

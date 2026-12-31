@@ -821,6 +821,36 @@ def test_the_apps_curve_command_works_on_a_training(
     )
 
 
+def test_the_apps_package_command_works_on_a_training(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Plan parity, app side: the command the app renders to package a checkpoint (the Rust test
+    holds it word for word), run twice on a run of the fake trainer in the app's folders. The
+    second one uses the archive of the first."""
+    app = CASES["app"]
+    package = app["package"]
+    _path, paths = _plain(tmp_path)
+    out, to = tmp_path / "results" / "training", tmp_path / "results" / "training-packages"
+    train = ["model", "train", f"--manifest={FAKE}", f"--out={out}", "--epochs=2"]
+    train += [f"--run-id={package['run_id']}", f"--config={paths['config']}"]
+    train += [f"--train-root={paths['train_root']}", f"--validate-root={paths['validate_root']}"]
+    main(train)
+    capsys.readouterr()
+
+    here = {
+        f"--manifest={app['manifest']}": f"--manifest={FAKE}",
+        f"--out={app['out']}": f"--out={out}",
+        f"--to={package['to']}": f"--to={to}",
+    }
+    skip = len(app["profile"]["environment"]["coperceive_command"])
+    words: list[str] = package["argv"][skip:]
+    archive = to / f"{package['run_id']}-ckpt-2.zip"
+    for word in ("wrote", "reused"):
+        main([here.get(argument, argument) for argument in words])
+        assert capsys.readouterr().out.splitlines()[0] == f"{word} {archive}"
+    assert archive.is_file()
+
+
 # -- the format --------------------------------------------------------------------------------
 
 
