@@ -30,6 +30,14 @@ scenes:
       map_name: {field: info.map_name}
       cruise_altitude_m: {field: info.cruise_altitude, number: true, format: ".10g"}
       subset: {param: subset}
+      # One text of four words joined by "+", time of day first: "Noon+norain+clear+softwind".
+      # Kept whole as the weather. A text of another form gives no time of day. These two
+      # are newer than the ADR's table; docs/datasets/griffin.md describes them.
+      weather: {field: info.weather, optional: true}
+      time_of_day:
+        field: info.weather
+        optional: true
+        part: {separator: "+", index: 0, count: 4}
 
 agents:
   - {id: vehicle, type: vehicle, root: vehicle-side}

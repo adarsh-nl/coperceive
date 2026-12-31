@@ -118,6 +118,55 @@ def test_zero_fill_needs_a_reason(tmp_path: Path) -> None:
         load_manifest(_write(tmp_path, payload))
 
 
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ({"param": "subset", "optional": True}, "optional and part need field"),
+        (
+            {"const": "a+b", "part": {"separator": "+", "index": 0, "count": 2}},
+            "optional and part need field",
+        ),
+        (
+            {"field": "a", "number": True, "part": {"separator": "+", "index": 0, "count": 2}},
+            "part is for text; leave out number",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 0, "count": 1}},
+            r"part\.count: must be at least 2",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 4, "count": 4}},
+            r"part\.index: must be from 0 to 3",
+        ),
+        (
+            {"field": "a", "part": {"separator": "+", "index": -1, "count": 4}},
+            r"part\.index: must be from 0 to 3",
+        ),
+        ({"field": "a", "part": {"index": 0, "count": 2}}, r"part\.separator"),
+        (
+            {"field": "a", "part": {"separator": "+", "index": 0, "count": 2, "of": 1}},
+            "unknown key 'of'",
+        ),
+    ],
+)
+def test_a_platform_part_is_checked(tmp_path: Path, value: dict[str, object], message: str) -> None:
+    payload = _griffin()
+    payload["scenes"]["index"]["platform"]["weather"] = value  # type: ignore[index]
+    with pytest.raises(SpecError, match=r"scenes\.index\.platform\.weather.*" + message):
+        load_manifest(_write(tmp_path, payload))
+
+
+@pytest.mark.parametrize("extra", [{}, {"optional": True}])
+def test_a_glob_platform_value_cannot_name_a_field(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
+    payload = yaml.safe_load(builtin_manifest_path("opv2v").read_text(encoding="utf-8"))
+    payload["scenes"]["glob"]["platform"]["weather"] = {"field": "info.weather", **extra}
+    message = r"scenes\.glob\.platform\.weather\.field: scenes\.glob has no index row"
+    with pytest.raises(SpecError, match=message):
+        load_manifest(_write(tmp_path, payload))
+
+
 def test_spec_version_and_adapter_name(tmp_path: Path) -> None:
     payload = _griffin()
     payload["spec_version"] = 2

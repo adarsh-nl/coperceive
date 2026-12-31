@@ -29,6 +29,39 @@ def test_scenes_come_from_the_index_with_platform_values(tmp_path: Path) -> None
     }
 
 
+@pytest.mark.parametrize(
+    ("raw", "stored"),
+    [
+        (
+            "Noon+norain+clear+softwind",
+            {"weather": "Noon+norain+clear+softwind", "time_of_day": "Noon"},
+        ),
+        # Any other form is kept as the weather and gives no time of day.
+        ("overcast", {"weather": "overcast"}),
+        ("Night+softrain", {"weather": "Night+softrain"}),
+        ("Night+softrain+clear+nowind+x", {"weather": "Night+softrain+clear+nowind+x"}),
+        ("+softrain+clear+nowind", {"weather": "+softrain+clear+nowind"}),
+        (" +softrain+clear+nowind", {"weather": " +softrain+clear+nowind"}),
+        (3, {"weather": "3"}),
+        # Nothing is stated, or nothing that is a text of the dataset's own.
+        (None, {}),
+        ("", {}),
+        (" ", {}),
+        (["a"], {}),
+        ({"cloudiness": 0}, {}),
+        (True, {}),
+    ],
+)
+def test_griffin_weather_is_kept_whole_and_split_only_in_its_known_form(
+    tmp_path: Path, raw: object, stored: dict[str, str]
+) -> None:
+    write_release(tmp_path, {"Town03-000": [1], "Town03-001": [2]}, weather={"Town03-000": raw})
+    first, second = (dict(ref.platform) for ref in _griffin().scenes(tmp_path, {"subset": "25m"}))
+    # The second scene has no info.weather at all: prepared as before, without the two values.
+    assert set(second) == {"cruise_altitude_m", "map_name", "subset"}
+    assert first == {**second, **stored}
+
+
 def test_params_are_checked_against_allowed(tmp_path: Path) -> None:
     write_release(tmp_path, {"Town03-000": [1]})
     with pytest.raises(BuildError, match="subset"):
