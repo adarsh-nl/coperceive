@@ -441,7 +441,7 @@ test("a request waits while a confirmation is open, and what is confirmed does n
     await until("the next request", () => read() && value("Scene ids (optional)") === "s1");
     const sent = called("sweep_array_write");
     assert.equal(sent.length, before + 1);
-    assert.deepEqual((sent.at(-1)?.args.request as SweepArrayRequest).scene_ids, ["s2"]);
+    assert.deepEqual((sent.at(-1)?.args.request as SweepArrayRequest | undefined)?.scene_ids, ["s2"]);
     // The array written for the request before is not offered for submission any more.
     assert.ok(!page().includes("Job array, written and not submitted"));
   } finally {
@@ -468,7 +468,7 @@ test("a request that comes while the submission is confirmed is filled in after 
     assert.match(banner(), /^Sweep from the fault studio, scene s1\./);
     const sent = called("sweep_array_submit");
     assert.equal(sent.length, before + 1);
-    assert.deepEqual((sent.at(-1)?.args.request as SweepArrayRequest).scene_ids, ["s2"]);
+    assert.deepEqual((sent.at(-1)?.args.request as SweepArrayRequest | undefined)?.scene_ids, ["s2"]);
     assert.ok(page().includes("Job array 4242"), "the submitted sweep is followed");
 
     // Nor does another server, chosen while the request waits for the list of models, close it.
