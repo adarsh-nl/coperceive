@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
+from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id
 from coperceive.disagreement import (
     Disagreement,
     DisagreementThresholds,
@@ -410,6 +411,19 @@ class FolderQueue:
     has_patch: bool
 
 
+def _refuse_unsafe(scene_id: str) -> None:
+    """Raise :class:`PatchError` for a scene id that is no single folder name. It is read from
+    the manifest, which anyone can have written, and names the folder of the patches: with
+    such an id nothing is looked for, not even whether the place exists."""
+    try:
+        safe_scene_id(scene_id)
+    except ScenePathError as error:
+        raise PatchError(
+            f"{error}. The scene's manifest.json records this id, and the scene's patches are "
+            "found by it. Prepare the scene again under an id that is one folder name."
+        ) from None
+
+
 def folder_queue(
     scenes: Path,
     folder: Path,
@@ -426,6 +440,8 @@ def folder_queue(
     try:
         scene = read_scene(folder, points=False)
         patch = None
+        if patch_id is not None:
+            _refuse_unsafe(scene.scene_id)
         # Finding a patch's place looks at every scene of the folder: only where one can be.
         if patch_id is not None and os.path.lexists(kept_in / scene.scene_id):
             try:

@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
+from coperceive.adapters.scene_paths import ScenePathError, scene_path
 from coperceive.disagreement import DisagreementThresholds
 from coperceive.patches.format import PATCHES_DIR
 from coperceive.patches.queue import folder_queue, queue_document
@@ -59,15 +60,28 @@ def _scene_id(folder: Path) -> str:
     return named if isinstance(named, str) and named else folder.name
 
 
+def _patch_files(scenes: Path, folder: Path, patch_id: str) -> list[Path]:
+    """The file of the patch ``patch_id`` of the scene ``folder``, or none where the queue
+    reads none either. The scene's id comes from its manifest, which anyone can have written,
+    so it must stay inside the folder of the patches; and a link in place of that folder, of
+    the scene's folder in it or of the file is not followed."""
+    kept_in = scenes / PATCHES_DIR
+    try:
+        if kept_in.is_symlink():
+            return []
+        file = scene_path(kept_in, _scene_id(folder)) / f"{patch_id}.json"
+        return [] if file.is_symlink() else [file]
+    except (OSError, ScenePathError):
+        return []
+
+
 def library_basis(
     scenes: Path, folder: Path, limits: DisagreementThresholds, patch_id: str | None
 ) -> dict[str, object]:
     """What the numbers of the scene ``folder`` depend on, as three digests: the scene's files,
     the file of the patch ``patch_id`` (None when no patch is asked for) and the limits. No
     table is read. Numbers made with another basis are out of date."""
-    patch: str | None = None
-    if patch_id is not None:
-        patch = _stamp([scenes / PATCHES_DIR / _scene_id(folder) / f"{patch_id}.json"])
+    patch = None if patch_id is None else _stamp(_patch_files(scenes, folder, patch_id))
     return {
         "scene": _stamp([folder / name for name in _SCENE_FILES]),
         "patch": patch,

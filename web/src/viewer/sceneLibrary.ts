@@ -8,10 +8,15 @@ import { SceneRanking } from "./libraryRanking";
 /** What the Edit boxes cards of a library share while the page is open. */
 export type SceneLibrary = { ranking: SceneRanking; handover: CardHandover };
 
-function create(server: string, shown: boolean): { server: string; library: SceneLibrary } {
+/** An empty library; the card and its list are open or closed as they were in `before`. */
+function create(server: string, before?: SceneLibrary): { server: string; library: SceneLibrary } {
   const ranking = new SceneRanking({ scene: readLibraryScene, basis: readLibraryBasis });
-  ranking.show(shown);
-  return { server, library: { ranking, handover: new CardHandover() } };
+  const handover = new CardHandover();
+  if (before) {
+    ranking.show(before.ranking.snapshot().shown);
+    handover.show(before.handover.isShown());
+  }
+  return { server, library: { ranking, handover } };
 }
 
 /**
@@ -22,15 +27,16 @@ function create(server: string, shown: boolean): { server: string; library: Scen
  */
 export function useSceneLibrary(offered: boolean, token: string): SceneLibrary {
   const server = `${apiBase()} ${token}`;
-  const [held, setHeld] = useState(() => create(server, false));
-  if (held.server !== server) setHeld(create(server, held.library.ranking.snapshot().shown));
+  const [held, setHeld] = useState(() => create(server));
+  if (held.server !== server) setHeld(create(server, held.library));
   const { library } = held;
   // Another program, or the main window, can have changed a patch or prepared a scene again.
   useEffect(() => {
     if (!offered) return;
-    const { ranking } = library;
+    const { ranking, handover } = library;
+    // A closed card asks for nothing; its Show button asks then.
     const check = () => {
-      if (ranking.snapshot().shown) void ranking.check(token);
+      if (handover.isShown() && ranking.snapshot().shown) void ranking.check(token);
     };
     check();
     window.addEventListener("focus", check);

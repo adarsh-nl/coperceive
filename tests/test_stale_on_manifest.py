@@ -10,8 +10,11 @@ for it by writing another digest into ``COMPLETE.json``, as nothing else differs
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
+import pytest
+import yaml
 from coperceive.adapters.ingest import (
     COMPLETE,
     MANIFEST_SHA256,
@@ -20,11 +23,13 @@ from coperceive.adapters.ingest import (
     manifest_sha256,
 )
 from coperceive.adapters.registry import resolve_adapter
+from coperceive.adapters.spec import builtin_manifest_path
 from coperceive.cluster_datasets import (
     MANIFEST_CHANGED,
     dataset_status_document,
     prepare_cluster_dataset,
 )
+from coperceive.store import read_scene
 
 from tests.opencood_release import two_cav_scene
 from tests.opencood_release import write_release as write_opencood
@@ -32,8 +37,9 @@ from tests.opencood_release import write_release as write_opencood
 OLD_DIGEST = "0" * 64
 
 
-def _raw(root: Path) -> Path:
-    write_opencood(root, "test", [two_cav_scene("scene_0001"), two_cav_scene("scene_0002")])
+def _raw(root: Path, pose_form: str = "six") -> Path:
+    scenes = [two_cav_scene("scene_0001"), two_cav_scene("scene_0002")]
+    write_opencood(root, "test", scenes, pose_form=pose_form)
     return root
 
 
@@ -81,6 +87,74 @@ def test_local_ingest_rebuilds_a_scene_prepared_under_another_manifest(tmp_path:
     assert rebuilt.written == ("scene_0001",)
     assert rebuilt.skipped == ("scene_0002",)
     assert _recorded(out / "scene_0001") == manifest_sha256(adapter)
+
+
+def _intensities(scene: Path) -> set[float]:
+    clouds = read_scene(scene).point_clouds
+    return {value for c in clouds for (_, _, _, value) in struct.iter_unpack("<4f", c.xyz_i_f32)}
+
+
+def _prepared_with_the_fill(tmp_path: Path, name: str) -> tuple[Path, list[Path]]:
+    """A raw tree and its two scenes, prepared with ``name``'s manifest as it was before
+    v0.2.0: the intensity filled with 0."""
+    earlier = yaml.safe_load(builtin_manifest_path(name).read_text(encoding="utf-8"))
+    earlier["streams"]["lidar"]["intensity"] = {"fill": 0.0, "reason": "as before v0.2.0"}
+    manifest = tmp_path / "earlier.yaml"
+    manifest.write_text(yaml.safe_dump(earlier), encoding="utf-8")
+    form = "matrix" if name == "v2v4real" else "six"  # its pose is a 4x4 matrix
+    raw, out = _raw(tmp_path / "raw", form), tmp_path / "scenes"
+    ingest(resolve_adapter(str(manifest)), raw, out, params={"split": "test"}, workers=1)
+    return raw, [out / "scene_0001", out / "scene_0002"]
+
+
+@pytest.mark.parametrize("name", ["opv2v", "v2v4real", "v2xset"])
+def test_a_scene_prepared_with_the_intensity_filled_is_built_again_with_the_files_values(
+    tmp_path: Path, name: str
+) -> None:
+    raw, folders = _prepared_with_the_fill(tmp_path, name)
+    assert _intensities(folders[0]) == {0.0}
+    params = {"split": "test"}
+    again = ingest(resolve_adapter(name), raw, folders[0].parent, params=params, workers=1)
+    assert sorted(again.written) == ["scene_0001", "scene_0002"] and again.skipped == ()
+    kept = _intensities(folders[0])
+    assert 0.0 not in kept and min(kept) > 0.6 and max(kept) < 1.0
+
+
+@pytest.mark.parametrize("name", ["opv2v", "v2v4real", "v2xset"])
+def test_scenes_prepared_with_the_intensity_filled_are_reported_until_prepared_again(
+    tmp_path: Path, name: str
+) -> None:
+    from coperceive.adapters.ingest import outdated_scenes, outdated_warnings
+
+    raw, folders = _prepared_with_the_fill(tmp_path, name)
+    assert outdated_scenes(folders) == {name: ["scene_0001", "scene_0002"]}
+    (warning,) = outdated_warnings(folders)
+    assert "scene_0001, scene_0002" in warning
+    assert "before v0.2.0 have LiDAR intensity 0" in warning
+    assert f"coperceive adapters ingest {name}" in warning and "new --run-id" in warning
+
+    ingest(resolve_adapter(name), raw, folders[0].parent, params={"split": "test"}, workers=1)
+    assert outdated_scenes(folders) == {} and outdated_warnings(folders) == []
+
+
+def test_only_scenes_of_a_built_in_adapter_with_a_digest_can_be_out_of_date(tmp_path: Path) -> None:
+    from coperceive.adapters.ingest import outdated_scenes, outdated_warnings
+
+    def folder(name: str, marker: dict[str, object] | None) -> Path:
+        (tmp_path / name).mkdir()
+        if marker is not None:
+            (tmp_path / name / COMPLETE).write_text(json.dumps(marker), encoding="utf-8")
+        return tmp_path / name
+
+    folders = [
+        folder("own", {"adapter": "my-data", MANIFEST_SHA256: OLD_DIGEST}),
+        folder("no-digest", {"adapter": "opv2v"}),
+        folder("no-marker", None),
+        folder("griffin", {"adapter": "griffin", MANIFEST_SHA256: OLD_DIGEST}),
+    ]
+    assert outdated_scenes(folders) == {"griffin": ["griffin"]}
+    (warning,) = outdated_warnings(folders)
+    assert "intensity" not in warning and "They may differ" in warning
 
 
 def test_a_marker_from_before_provenance_is_kept(tmp_path: Path) -> None:

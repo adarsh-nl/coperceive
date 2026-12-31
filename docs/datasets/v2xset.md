@@ -22,7 +22,7 @@ The stream rules match `opv2v.yaml` except the agent type and the split list (`v
 | | |
 | --- | --- |
 | Agents | Directories under `{split}/{scene}/{agent}/`. `-1` is `infrastructure`. Any other id is `vehicle` |
-| LiDAR | `{frame:06d}.pcd`, fields `x y z`. Intensity is filled with `0.0` |
+| LiDAR | `{frame:06d}.pcd`, fields `x y z` and the intensity, which is the red channel of `rgb` scaled to 0 to 1. A cloud without `rgb` is refused |
 | Cameras | `{frame:06d}_{sensor}.png` when the YAML has `camera*` keys. A missing file is allowed |
 | Boxes and classes | `vehicles` in the world frame. No class field; category is filled as `vehicle` |
 | Maps | Not in the manifest. See [CARLA maps](carla-maps.md) |
@@ -56,6 +56,7 @@ coperceive eval run RUN_ID --root /data/v2xset-scenes
 ## Known issues and conventions
 
 - The OPV2V rows apply, including the pitch and roll sign and camera extrinsic fixes of v0.1.2. See [OPV-6](../geometry/conventions.md#opv-6) (checked on real V2XSet data (6 frames; 5 of their scenes are also OPV2V scenes)) and [OPV-13](../geometry/conventions.md#opv-13).
+- Intensity: stored as `0.0` until v0.2.0, read from the red channel since. See [OPV-3](../geometry/conventions.md#opv-3) and what to do with [scenes prepared before v0.2.0](opv2v.md#scenes-prepared-before-v020).
 - Only the id `-1` is typed as infrastructure. See [V2X-1](../geometry/conventions.md#v2x-1).
 - Whether a roadside unit's YAML has `camera*` blocks: **unverified**. See [V2X-2](../geometry/conventions.md#v2x-2).
 - The own-LiDAR-hit rule is **unverified** for V2XSet. See [V2X-3](../geometry/conventions.md#v2x-3).

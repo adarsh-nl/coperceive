@@ -478,8 +478,8 @@ export function DesktopPreferences() {
           <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
             <SettingRow
               checked={boxEditing}
-              title="Edit boxes (preview)"
-              description={`Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes, review where the agents disagree, copy a box to the other agents, fill a track between keyframes, and accept boxes a run predicted, in an annotation patch kept beside the scenes, with undo, redo and a history. The scene and the dataset are never changed. A preview: writing a corrected dataset is not in the viewer yet. ${defaultNote(onOff(D.viewer.annotation_editing))}`}
+              title="Edit boxes"
+              description={`Shows Edit boxes in the viewer: move, resize, turn, change the class of, add or delete a scene's boxes, review where the agents disagree, copy a box to the other agents, fill a track between keyframes, and accept boxes a run predicted, in an annotation patch kept beside the scenes, with undo, redo and a history, and export the corrected labels in the dataset's own format to a new folder. The scene and the dataset are never changed. ${defaultNote(onOff(D.viewer.annotation_editing))}`}
               onChange={setBoxEditing}
             />
           </div>

@@ -77,7 +77,9 @@ def read_document(root: Path, run_id: str) -> dict[str, object]:
         raise EvalViewError(str(error), status=400) from error
     except OSError as error:
         raise EvalViewError(
-            f"run {run_id!r} has no contribution document; {_write_again(run_id)}", status=404
+            f"run {run_id!r} has no contribution document; {_write_again(run_id)} where the run's "
+            "files are (for a cluster run: on the cluster, then choose Open predictions again)",
+            status=404,
         ) from error
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     with _cache_lock:
@@ -86,9 +88,13 @@ def read_document(root: Path, run_id: str) -> dict[str, object]:
         return held[1]
     try:
         loaded: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:  # RecursionError: nested too deeply
         raise _refused(run_id, f"it cannot be read as JSON ({error})") from error
-    problems = check_document(loaded)
+    try:
+        problems = check_document(loaded)
+    except OverflowError as error:  # a whole number that no float can hold
+        why = "it is not a contribution document (a number in it is too large)"
+        raise _refused(run_id, why) from error
     if problems:
         more = f" and {len(problems) - 1} more" if len(problems) > 1 else ""
         raise _refused(run_id, f"it is not a contribution document ({problems[0]}{more})")

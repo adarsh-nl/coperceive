@@ -131,6 +131,69 @@ def test_pcd_ascii_and_binary(tmp_path: Path) -> None:
         read_pcd(tmp_path / "c.pcd", fields=fields)
 
 
+# Colours as 0xAARRGGBB. The last two are a subnormal float and, with its opaque alpha, a
+# signalling NaN: both keep their bytes only when nothing computes with them as numbers.
+COLOURS = (0x00C81E05, 0x00FF00FF, 0x0010F0E0, 0xFF810203)
+
+
+def _coloured_pcd(field: str, kind: str, mode: str, colours: tuple[int, ...]) -> bytes:
+    """Points (i, 0, 0) with a packed colour of TYPE ``kind`` (F, U or I) and SIZE 4."""
+    header = (
+        f"# .PCD v0.7\nVERSION 0.7\nFIELDS x y z {field}\nSIZE 4 4 4 4\nTYPE F F F {kind}\n"
+        f"COUNT 1 1 1 1\nWIDTH {len(colours)}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
+        f"POINTS {len(colours)}\nDATA {mode}\n"
+    ).encode("ascii")
+    if mode == "binary":
+        return header + b"".join(struct.pack("<fffI", i, 0, 0, c) for i, c in enumerate(colours))
+    code = {"F": "<f", "U": "<I", "I": "<i"}[kind]
+    values = [struct.unpack(code, struct.pack("<I", colour))[0] for colour in colours]
+    form = ".10g" if kind == "F" else "d"
+    return header + "".join(f"{i} 0 0 {v:{form}}\n" for i, v in enumerate(values)).encode("ascii")
+
+
+@pytest.mark.parametrize("mode", ["ascii", "binary"])
+@pytest.mark.parametrize("kind", ["F", "U", "I"])
+@pytest.mark.parametrize(("channel", "shift"), [("red", 16), ("green", 8), ("blue", 0)])
+def test_pcd_intensity_from_one_channel_of_a_packed_colour(
+    tmp_path: Path, mode: str, kind: str, channel: str, shift: int
+) -> None:
+    # The text of a NaN does not hold its bytes, so an ASCII float cannot carry the last one.
+    colours = COLOURS[:3] if (mode, kind) == ("ascii", "F") else COLOURS
+    (tmp_path / "a.pcd").write_bytes(_coloured_pcd("rgba", kind, mode, colours))
+    count, blob = read_pcd(
+        tmp_path / "a.pcd",
+        fields={"x": "x", "y": "y", "z": "z"},
+        intensity_channel=("rgba", channel),
+    )
+    values = [(colour >> shift & 255) / 255 for colour in colours]
+    expected = b"".join(struct.pack("<4f", i, 0, 0, v) for i, v in enumerate(values))
+    assert (count, blob) == (len(colours), expected)
+
+
+def test_pcd_intensity_channel_refuses_a_file_that_has_no_packed_colour(tmp_path: Path) -> None:
+    path = tmp_path / "a.pcd"
+    xyz = {"x": "x", "y": "y", "z": "z"}
+
+    def refused(data: bytes, field: str = "rgb") -> str:
+        path.write_bytes(data)
+        with pytest.raises(LidarError) as caught:
+            read_pcd(path, fields=xyz, intensity_channel=(field, "red"))
+        return str(caught.value)
+
+    good = _coloured_pcd("rgb", "F", "ascii", COLOURS[:1])
+    missing = refused(good, "rgba")
+    assert "no field 'rgba' to take the intensity from; the file has x y z rgb" in missing
+    assert "original point files" in missing
+    wide = good.replace(b"SIZE 4 4 4 4", b"SIZE 4 4 4 8")
+    assert "field 'rgb' has TYPE F and SIZE 8" in refused(wide)
+    # A NaN, a fraction and a negative number are not the text of a colour of that TYPE.
+    lost = _coloured_pcd("rgb", "F", "ascii", COLOURS[3:])
+    assert "not a packed colour" in refused(lost)
+    unsigned = _coloured_pcd("rgb", "U", "ascii", (7,))
+    for text in (b"0 0 0 7.5\n", b"0 0 0 -7\n"):
+        assert "not a packed colour" in refused(unsigned.replace(b"0 0 0 7\n", text))
+
+
 def test_pcd_ascii_bytes_match_python_float_for_every_spelling(tmp_path: Path) -> None:
     """The fast ASCII parse gives struct.pack('<f', float(token)) for each value."""
     rng = np.random.default_rng(11)

@@ -1,0 +1,23 @@
+/* "Export labels" (LabelExportPanel.tsx): a modal dialog in the browser's top layer, with the
+   look of the other dialogs (index.css) and the fields of Edit boxes (annotationEdit.css). It
+   is drawn from inside the card, so the general rules of index.css for `.dialog` and for the
+   side panel reach it. The rules that undo them name the element too, and so win in whatever
+   order the style sheets are loaded. */
+
+dialog.label-export { margin: auto; font-size: 13px; }
+dialog.label-export::backdrop { background: rgba(20, 20, 20, 0.35); }
+.label-export p { margin: 8px 0; }
+.viewer dialog.label-export h2 { font-size: 1.05rem; font-weight: 600; color: var(--text); }
+.viewer dialog.label-export h3 { margin: 12px 0 4px; font-size: 13px; color: var(--text); }
+dialog.label-export label { font-size: inherit; font-weight: 500; letter-spacing: 0; text-transform: none; }
+dialog.label-export .edit-field input { width: 100%; }
+dialog.label-export .edit-check { flex-direction: row; gap: 6px; color: var(--text); }
+dialog.label-export .edit-check input { flex: none; width: auto; min-width: 0; padding: 0; }
+.label-export h3:focus-visible, .label-export button:focus-visible, .label-export input:focus-visible,
+.label-export summary:focus-visible, .label-export ul:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.label-export button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.label-export dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0; }
+.label-export dt { color: var(--muted); }
+.label-export dd { margin: 0; }
+.label-export .edit-message { white-space: pre-line; overflow-wrap: anywhere; }
+.label-export code { overflow-wrap: anywhere; }
