@@ -339,8 +339,8 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
   checkpoint's own path now also accept this one folder. Every other path keeps its rule, and
   so does a link that leads out of the folder. The folder is compared as the profile writes it:
   where the results folder is itself reached through a link, the archive is refused, and the
-  message names the folder and what to do. A grid on the Sweeps page keeps the old rule: its
-  checkpoint must lie in a data or code folder.
+  message names the folder and what to do. A sweep over several models
+  (part a5g) keeps the old rule: its checkpoints must lie in a data or code folder.
 - **Evaluate opens New experiment** when the app offers that page, New evaluation otherwise. It
   fills in the server, the model, the archive and the training's interpreter (the server's
   default where the training named none) and starts nothing. The consent to unpickle the

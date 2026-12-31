@@ -102,8 +102,7 @@ def test_the_apps_job_spec_is_the_clis_except_in_the_listed_fields() -> None:
     change from commit to commit as null (``tests/test_repro_rerun_parity.py``)."""
     cli = _read(PARITY / "rerun_app_jobs.json")["jobs"]
     cases = {case["name"] for case in _read(PARITY / "cases.json")["cases"]}
-    without = {row["case"] for row in APP["no_job_spec"]}
-    assert set(APP["jobs"]) == set(cli) == cases - without
+    assert set(APP["jobs"]) == set(cli) == cases
     listed = {row["field"] for row in APP["differences"]}
     assert all(row["why"] and row["cli"] != row["app"] for row in APP["differences"])
     seen: set[str] = set()
@@ -133,6 +132,12 @@ def test_the_apps_checks_are_the_schemas_patterns() -> None:
     assert {row["rule"] for row in RULES["cases"]} == set(nodes)
     for row in RULES["cases"]:
         problems = _schema_problems(row["text"], {**nodes[row["rule"]], "$defs": defs})
+        assert (problems == []) is row["fits"], (row, problems)
+    # A repair's option values follow the rule of a run's option values, which hold a path
+    # as a binding instead of the text.
+    repair_value = defs["text_row"]["properties"]["value"]
+    for row in (row for row in RULES["cases"] if row["rule"] == "option"):
+        problems = _schema_problems(row["text"], {**repair_value, "$defs": defs})
         assert (problems == []) is row["fits"], (row, problems)
 
 

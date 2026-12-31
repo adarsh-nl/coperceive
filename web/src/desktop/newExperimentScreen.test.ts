@@ -168,6 +168,8 @@ const ownCodeFacts: CodeFacts = {
 // A test's own plan and server default; the plain ones otherwise.
 let planned = plan;
 let pythonSetting: string | null = null;
+// The job spec the shell renders with the script; none, and the line that says why, otherwise.
+let jobSpec: string | null = null;
 // While set, get_plugin_python_setting waits for it: code can be chosen before the answer is in.
 let holdPython: Promise<void> | null = null;
 
@@ -280,7 +282,9 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
           constraint: null,
           script: SCRIPT,
           preview_hash: "hash-of-render-1",
-          job_spec_note: JOB_SPEC_NOTE,
+          job_spec: jobSpec,
+          job_spec_path: jobSpec ? "/data/results/runs/plan-7/.slurm/plan-7.job.json" : null,
+          job_spec_note: jobSpec ? "" : JOB_SPEC_NOTE,
           ...(planned.code ? { code: ownCodeFacts } : {}),
         };
       case "submit_run_plan":
@@ -595,19 +599,33 @@ test("a repair method and its options are sent beside the experiment and said in
     await click(button("Submit job…"));
     const text = dialog()?.textContent ?? "";
     assert.ok(text.includes("Repair: bev-grid-search corrects the faulted poses before the model sees them, with cell_m=-0.5 $HOME."), text);
-    assert.ok(text.includes("A repaired run has no capsule"), text);
+    assert.ok(text.includes(JOB_SPEC_NOTE) && !text.includes("the run's capsule records them"), text);
     assert.equal(document.activeElement?.textContent, "Cancel");
+    const pressEscape = () =>
+      act(async () => {
+        document.activeElement?.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    await pressEscape();
+
+    // With a job spec the run has a capsule, and the dialog says what it records.
+    jobSpec = '{"repair": {"name": "bev-grid-search"}}';
+    await change(field("#experiment-walltime"), "00:30:00");
+    assert.equal(document.querySelector('pre[aria-label="Experiment job script"]'), null, "another walltime, another script");
+    await click(button("Save plan and show the job script"));
+    await until("the job script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await click(button("Submit job…"));
+    const withSpec = dialog()?.textContent ?? "";
+    assert.ok(withSpec.includes(jobSpec) && withSpec.includes("the run's capsule records them"), withSpec);
 
     // Without the faults there is nothing to repair: the fields go, and no repair is sent.
-    await act(async () => {
-      document.activeElement?.dispatchEvent(
-        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
+    await pressEscape();
     await click(box("Inject the faults of a recorded fault spec"));
     await checkAgain();
     assert.deepEqual([sent().repair, sent().perturbation], [null, null]);
   } finally {
+    jobSpec = null;
     await act(async () => {
       root.unmount();
     });

@@ -94,6 +94,21 @@ function arrayTaskLine(array: Doc | null, taskId: number | null): string | null 
   );
 }
 
+/** The repair the faulted poses went through, from the job block; null for a run without one. */
+function repairLine(repair: Doc | null): string | null {
+  const name = text(repair?.name);
+  if (!repair || !name) return null;
+  const options = (Array.isArray(repair.options) ? repair.options : [])
+    .map((item) => object(item))
+    .map((row) => `${text(row?.name) ?? "an option"}=${text(row?.value) ?? ""}`)
+    .join(", ");
+  const version = text(repair.version);
+  return (
+    `The faulted poses went through the repair ${name}${version ? `, version ${version},` : ""} before the model` +
+    `${options ? `, with ${options}` : ""}.`
+  );
+}
+
 function whatRan(card: Doc, experiment: Doc, run: Doc): string[] {
   const model = object(experiment.model);
   const key = text(model?.key);
@@ -115,6 +130,8 @@ function whatRan(card: Doc, experiment: Doc, run: Doc): string[] {
   const fault = object(experiment.fault);
   const seed = count(object(experiment.seeds)?.fault);
   lines.push(fault ? `With injected faults${seed !== null ? `, seed ${seed}` : ""}.` : "No faults were injected.");
+  const repair = repairLine(object(object(card.job)?.repair));
+  if (repair) lines.push(repair);
   const counts = object(run.counts);
   const scenes = count(counts?.scenes);
   const frames = count(counts?.frames_run);

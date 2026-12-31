@@ -3542,6 +3542,7 @@ exit "${FAKE_EXIT:-0}"
                 per_sample_s: 0.394,
             }],
             option_paths: vec![("/data/scenes/ckpts".to_string(), "dir".to_string())],
+            repair: None,
         });
         (profile, plan)
     }
@@ -3629,6 +3630,8 @@ exit "${FAKE_EXIT:-0}"
             let note = preview.job_spec_note;
             assert!(note.starts_with(&format!("no {}.job.json written: ", plan.id)), "{note}");
             assert!(note.contains(reason) && note.ends_with('.'), "{reason}: {note}");
+            let loss = "; only a capsule of this run cannot be used to run it again. To get one, ";
+            assert!(note.contains(loss), "{note}");
 
             let runner = builtin_saved_runner(&profile, &plan);
             let outcome =
@@ -3683,6 +3686,69 @@ exit "${FAKE_EXIT:-0}"
                 job["script_sha256"] = plain["script_sha256"].clone();
                 assert_eq!(job, plain);
             }
+        }
+    }
+
+    /// The spec names the repair as the CLI's does: what the cluster said the method checked,
+    /// sorted by name, and the options as given. Without that answer, or with a value the
+    /// format cannot hold, there is no spec, and the line says which it is.
+    #[test]
+    fn a_run_with_a_repair_has_the_method_and_its_options_in_its_job_spec() {
+        let (profile, mut base) = plan_with_facts();
+        base.perturb = "{\"agents\":{\"a\":{\"drop\":true}},\"seed\":3}".into();
+        base.argv.extend(["--perturb".to_string(), base.perturb.clone()]);
+        let rendered = |plan: &RunPlan| {
+            render_run_script(&profile, plan, &SubmitOptions::default()).expect("render")
+        };
+        let plain = rendered(&base).job_spec.expect("a job spec");
+        assert!(!plain.contains("repair"), "{plain}");
+
+        base.repair = Some(crate::run_plan::RepairChoice {
+            name: "grid".to_string(),
+            options: ["window_m=1.6", "cell_m=0.50"].map(str::to_string).to_vec(),
+        });
+        base.argv.extend(repair_words(base.repair.as_ref()));
+        let record = |name: &str, cell: &str| {
+            let options = [("window_m", "1.6"), ("cell_m", cell), ("step", "1")]
+                .map(|(name, value)| (name.to_string(), value.to_string()));
+            job_spec::RepairRecord {
+                name: name.to_string(),
+                version: "2".to_string(),
+                options: options.into_iter().collect(),
+            }
+        };
+        base.job_facts.as_mut().unwrap().repair = Some(record("grid", "0.5"));
+        let preview = rendered(&base);
+        assert_eq!(preview.job_spec_note, "");
+        let mut job: serde_json::Value = serde_json::from_str(&preview.job_spec.unwrap()).unwrap();
+        assert_eq!(
+            job.as_object_mut().unwrap().remove("repair"),
+            Some(serde_json::json!({
+                "name": "grid", "version": "2",
+                "options": [{"name": "cell_m", "value": "0.5"}, {"name": "step", "value": "1"},
+                            {"name": "window_m", "value": "1.6"}],
+                "given": [{"name": "window_m", "value": "1.6"}, {"name": "cell_m", "value": "0.50"}],
+            }))
+        );
+        let mut before: serde_json::Value = serde_json::from_str(&plain).unwrap();
+        before["script_sha256"] = job["script_sha256"].clone();
+        assert_eq!(job, before, "nothing else in the spec changes");
+
+        for (found, reason) in [
+            (None, "the plan does not record the version and the checked options of \"grid\""),
+            (Some(record("other", "0.5")), "does not record the version"),
+            (Some(record("grid", "/data/cells")), "repair option cell_m is \"/data/cells\""),
+        ] {
+            let mut plan = base.clone();
+            plan.job_facts.as_mut().unwrap().repair = found;
+            let preview = rendered(&plan);
+            assert_eq!(preview.job_spec, None, "{reason}");
+            let note = preview.job_spec_note;
+            assert!(note.contains(reason), "{note}");
+            // The exporter refuses this run, so the line does not promise a capsule without a job.
+            let loss = format!("; no capsule of this run can be written: a capsule takes the \
+                                repair from {}.job.json. To get one, ", plan.id);
+            assert!(note.contains(&loss) && !note.contains("only a capsule"), "{note}");
         }
     }
 

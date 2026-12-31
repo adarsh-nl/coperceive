@@ -639,6 +639,9 @@ class SlurmPlan:
     own_constraint: bool = False
     # Set when the script is one job array: `write_plan` then writes the task map too.
     array: ArrayJob | None = None
+    # What the run will record as `provenance.repair`, as the method here checked it. The job
+    # spec holds it; None without `--repair`.
+    repair: Mapping[str, object] | None = None
 
 
 # --- one job array instead of one job per run ---------------------------------------------
@@ -1185,14 +1188,15 @@ def plan_sbatch(
             check_fault_target(manifest, spec)
         except FaultRefused as error:
             raise SlurmError(str(error)) from None
+    repair: Mapping[str, object] | None = None
     if options.repair is not None:
         try:
             # An unknown method or a bad option is refused here, not on the compute node.
-            activate(
+            repair = activate(
                 options.repair,
                 perturbed=options.perturbation is not None or _faulted_tasks(array),
                 modalities=spec.inputs.modalities,
-            )
+            ).record()
         except RepairError as error:
             raise SlurmError(str(error)) from None
     check_header_values(manifest, spec, run_id, python)
@@ -1463,6 +1467,7 @@ def plan_sbatch(
         own_gres=gres is not None,
         own_constraint=constraint is not None,
         array=array,
+        repair=repair,
     )
     if array is not None:
         # No job spec for the array itself: the format describes one run, and the array's run
@@ -1723,7 +1728,11 @@ def write_plan_files(plan: SlurmPlan, out_root: Path, run_id: str) -> PlanFiles:
     path = directory / f"{run_id}.sbatch"
     path.write_text(plan.script, encoding="utf-8")
     written, note = write_job_spec(
-        job_spec_path(out_root, run_id), run_id, plan.job_spec, plan.job_spec_note
+        job_spec_path(out_root, run_id),
+        run_id,
+        plan.job_spec,
+        plan.job_spec_note,
+        repaired=plan.repair is not None,
     )
     return PlanFiles(script=path, job_spec=written, job_spec_note=note)
 
