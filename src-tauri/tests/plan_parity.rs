@@ -119,13 +119,25 @@ impl RemoteRunner for FakeCluster {
         if command.contains("coperceive-check:plan-python") {
             let asked = command.trim_end_matches("; fi").rsplit(' ').next().unwrap_or("");
             self.facts_asked.lock().unwrap().push(asked.to_string());
-            // The probe's JSON list of paths is answered in its order.
-            let paths: Vec<String> = stdin.map(|text| serde_json::from_str(text).unwrap()).unwrap_or_default();
+            // The probe's JSON list of paths is answered in its order. A plan with a repair
+            // asks about the method too: this cluster has it, at version 0, and it takes any
+            // option as it is, like the method tests/test_plan_parity.py installs.
+            let asked: Value = stdin.map(|text| serde_json::from_str(text).unwrap()).unwrap_or_default();
+            let repair = &asked["repair"];
+            let paths = strings(if repair.is_null() { &asked } else { &asked["paths"] });
+            let answer = repair["options"].as_array().map_or(String::new(), |pairs| {
+                let options: serde_json::Map<String, Value> = pairs
+                    .iter()
+                    .map(|pair| (pair[0].as_str().unwrap().to_string(), pair[1].clone()))
+                    .collect();
+                let record = json!({"name": repair["name"], "version": "0", "options": options});
+                format!("REPAIR={record}\n")
+            });
             let kinds: Vec<&str> = paths
                 .iter()
                 .map(|path| self.option_paths.get(path).map_or("missing", String::as_str))
                 .collect();
-            return answered(format!("{}KINDS={}\n", self.python_facts, kinds.join(",")));
+            return answered(format!("{}KINDS={}\n{answer}", self.python_facts, kinds.join(",")));
         }
         if command.contains("coperceive-check:plan-path") {
             let path = last_argument(command);
@@ -808,8 +820,8 @@ fn find_case<'a>(cases: &'a Value, name: &str) -> &'a Value {
 }
 
 /// The job spec the app writes for each case is the committed one, which
-/// tests/test_app_job_spec.py holds to the capsule format and to the CLI's spec of the case;
-/// a case without one says why. A capsule of the app's own job is run again by the app into
+/// tests/test_app_job_spec.py holds to the capsule format and to the CLI's spec of the case.
+/// A capsule of the app's own job is run again by the app into
 /// the script it records, and the app says that it is the same.
 #[test]
 fn the_app_writes_the_committed_job_spec_of_each_case_and_runs_it_again() {
@@ -823,14 +835,8 @@ fn the_app_writes_the_committed_job_spec_of_each_case_and_runs_it_again() {
         let entry = entry_for(&cases, case, true);
         let preview = render_preview(&cases, case, &entry)
             .unwrap_or_else(|refusal| panic!("{name}: the app refused the plan: {refusal}"));
-        let Some(spec) = &preview.job_spec else {
-            let note = &preview.job_spec_note;
-            let listed = committed["no_job_spec"].as_array().unwrap();
-            assert!(listed.iter().any(|row| row["case"] == name), "{name}: no job spec: {note}");
-            assert!(note.contains("--repair") && note.ends_with("plan it without --repair."), "{note}");
-            continue;
-        };
         assert_eq!(preview.job_spec_note, "", "{name}");
+        let spec = preview.job_spec.as_ref().unwrap_or_else(|| panic!("{name}: no job spec"));
         let mut job: Value = serde_json::from_str(&spec.replace(&preview.plan_id, run_id)).unwrap();
         assert_eq!(job["script_sha256"], sha256_hex(preview.script.as_bytes()), "{name}: the script sent");
         let script = preview.script.replace(&preview.plan_id, run_id);
@@ -1006,8 +1012,10 @@ fn the_app_refuses_an_experiment_for_another_config_as_the_cli_does() {
 
 /// The app's rules for a repair, on the rows of `repair_rules` the CLI is held to as well
 /// (tests/test_plan_parity.py): `refused` rows are refused by both, `taken` rows by neither,
-/// `job` rows only by the CLI, because the app cannot know what decides them, and `app` rows
-/// only by the app.
+/// `job` rows only by the CLI, because the app does not decide them itself: it asks the
+/// cluster's coperceive for the method and its options when the plan is built and stops on its
+/// answer (`repair_answer` in src-tauri/src/run_plan.rs), and what a model reads that is listed
+/// without its modalities is checked when the job starts. `app` rows are refused only by the app.
 #[test]
 fn the_app_decides_each_repair_rule_as_the_cli_or_leaves_it_to_the_job() {
     let cases = read_cases();

@@ -548,7 +548,13 @@ export default function NewExperiment() {
   // The dialog states the choices the plan was made from, never the ones on screen, with the
   // check its config overrides passed and the registered code of the script it shows.
   const facts = checked
-    ? confirmationFacts(checked.choices, checked.mapped.notes, checked.mapped.overrides_check, confirming?.code)
+    ? confirmationFacts(
+        checked.choices,
+        checked.mapped.notes,
+        checked.mapped.overrides_check,
+        confirming?.code,
+        confirming?.job_spec,
+      )
     : [];
   const scenesNote = withFaults ? agentScenesNote(faultText, sceneIds.length) : null;
   // What a fault studio request does not name and this screen still holds or has left out.
@@ -998,8 +1004,8 @@ export default function NewExperiment() {
                       Corrects the faulted poses before the model sees them. Empty means no repair.
                       {` ${BUILTIN_REPAIR}`} is built in (Coperceive&apos;s own LiDAR grid search). A method
                       from an installed package runs inside coperceive on the cluster: name only one
-                      you trust. The app does not know the cluster&apos;s methods, so coperceive checks the
-                      name, the options and whether the method and the faults fit the model when
+                      you trust. Check plan asks the cluster&apos;s coperceive for the method and has it check
+                      the options. Whether the method and the faults fit the model is checked when
                       the job starts.
                       {repairProblem ? ` ${repairProblem}` : chosenRepair ? ` ${repairSummary(chosenRepair)}.` : ""}
                     </span>

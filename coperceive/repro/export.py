@@ -285,6 +285,14 @@ def render_markdown(card: Mapping[str, object]) -> str:
         lines.append("A pipeline report is attached and is not the coperceive score.")
     if card.get("perturbation") is not None:
         lines.append("A perturbation spec is attached.")
+    repair = _object(_object(card.get("job")).get("repair"))
+    if repair:
+        rows = [_object(row) for row in cast(list[object], repair["options"])]
+        options = ", ".join(f"{row.get('name')}={row.get('value')}" for row in rows)
+        lines.append(
+            f"The faulted poses went through the repair {repair.get('name')} (version "
+            f"{repair.get('version')}{', ' if options else ''}{options}) before the model."
+        )
     unknown = card.get("unknown")
     lines.extend(["", "## Not recorded", ""])
     if isinstance(unknown, list) and unknown:

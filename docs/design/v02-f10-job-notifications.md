@@ -14,7 +14,7 @@ Both are timers in the main window's page; the desktop shell has none.
 
 | Watcher | Where | Reads | When it runs |
 | --- | --- | --- | --- |
-| Run jobs (evaluations and model runs) | `web/src/desktop/JobWatch.tsx` | `job_watch_status`, every 10 s while pending or running, and on **Refresh now** | From **Submit job** in New evaluation until that plan's job panel is replaced or the app closes |
+| Run jobs (evaluations and model runs) | `web/src/desktop/JobWatch.tsx` | `job_watch_status`, every 10 s while pending or running, and on **Refresh now** | From **Submit job** in New evaluation until that plan's job panel is replaced or the app closes; from New experiment, every submitted job until the app closes |
 | Prepare jobs | `web/src/desktop/hpc/DatasetView.tsx` (`fetchStatus`) | `dataset_prepare_job_status` per submitted job, every 5 s | While the dataset view that submitted them is open in the HPC workspace |
 | Trainings (added with their curves, [a4c2 in detail](v02-a4-training-runs.md#a4c2-in-detail)) | `web/src/desktop/trainingWatch.ts` | `training_status`, every 60 s until the job has ended, and on **Refresh** | From **Submit training**, or from the first opening of the Training page after a start, until the job ends or the app closes |
 
