@@ -265,7 +265,34 @@ are shown again after a restart. A cluster whose coperceive is older than 0.2.0 
 | 0 | The training process ended normally. |
 | 1 | The request was refused before anything started; the message says what to change. |
 | 3 | The training process ended with an error or was ended by a signal; the last lines of `train.log` are printed. |
-| 4 | The command was stopped (Ctrl-C, or the scheduler ended the job). Finished epochs are in the run folder. A job stopped at its time limit ends with 4 too, and its log ends with `model train exit 4`, when the scheduler waits about 10 s or more between its stop and kill signals (a site setting); otherwise the job ends without that line, with its finished epochs kept. |
+| 4 | The command was stopped: Ctrl-C, or the scheduler ended the job ([below](#at-the-time-limit-or-after-a-cancel)). Finished epochs are in the run folder. |
+
+### At the time limit or after a cancel
+
+When a job reaches its `--slurm-time`, or you cancel it, the scheduler asks it to end and
+kills it some time later. The job passes the request on to the training and waits for it.
+
+- **What is kept.** Everything in the run folder: the checkpoint of each finished epoch,
+  `train.log` and the curve up to the last step in that log. The epoch that was running is
+  lost, and a checkpoint that was being written at that moment can be incomplete. The same
+  command with `--resume-from` continues from a checkpoint.
+- **What you see.** The job's `.out` file ends with `training ended by signal SIGTERM: ...`
+  (or `training exit <code>: ...` when the training program ends by itself on the request)
+  and `model train exit 4`. Its `.err` file has
+  `stop requested: waiting for model train to end` and
+  `Training was stopped before it ended. ...`. The scheduler has its own word for such a job,
+  for example `TIMEOUT`.
+- **How long it takes.** The training gets the request after about a second and is killed if
+  it has not ended 10 s later (the line then says `SIGKILL`). Slurm waits 30 s by default
+  before it kills a job; your site can set another time (`KillWait`). Where it is too short,
+  or the training process cannot be ended, the lines are missing and the job's scratch folder
+  is left to the site's clean-up. The finished epochs are kept all the same. With
+  `--stage-data`, a large copy is removed after the lines are printed; if that takes longer
+  than the site waits, the job is killed while it removes it, and a part of the copy stays.
+- **A training that had just finished** when the request came counts as finished: the job
+  ends with `model train exit 0`.
+- **A job stopped before the training started**, for example while `--stage-data` still
+  copies, ends without these lines and with another exit code. Nothing was trained.
 
 ## More detail
 

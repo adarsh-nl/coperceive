@@ -196,6 +196,111 @@
         "time limit per task: 00:20:00",
         "upper bound: 16.00 CPU hours (48 tasks x 00:20:00 x 1 CPU); a task that ends earlier uses less"
       ]
+    },
+    {
+      "name": "agents_and_a_repair",
+      "about": "Faults of two single agents beside a shared one, and a repair with an option. One agent's id has both quotes, $, a backtick, a space and a non-ASCII letter, and its LiDAR's id a space and a quote; the request lists the agents and their fields in another order than coperceive writes them. The scenes are in the results folder, where the app prepares them.",
+      "request": {
+        "run_id": "sweep-1790000003",
+        "manifest": "/data/code/fake_model_plugin/model.yaml",
+        "model": "default",
+        "scenes": "/data/results/coperceive-cache/v2xset/0123456789ab/test",
+        "axes": {
+          "pose_noise_xy": [
+            "0",
+            "0.2"
+          ]
+        },
+        "seeds": [
+          "0"
+        ],
+        "limit": 1,
+        "agents": [
+          {
+            "agent": "uav",
+            "path": [
+              "time_offset_ms"
+            ],
+            "values": [
+              "100"
+            ]
+          },
+          {
+            "agent": "it's \"q\" $HOME `id` \u00fc",
+            "path": [
+              "lidar_calibration",
+              "li dar's",
+              "drift_per_s",
+              "yaw"
+            ],
+            "values": [
+              "0.1"
+            ]
+          },
+          {
+            "agent": "it's \"q\" $HOME `id` \u00fc",
+            "path": [
+              "sensor_dropout",
+              "li dar's"
+            ],
+            "values": [
+              "0.5"
+            ]
+          },
+          {
+            "agent": "it's \"q\" $HOME `id` \u00fc",
+            "path": [
+              "pose_offset_x"
+            ],
+            "values": [
+              "0",
+              "1.5"
+            ]
+          }
+        ],
+        "repair": {
+          "name": "bev-grid-search",
+          "options": [
+            "cell_m=0.5"
+          ]
+        }
+      },
+      "definition_yaml": "pose_noise_xy: [0.2, 0.0]\nagents:\n  uav: {time_offset_ms: [100]}\n  \"it's \\\"q\\\" $HOME `id` \u00fc\":\n    lidar_calibration: {\"li dar's\": {drift_per_s: {yaw: [0.1]}}}\n    sensor_dropout: {\"li dar's\": [0.5]}\n    pose_offset_x: [1.5, 0]\nseeds: [0]\n",
+      "app_argv": [
+        "/data/code/venv/bin/python",
+        "-m",
+        "coperceive",
+        "robustness",
+        "sweep",
+        "{\"pose_noise_xy\":[0,0.2],\"agents\":{\"it's \\\"q\\\" $HOME `id` \u00fc\":{\"pose_offset_x\":[0,1.5],\"sensor_dropout\":{\"li dar's\":[0.5]},\"lidar_calibration\":{\"li dar's\":{\"drift_per_s\":{\"yaw\":[0.1]}}}},\"uav\":{\"time_offset_ms\":[100]}},\"seeds\":[0]}",
+        "--manifest",
+        "/data/code/fake_model_plugin/model.yaml",
+        "--model",
+        "default",
+        "--scenes",
+        "/data/results/coperceive-cache/v2xset/0123456789ab/test",
+        "--repair=bev-grid-search",
+        "--repair-option=cell_m=0.5",
+        "--out",
+        "/data/results/sweeps/sweep-1790000003",
+        "--run-id",
+        "sweep-1790000003",
+        "--slurm",
+        "--slurm-array",
+        "--slurm-array-limit",
+        "1",
+        "--slurm-partition",
+        "gpu-a",
+        "--slurm-results",
+        "/data/results",
+        "--slurm-scratch-template",
+        "/scratch/$USER/$SLURM_JOB_ID"
+      ],
+      "limits_lines": [
+        "array job model-fake-sweep-1790000003: 4 cells, at most 1 running at once",
+        "time limit per task: 00:20:00",
+        "upper bound: 1.34 CPU hours (4 tasks x 00:20:00 x 1 CPU); a task that ends earlier uses less"
+      ]
     }
   ]
 }

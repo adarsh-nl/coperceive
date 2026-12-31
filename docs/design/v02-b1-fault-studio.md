@@ -18,8 +18,8 @@ Design note for item B1 of v0.2: a studio in the viewer where faults of the faul
 | b1b (merged) | Server routes: the fault preview of one frame (`decide()` output, no model) and the list of which models can be faulted and where they run. Token and header rules as the other routes; path confinement. See section 9. | b1a |
 | b1c (merged) | Studio panel behind a setting that is off: agent picker (the ego shown and disabled, with the reason), one control per fault with units, seed, reset, the preview overlay, the repair picker (the model list gains the repair methods), clean versus faulted compare through the existing two-run compare. See section 10. | b1b, A3 |
 | b1c2 (merged) | App side of `--repair`: the desktop shell's job builder, its parity case, and the repair fields of New experiment, the app's one form with a fault spec. The viewer still submits nothing. See section 11. | b1c |
-| b1d (this part) | Recompute: from the panel's state to a cluster job confirmed in New experiment, its progress in the panel, the finished run beside its clean run, the command for a page without the app, the user guide for these. See section 12. | b1c, b1c2, A3 |
-| b1d2 | "Make this a sweep" as an A5 grid with the cell count shown before submit; the sweep chart; the setting turned on by default, in the browser page too; the sweep half of the user guide. Split from b1d because both together pass the size limit of one pull request (1,500 added lines without tests); b1d is useful alone. | b1d, A5 |
+| b1d (merged) | Recompute: from the panel's state to a cluster job confirmed in New experiment, its progress in the panel, the finished run beside its clean run, the command for a page without the app, the user guide for these. See section 12. | b1c, b1c2, A3 |
+| b1d2 | "Make this a sweep" as a job array over cells, with the cell count shown before anything is written, faults of single agents and a repair in the app's sweeps, and the sweep half of the user guide. See section 14. Split from b1d because both together pass the size limit of one pull request (1,500 added lines without tests); b1d is useful alone. | b1d, A5 |
 
 ## 3. Local model for the studio
 
@@ -165,11 +165,11 @@ The clean run has neither faults nor repair and the same model string (with its 
 
 **Live ROS 2 session.** The viewer does not show the panel, and so not this block either, for a live session, although a detector's boxes are drawn there as predictions. They are no run with a `run.json` that a faulted run could be held against, and a job reads a prepared scene from disk, which a session has only once it is recorded.
 
-**Without the app.** `coperceive model run` with the spec and the repair, each value quoted as one shell word by the helper the sweep screen has, and words in capitals for what the page cannot know. A page without the app has no job button. In this part such a page does not show the panel at all, since the setting is the app's; b1d2 changes the default.
+**Without the app.** `coperceive model run` with the spec and the repair, each value quoted as one shell word by the helper the sweep screen has, and words in capitals for what the page cannot know. A page without the app has no job button. Such a page does not show the panel at all, since the setting is the app's.
 
 **Parity.** No new shape of request: the panel's request makes the input of the cases `experiment_fault_v2` and `experiment_fault_repair` (a test holds it to them).
 
-**Not built here.** The sweep half (b1d2). Filling in config overrides or registered code from a run: the user enters them. Saving feature maps in a job of the panel: New experiment has no option for it, and maps change no box, so a run with them and one without are still a pair. Repair options in the panel: New experiment has them. With a model chosen, a run with other repair options is not offered as the result; with No model it is.
+**Not built here.** The sweep half (section 14). Filling in config overrides or registered code from a run: the user enters them. Saving feature maps in a job of the panel: New experiment has no option for it, and maps change no box, so a run with them and one without are still a pair. Repair options in the panel: New experiment has them. With a model chosen, a run with other repair options is not offered as the result; with No model it is.
 
 ## 13. Capsules and reruns of repaired runs (A1e)
 
@@ -181,3 +181,27 @@ The clean run has neither faults nor repair and the same model string (with its 
 - **Reruns.** The CLI rebuilds `--repair` and its options from `given` and compares the method installed here: another version or other checked options are refused unless `--accept-changed repair` is passed; a method that is not installed gives the message `model run` gives. The app has no `--accept-changed`, so it refuses both, and also a cluster that does not say what it has.
 - **Leaderboard.** No change. A repair needs a fault spec, and the rules refuse every capsule of a run with faults.
 - **Parity.** `experiment_fault_repair` and `experiment_overrides_repair` have their line in `rerun_cases.json`, `rerun_app_jobs.json` and `app_job_specs.json`; the lists of cases without a job spec are gone.
+
+## 14. Make this a sweep (b1d2)
+
+Written on 2026-12-31. The panel could hand one job over; a robustness curve needed the same faults typed again on Sweeps, which had no field for the faults of one agent and none for a repair.
+
+**Two commands, no new one.** Options: (a) every sweep through `coperceive experiment grid`; (b) every sweep through `coperceive robustness sweep --slurm-array`; (c) each where it fits. Chosen: (c). The grid has no repair and no LiDAR calibration axis, and the sweep has no model axis; either single choice would have changed a finished format or command. One model is a robustness sweep, several models are a grid, as before. No Python code of the product changed.
+
+**Request.** The app's sweep request gained `agents` (rows of agent, path and values, where the path is coperceive's own `SweepAxis.path`) and `repair` (as New experiment's plan has it). Both are left out when empty, so a kept sweep, its commands and its JSON stay byte for byte as they were. The desktop shell checks each path against coperceive's list, orders the rows as coperceive does and writes them as one JSON word; an id is data in a JSON string in a quoted shell word. An id with a control character, a line separator (U+2028, U+2029), U+FEFF, U+FFFE or U+FFFF is refused, because the definition is read as YAML, which would change it without a word.
+
+**Hand-over.** Options: a second bridge command, or one more field in the request of section 12. Chosen: the field, `sweep`. There is still one door and one check, and the shell only decides which screen comes forward. A sweep needs a fault. It is never kept as "planned", because no job of the panel's list would ever replace that line, and it needs no experiment builder, because Sweeps has no such setting.
+
+**What becomes of the faults on screen.** Options: only the last touched fault becomes a field; every fault becomes a field with its one value. Chosen: every fault. Nothing on screen is dropped, and the app guesses neither which fault to vary nor in which steps. The viewer and Sweeps ask the same function (`sweepFaults`), so the button is never enabled for faults that Sweeps would refuse. `drop` is refused with the two faults that do nearly the same: it is not a number, and coperceive's sweep refuses it too.
+
+**Filling in.** The scene's place is found as in section 12, and the folder is filled in only when the scene is ready there. A scene that is not indexed still says its server: that one is chosen when it is saved in the app. Without any saved server the page says that a sweep needs one. Model options and the plugin interpreter stay for the same model on the same server and are cleared otherwise, the GPU request and node features when the server changes; the banner says what was cleared. The two reads (the scene's state, the list of models) fill only fields that are still empty, and an answer for an earlier request or another server changes nothing. A request that comes while a confirmation is open waits until it is closed. When the main window's page was closed and opened again, an open request fills the form in again, because the form went with the page.
+
+**Rows for one agent are not typed by hand.** Agent and sensor ids belong to a scene, and the studio is where they can be picked. A repair can be typed on Sweeps, because it needs no scene.
+
+**Scenes in the results folder.** Sweeps took a scenes folder only inside the data and code folders, but the app itself prepares scenes in the results folder. A sweep now takes them from there, as Open predictions does. The raw data folder and the checkpoints are held to the narrower rule, as before.
+
+**One number, one row.** coperceive leaves a per-agent 0 out of a cell's text and then writes the cell in the older `field=value` form, which has 6 significant digits, while the JSON form has them all. The matrix writes the missing fault as 0 and, only in a sweep that has per-agent faults, gives the shared numbers of all cells 6 digits. Otherwise one row would be drawn as two. A shared field that a cell lacks stays empty: a set field makes its random draws even at 0, so the two are not the same fault.
+
+**Beside several models** other faults can hold one value each. The rule counts fields with several values, because a studio state normally has more than one fault.
+
+**Not built here.** Following a sweep in the panel: Sweeps follows it, and a second list would be a second truth. A cell is found, like any run, once its predictions are opened.

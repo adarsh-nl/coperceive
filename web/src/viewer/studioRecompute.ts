@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The fault studio's detections (docs/viewer.md, "Fault studio"): the request it hands to New
- * experiment, the notes of its jobs in words, the run of the scene that belongs to what the
+ * experiment or to Sweeps, the notes of its jobs in words, the run of the scene that belongs to what the
  * panel shows, and the same run as a command. The preview is instant; detections always come
  * from a job. A run is matched by what its run.json records, never by its name.
  */
@@ -47,6 +47,9 @@ export function studioRequest(state: PanelState, clean = false): StudioRequest {
     repair: clean ? null : (state.repair?.name ?? null),
   };
 }
+
+/** The sweep that starts from what is on screen: each fault with its one value. */
+export const studioSweep = (state: PanelState): StudioRequest => ({ ...studioRequest(state), sweep: true });
 
 /** A recorded value without its nulls and with sorted keys, so equal faults have one text. */
 function plain(value: unknown): unknown {

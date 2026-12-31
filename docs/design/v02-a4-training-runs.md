@@ -54,6 +54,7 @@ Each part is its own pull request and can merge alone.
 | a4c2 | The training screen's second half, split off before a4c was written to keep it reviewable (this pull request): loss and validation curves read while the job runs over the existing SSH path (`coperceive model curve`), and a notification when a training ends. See "a4c2 in detail". | a4c |
 | a4c3 | Evaluate for a checkpoint in the app: packaged on the server, then opened as a new evaluation (this pull request). Split off from a4c2 to keep both reviewable. See "a4c3 in detail". | a4c2 |
 | a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c3 |
+| a4e | The job script passes the scheduler's stop on to `model train`, so that a job at its time limit ends with 4 and its closing lines. See "A job stopped at its limit" under Decisions. | a4a |
 
 **The app cannot start a training before a4c.** The parts before it change no app code.
 `model run --slurm` scripts are byte-identical before and after.
@@ -95,12 +96,32 @@ Each part is its own pull request and can merge alone.
   the curve file) sit on shared storage from the first epoch: a job stopped at its time
   limit keeps what it finished, and the files can be read while the job runs. Scratch holds
   temporary files and, with `--stage-data`, a copy of the dataset roots.
-- **A job stopped at its limit ends with 4, as the command does.** The scheduler sends TERM
-  to the batch shell as well as to `model train`. The job script sets a TERM trap before the
-  training line, so the shell waits for `model train` (which stops the training and exits 4),
-  prints its closing line and ends with that status. Without the trap the shell would end at
-  once, with the scheduler's status and no closing line (tested by sending TERM to a script
-  run by `bash`; not observed on a scheduler).
+- **A job stopped at its limit ends with 4, as the command does (a4e).** A scheduler may send
+  TERM to the batch shell alone: by its manual, Slurm signals only the parent process of a
+  job unless the site sets `SignalChildrenProcesses`. The job script first relied on
+  `model train` getting the TERM as well. In a job that ran into its limit it did not: the
+  training went on until KILL and no closing line was printed. Now the script starts
+  `model train` in the background, its trap passes TERM and INT on, and the shell waits until
+  `model train` has ended, prints its closing line and ends with that status.
+  - *Background and `wait`*, because bash runs no trap while a command in the foreground
+    runs. A trapped signal ends `wait` early with a status of its own, so the script waits
+    again after each signal and keeps the status of the last wait.
+  - *The trap is set after the start*, when the process id is known. A TERM before that ends
+    the shell, as one during the staging does; nothing was trained yet. One that reaches
+    `model train` in its first seconds ends it with 143 instead of 4, for the same reason.
+  - *INT is trapped too*, because a background command starts with INT ignored and an INT
+    would end the waiting shell without it. `model train` sets its own handlers for both.
+  - *After `model train` has ended* the shell ignores both signals, so a late one changes
+    neither the exit status nor the removal of the scratch folder.
+  - *A second stop changes nothing.* It comes where a site signals every process, or from a
+    cancel after the limit. `model train` only notes it until its closing lines are out.
+  - *A training that ended with 0 before `model train` saw the stop is finished*, so the job
+    ends with 0. `model train` looks once a second. The other side of this: where a site
+    signals every process, a training that answers TERM within that second by ending with 0
+    counts as finished too. One that TERM itself ends counts as stopped.
+  - The alternatives were `#SBATCH --signal=B:TERM@60`, which asks for an earlier signal and
+    costs every job a part of its limit, and `exec` in place of the shell, which would leave
+    nobody to remove the scratch folder.
 - **The time limit must be given.** Nothing estimates a training run, so `--slurm` without
   `--slurm-time` is refused with that reason. Resources come from the train block; a run's
   own GPU request and node features work as for `model run`.
@@ -378,10 +399,15 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
   the entry does not count frames.
 - **The trained checkpoint is not an archive.** `model run` reads `.zip` files. Until a4b
   the guide zipped `config.yaml` and one checkpoint by hand; `model package` does it now.
-- **The grace between TERM and KILL at the time limit is the site's.** `model train` waits
-  about 10 s for the training to stop after TERM, then kills it. A site that sends KILL
-  sooner ends the job before the closing line; finished checkpoints are kept either way.
-  **Unverified** on a real scheduler.
+- **The grace between TERM and KILL at the time limit is the site's.** Slurm's default is
+  30 s (`KillWait`). `model train` notices a stop within about 1 s, waits 10 s for the
+  training to end, then kills it; reading the rest of the log and removing the scratch folder
+  come after that. So about 19 s are left for those two when a training ignores TERM. A site
+  that sends KILL sooner, or a training process that even KILL does not end (stuck in a
+  driver or on a disk), ends the job before the closing lines, and the scratch folder then
+  stays. With `--stage-data`, removing a large copy can outlast the site's wait: the closing
+  lines are there, but the job is killed during the removal, so its own status is not 4 and
+  a part of the copy stays. Finished checkpoints are kept either way.
 - **The seed** sets Python's, NumPy's and torch's generators; it does not make two runs
   identical.
 - **Manifest patterns are regular expressions run by the parent (a4a2).** A manifest

@@ -39,14 +39,26 @@ test("zoo models are grouped by training dataset, groups by name, models by titl
           "CoBEVT LiDAR without feature compression (OPV2V)",
           "F-Cooper LiDAR (OPV2V)",
           "PointPillar attentive fusion LiDAR (OPV2V)",
+          "PointPillar attentive fusion LiDAR with feature compression (OPV2V)",
           "PointPillar early fusion LiDAR (OPV2V)",
+          "V2VNet LiDAR (OPV2V)",
+          "VoxelNet attentive fusion LiDAR (OPV2V)",
+          "VoxelNet attentive fusion LiDAR with feature compression (OPV2V)",
+          "VoxelNet early fusion LiDAR (OPV2V)",
         ],
       ],
-      ["v2xset", ["CoBEVT LiDAR (V2XSet)"]],
+      [
+        "v2xset",
+        [
+          "CoBEVT LiDAR (V2XSet)",
+          "V2X-ViT LiDAR, trained with simulated noise (V2XSet)",
+          "Where2comm LiDAR, trained with simulated noise (V2XSet)",
+        ],
+      ],
     ],
   );
   const [v2xset] = zooModelGroups([opencood], "v2xset");
-  assert.equal(v2xset.models.length, 1);
+  assert.equal(v2xset.models.length, 3);
   assert.deepEqual(
     [v2xset.models[0].plugin, v2xset.models[0].key, v2xset.models[0].pipeline],
     ["opencood", "cobevt-lidar-v2xset", opencood],
@@ -74,7 +86,7 @@ test("titles that sort equal fall back to plugin and key, so the order never dep
   const backward = zooModelGroups([entry(twin), opencood], "v2xset")[0].models;
   assert.deepEqual(
     forward.map((model) => model.plugin),
-    ["another", "opencood"],
+    ["another", "opencood", "another", "opencood", "another", "opencood"],
   );
   assert.deepEqual(
     backward.map((model) => model.plugin),

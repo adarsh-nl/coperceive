@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * "Detections of these faults" in the fault studio: hand what is on screen to New experiment
- * in the main window, follow the jobs submitted there, and show the finished run beside its
- * clean run in the existing compare. This window plans and submits nothing, and it reads the
- * notes of the main window's job watch; it asks the scheduler nothing itself.
+ * in the main window, or to Sweeps as the start of a sweep, follow the jobs submitted there, and
+ * show the finished run beside its clean run in the existing compare. This window plans and
+ * submits nothing, and it reads the notes of the main window's job watch; it asks the scheduler
+ * nothing itself.
  */
 import { useCallback, useEffect, useState } from "react";
 import { askStudioJob, canAskStudioJob, studioJobs } from "../desktop/local";
 import type { StudioJob, StudioRequest } from "../desktop/studioJob";
+import { sweepFaults, sweepScene } from "../desktop/studioSweep";
 import type { ModelChoice } from "./faultStudio";
 import type { RunInfo } from "./predictionTypes";
 import {
@@ -24,6 +26,7 @@ import {
   setsFaults,
   shownResults,
   studioRequest,
+  studioSweep,
   type PanelState,
   type RepairsOf,
 } from "./studioRecompute";
@@ -53,6 +56,13 @@ function useStudioNotes(inApp: boolean): { notes: Notes; problem: string; reread
     };
   }, [reread]);
   return { notes, problem, reread };
+}
+
+/** Why what is on screen is no sweep, with what to change; "" when it can be one. */
+function noSweep({ spec, sceneId }: PanelState): string {
+  if (spec === null || !setsFaults(spec)) return "Set at least one fault, and wait for its preview, to make a sweep.";
+  const faults = sweepFaults(spec);
+  return "error" in faults ? faults.error : sweepScene(sceneId);
 }
 
 const jobKey = (job: StudioJob) => `${job.server_name}|${job.job_id}`;
@@ -90,12 +100,14 @@ export default function FaultRecompute({
   const command = runCommand(state);
   const reached = choices.filter((item) => !item.disabled);
   const refused = choices.filter((item) => item.disabled);
+  const sweepProblem = noSweep(state);
 
   const ask = (request: StudioRequest | null) => {
     setSaid("");
     void askStudioJob(request)
       .then((shown) => {
-        setSaid(shown ? "New experiment is open in the main window." : "The main window did not open. Open it, then try again.");
+        const screen = request?.sweep ? "Sweeps" : "New experiment";
+        setSaid(shown ? `${screen} is open in the main window.` : "The main window did not open. Open it, then try again.");
         reread();
       })
       .catch((error: unknown) => setSaid(String(error)));
@@ -124,8 +136,8 @@ export default function FaultRecompute({
       </p>
       {!inApp ? (
         <p className="muted panel-note">
-          This page cannot set up a job: only the viewer window of the desktop app can. Here, copy the command below, run it
-          where the model runs, and serve its runs folder: the scored run is then listed here.
+          This page cannot set up a job or a sweep: only the viewer window of the desktop app can. Here, copy the command
+          below, run it where the model runs, and serve its runs folder: the scored run is then listed here.
         </p>
       ) : (
         <>
@@ -140,6 +152,13 @@ export default function FaultRecompute({
               ? " Choose the model there, from the cluster's list. The ego here is the first agent of the scene: if that model has another ego and it is faulted, coperceive refuses the job before the model starts."
               : ""}
             {faults && state.spec?.startsWith("{") ? " These faults name agents of this scene, so the job is for this scene." : ""}
+          </p>
+          <button type="button" className="ghost" disabled={sweepProblem !== ""} onClick={() => ask(studioSweep(state))}>
+            Make this a sweep…
+          </button>
+          <p className="muted panel-note">
+            {sweepProblem ||
+              `Opens Sweeps in the main window with this scene, ${state.model ? "the model" : "no model yet"}, the faults as one value each${state.repair ? ", and the repair" : ""} filled in. There you add the values to compare and see how many cells they make. Nothing is submitted until you confirm each command there.`}
           </p>
         </>
       )}

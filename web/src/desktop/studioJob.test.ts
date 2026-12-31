@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Where a fault studio request's scene is, and what is noted of the job that was submitted. */
+/** Where a fault studio request's scene is, which screen it is for, and what is noted of its job. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BuilderChoices } from "./experimentBuilder.ts";
 import type { IndexedDataset } from "./experimentChoices.ts";
-import { findScene, submittedAsk, type OpenDataset } from "./studioJob.ts";
+import { findScene, studioAsk, submittedAsk, sweepAsk, type OpenDataset } from "./studioJob.ts";
 
 function dataset(rawRoot: string, splits: Record<string, string[]>): IndexedDataset {
   return {
@@ -45,6 +45,21 @@ test("a scene found nowhere, or in several places with none open, is never guess
   assert.ok("error" in nowhere && nowhere.error.startsWith("No dataset indexed in this app has this scene."));
   const several = findScene(servers, "s1", null);
   assert.ok("error" in several && several.error.startsWith("3 indexed dataset splits have a scene with this id."));
+  // Each screen says what can be chosen there.
+  assert.ok(several.error.endsWith(" Choose the server, the dataset, the split and the scene below."));
+  const sweeps = findScene(servers, "s1", null, "Type the folder below.");
+  assert.ok("error" in sweeps && sweeps.error.endsWith(" a scene with this id. Type the folder below."));
+});
+
+test("a job and a sweep that are asked for wait for their own screens", () => {
+  const request = { scene_id: "s1", plugin: null, model: null, spec: "latency_ms=100,seed=0", repair: null };
+  sweepAsk.put({ request: { ...request, sweep: true }, dataset: null });
+  assert.deepEqual([sweepAsk.isOpen(), studioAsk.isOpen(), studioAsk.current()], [true, false, null]);
+  studioAsk.put({ request, dataset: null });
+  sweepAsk.finish();
+  assert.deepEqual([sweepAsk.isOpen(), studioAsk.isOpen()], [false, true]);
+  assert.deepEqual([sweepAsk.current()?.request.sweep, studioAsk.current()?.request.sweep], [true, undefined]);
+  studioAsk.finish();
 });
 
 test("a scene of another dataset is never taken for the one the viewer shows", () => {

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The OpenCOOD plugin's registered models: the manifest entries, the worker that serves
-whatever the manifest lists, the member hints of a two-model archive, and ``model list``.
+whatever the manifest lists, the member hints of a two-model archive, the refusal of a model
+that predicts no 3D boxes, text that a model prints, and ``model list``.
 
 Everything here is synthetic. The archives are built by the tests from a few bytes and a
 tiny config; no file, name or number comes from a real checkpoint except the member paths
@@ -12,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import types
 import zipfile
 from dataclasses import replace
 from importlib import metadata
@@ -25,6 +27,7 @@ from coperceive.cli import main
 from coperceive.evaluation.predictions import read_boxes, read_run_meta
 from coperceive.models import registry
 from coperceive.models.batch import RunOptions
+from coperceive.models.protocol import Configured, Hello, Result, decode
 from coperceive.models.slurm import plan_sbatch
 from coperceive.models.spec import (
     ModelSpecError,
@@ -50,9 +53,19 @@ from tests.opencood_plugin import (
 # and the training-noise record (both switches off, or no noise block in the config). The
 # model names of the two PointPillar baselines and "intermediate" for attentive fusion are
 # not in the note's text; they were read from the archives when each entry was loaded
-# through the plugin (docs/models/opencood.md). This table holds the manifest to them.
-SWITCHES_OFF = {"async": False, "loc_err": False}
-REGISTERED: dict[str, tuple[str, str, str, dict[str, bool] | None]] = {
+# through the plugin (docs/models/opencood.md). This table holds the manifest to them. For
+# the two models trained with noise it has every value a run of theirs records.
+NoiseRecord = dict[str, bool | int | float | str]
+SWITCHES_OFF: NoiseRecord = {"async": False, "loc_err": False}
+SIMULATED_NOISE: NoiseRecord = {
+    "async": True,
+    "async_mode": "sim",
+    "async_overhead": 100,
+    "loc_err": True,
+    "xyz_std": 0.2,
+    "ryp_std": 0.2,
+}
+REGISTERED: dict[str, tuple[str, str, str, NoiseRecord | None]] = {
     "cobevt-lidar-v2xset": ("v2xset", "intermediate", "point_pillar_cobevt", SWITCHES_OFF),
     "cobevt-lidar-opv2v-compressed": ("opv2v", "intermediate", "point_pillar_cobevt", SWITCHES_OFF),
     "cobevt-lidar-opv2v": ("opv2v", "intermediate", "point_pillar_cobevt", SWITCHES_OFF),
@@ -64,9 +77,42 @@ REGISTERED: dict[str, tuple[str, str, str, dict[str, bool] | None]] = {
         None,
     ),
     "pointpillar-early-lidar-opv2v": ("opv2v", "early", "point_pillar", None),
+    "pointpillar-attentive-lidar-opv2v-compressed": (
+        "opv2v",
+        "intermediate",
+        "point_pillar_intermediate",
+        None,
+    ),
+    "v2vnet-lidar-opv2v": ("opv2v", "intermediate", "point_pillar_v2vnet", None),
+    "voxelnet-attentive-lidar-opv2v": ("opv2v", "intermediate", "voxel_net_intermediate", None),
+    "voxelnet-attentive-lidar-opv2v-compressed": (
+        "opv2v",
+        "intermediate",
+        "voxel_net_intermediate",
+        None,
+    ),
+    "voxelnet-early-lidar-opv2v": ("opv2v", "early", "voxel_net", None),
+    "where2comm-lidar-v2xset": (
+        "v2xset",
+        "intermediate",
+        "point_pillar_where2comm",
+        {**SIMULATED_NOISE, "seed": 20},
+    ),
+    "v2xvit-lidar-v2xset": (
+        "v2xset",
+        "intermediate",
+        "point_pillar_transformer",
+        {**SIMULATED_NOISE, "seed": 25},
+    ),
 }
 SHIPPED_FIRST = "cobevt-lidar-v2xset"
 TWO_MODEL_ARCHIVE = "pointpillar-attentive-lidar-opv2v"
+# The entries whose archive holds two models, as (without, with feature compression).
+ARCHIVE_PAIRS = (
+    (TWO_MODEL_ARCHIVE, "pointpillar-attentive-lidar-opv2v-compressed"),
+    ("voxelnet-attentive-lidar-opv2v", "voxelnet-attentive-lidar-opv2v-compressed"),
+)
+HINTED = [key for pair in ARCHIVE_PAIRS for key in pair]
 SCENE_ID = "coop"
 RUN_ID = "opencood-zoo"
 
@@ -74,7 +120,7 @@ RUN_ID = "opencood-zoo"
 # -- the manifest entries ----------------------------------------------------------------------
 
 
-def test_the_manifest_registers_the_first_batch_in_ship_order() -> None:
+def test_the_manifest_registers_the_shipped_batches_in_ship_order() -> None:
     manifest = load_manifest(MANIFEST)
     assert list(manifest.models) == list(REGISTERED)
     # The entry that shipped first is still first and keeps its key.
@@ -136,14 +182,32 @@ def test_every_entry_runs_the_same_way_as_the_first() -> None:
         assert spec.options["max_checkpoint_bytes"] == first.options["max_checkpoint_bytes"], key
 
 
-def test_only_the_two_model_archive_entry_has_member_hints() -> None:
+def test_the_entries_trained_with_noise_say_so_where_a_chooser_shows_them() -> None:
+    """A run of these is noise-free, so its scores are not those of the noisy setting. The
+    title is what a chooser shows, and the description is what ``model inspect`` prints."""
+    noisy = {key for key, (*_, noise) in REGISTERED.items() if noise and any(noise.values())}
+    assert noisy == {"where2comm-lidar-v2xset", "v2xvit-lidar-v2xset"}
+    models = load_manifest(MANIFEST).models
+    for key in REGISTERED:
+        spec = models[key]
+        assert spec.zoo is not None
+        assert ("trained with simulated noise" in spec.zoo.title) == (key in noisy), key
+        if key in noisy:
+            assert "evaluates it noise-free" in (spec.description or ""), key
+            # The record is what the engine reads from a config with those values: a run
+            # reports the same one. A key outside the allow-list would show here.
+            config = {"wild_setting": dict(spec.zoo.trained_with_noise or {})}
+            assert load("engine").trained_with_noise(config) == spec.zoo.trained_with_noise, key
+
+
+def test_only_the_entries_of_two_model_archives_have_member_hints() -> None:
     models = load_manifest(MANIFEST).models
     for key, spec in models.items():
         hints = (
             spec.options["checkpoint_config"].default,
             spec.options["checkpoint_weights"].default,
         )
-        if key != TWO_MODEL_ARCHIVE:
+        if key not in HINTED:
             assert hints == ("", ""), key
             continue
         config, weights = cast(tuple[str, str], hints)
@@ -159,6 +223,12 @@ def test_only_the_two_model_archive_entry_has_member_hints() -> None:
         described = spec.options["checkpoint_config"].description or ""
         assert "the config.yaml beside its weights" in described
         assert "the worker's error names the path it missed" in described
+    # The two entries of one archive name two different members of it.
+    for plain, compressed in ARCHIVE_PAIRS:
+        for name in ("checkpoint_config", "checkpoint_weights"):
+            first = cast(str, models[plain].options[name].default)
+            second = cast(str, models[compressed].options[name].default)
+            assert first.split("/")[0] == second.split("/")[0] and first != second
 
 
 def test_the_manifest_sha_is_of_the_file_as_written() -> None:
@@ -317,6 +387,18 @@ def _hints() -> tuple[str, str]:
     return cast(tuple[str, str], hints)
 
 
+def _pair_archive(path: Path, pair: tuple[str, str]) -> Path:
+    """One archive with the members both entries of ``pair`` name; each config is called
+    after its entry, and so are the weights."""
+    models: dict[str, tuple[bytes, bytes]] = {}
+    for key in pair:
+        options = load_manifest(MANIFEST).models[key].options
+        folder, _ = cast(str, options["checkpoint_config"].default).rsplit("/", 1)
+        assert options["checkpoint_weights"].default == f"{folder}/latest.pth"
+        models[folder] = _member({**fake_config(), "name": key}, key.encode())
+    return _archive(path, models, "latest.pth")
+
+
 def _two_model_archive(path: Path, weights: bytes = b"synthetic weights") -> Path:
     """One archive, two models: the hinted one (plain config) and a sibling whose config
     differs in every way a wrong pick would show (name, model, fusion class, a noise
@@ -433,6 +515,43 @@ def test_the_registered_hints_pick_this_models_members_of_a_two_model_archive(
     assert loaded == ["loaded: model=hinted_model, config=hinted"]
     # The extraction is temporary: nothing of the archive stays in the work directory.
     assert [path.name for path in tmp_path.iterdir() if path.is_dir()] == []
+
+
+@pytest.mark.parametrize("pair", ARCHIVE_PAIRS)
+def test_the_two_entries_of_one_archive_each_load_their_own_members(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pair: tuple[str, str]
+) -> None:
+    archive = _pair_archive(tmp_path / "pair.zip", pair)
+    for key in pair:
+        built, _, _ = _configure(monkeypatch, tmp_path, key, {"checkpoint": str(archive)})
+        loaded = [(engine.config["name"], engine.weights) for engine in built]
+        assert loaded == [(key, key.encode())]
+
+
+def test_an_archive_with_an_eval_yaml_beside_its_config_needs_no_hint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The V2VNet archive has both files; the entry gives no member path."""
+    archive = _archive(tmp_path / "v2vnet.zip", {"m": _member({**fake_config(), "name": "it"})})
+    with zipfile.ZipFile(archive, "a") as bundle:
+        bundle.writestr("m/eval.yaml", config_bytes({**fake_config(), "name": "evaluation"}))
+    given = {"checkpoint": str(archive)}
+    built, _, _ = _configure(monkeypatch, tmp_path, "v2vnet-lidar-opv2v", given)
+    assert [engine.config["name"] for engine in built] == ["it"]
+
+
+def test_a_zip_made_of_a_released_folder_needs_no_hint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """V2X-ViT is released as a folder. ``zip -j`` puts its two files at the archive's top."""
+    archive = tmp_path / "v2x-vit.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("config.yaml", config_bytes({**fake_config(), "name": "it"}))
+        bundle.writestr("net_epoch60.pth", b"its weights")
+    given = {"checkpoint": str(archive)}
+    built, _, _ = _configure(monkeypatch, tmp_path, "v2xvit-lidar-v2xset", given)
+    loaded = [(engine.config["name"], engine.weights) for engine in built]
+    assert loaded == [("it", b"its weights")]
 
 
 def test_without_the_hints_a_two_model_archive_is_refused_with_its_candidates(
@@ -572,6 +691,122 @@ def test_the_worker_reports_the_model_the_checkpoint_config_names(
     assert any("model=point_pillar_cobevt" in line for line in logged)
 
 
+# -- a model that predicts no 3D boxes --------------------------------------------------------
+
+
+def _engine_without_torch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, postprocess: dict[str, Any]
+) -> str:
+    """Build the real engine from a config with ``postprocess``, over stand-ins for torch and
+    OpenCOOD, and return why it stopped. No model can be built here: a config the engine
+    takes stops at the stand-in's missing ``COM_RANGE``, the first thing it needs next."""
+    engine = load("engine")
+
+    def nothing(*_args: object) -> None:
+        raise AssertionError("the config's own reader and the model must not be reached")
+
+    modules: dict[str, types.SimpleNamespace] = {
+        "opencood.hypes_yaml.yaml_utils": types.SimpleNamespace(load_yaml=nothing),
+        "opencood.tools.train_utils": types.SimpleNamespace(create_model=nothing),
+    }
+
+    def module(name: str) -> types.SimpleNamespace:
+        return modules.get(name, types.SimpleNamespace())
+
+    monkeypatch.setattr(engine, "_module", module)
+    config = tmp_path / "config.yaml"
+    config.write_bytes(config_bytes({**fake_config(), "postprocess": postprocess}))
+    with pytest.raises(engine.EngineError) as caught:
+        engine.OpenCOODEngine(str(config), str(tmp_path / "none.pth"), work_dir=str(tmp_path))
+    return str(caught.value)
+
+
+def test_a_model_that_predicts_birds_eye_rectangles_is_refused_before_it_is_built(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PIXOR's post-processor returns four (x, y) corners. A 3D box made of them would have an
+    invented height, so the config is refused, and before the weights are looked at."""
+    boxes: dict[str, Any] = fake_config()["postprocess"]
+    flat = {**boxes, "core_method": "BevPostprocessor"}
+    message = _engine_without_torch(monkeypatch, tmp_path, flat)
+    assert "postprocess.core_method is BevPostprocessor" in message
+    assert "without a height" in message  # why
+    assert "Use a checkpoint that predicts 3D boxes" in message  # what to do
+    # The same config with a 3D post-processor, or with none named, gets past the check.
+    unnamed = {key: value for key, value in boxes.items() if key != "core_method"}
+    for postprocess in (boxes, unnamed):
+        assert "COM_RANGE" in _engine_without_torch(monkeypatch, tmp_path, postprocess)
+
+
+# -- a model that prints ----------------------------------------------------------------------
+
+# The real worker as a script, over a stand-in engine that writes to standard output in the
+# ways a model can: Python's print, the stream Python started with, and the descriptor itself,
+# as native code does.
+_PRINTING_WORKER = """\
+import os
+import sys
+
+import worker
+
+
+class PrintingEngine:
+    com_range = 70.0
+    max_cav = 5
+    trained_with_noise = None
+    model_name = "printing_model"
+
+    def __init__(self, config_path, weights_path, **options):
+        print("printed while the model is built")
+        os.write(1, b"native text while the model is built\\n")
+
+    def describe(self):
+        return {"model": self.model_name}
+
+    def infer(self, base_data, **frame):
+        print("printed during a frame")
+        sys.__stdout__.write("first stream during a frame\\n")
+        sys.__stdout__.flush()
+        box = {"center": [18.0, 2.0, -1.5], "size_lwh": [4.0, 2.0, 1.5]}
+        return [{**box, "heading": 0.0, "score": 0.9}]
+
+
+worker.engine.OpenCOODEngine = PrintingEngine
+sys.exit(worker.main())
+"""
+
+
+def test_text_a_model_prints_reaches_the_log_and_never_the_protocol(tmp_path: Path) -> None:
+    """OpenCOOD's Where2comm prints a line while it is built. The worker's standard output is
+    the protocol channel, where the parent ends the run at the first line that is no message."""
+    manifest = copy_plugin_for_tests(tmp_path)
+    (manifest.parent / "run_worker.py").write_text(_PRINTING_WORKER, encoding="utf-8")
+    archive = _archive(tmp_path / "one.zip", {"model": _member(fake_config())})
+    predictions = tmp_path / "predictions"
+    arguments = ["model", "run", "--manifest", str(manifest), "--scenes", str(_scenes(tmp_path))]
+    arguments += ["--out", str(predictions), "--run-id", RUN_ID]
+    arguments += ["--model", SHIPPED_FIRST, "--option", f"checkpoint={archive}"]
+    main(arguments)
+
+    provenance = read_run_meta(predictions, RUN_ID).provenance
+    assert provenance is not None and provenance["status"] == "complete"
+    assert len(read_boxes(predictions, RUN_ID, SCENE_ID)) == 1
+    work = predictions / ".work" / RUN_ID
+    # parent.log has every line the worker wrote on standard output, after "< ".
+    lines = (work / "parent.log").read_text(encoding="utf-8").splitlines()
+    kinds = [type(decode(line[2:].encode())) for line in lines if line.startswith("< ")]
+    assert kinds[0] is Hello
+    assert Configured in kinds and Result in kinds
+    logged = (work / "plugin.log").read_text(encoding="utf-8").splitlines()
+    for text in (
+        "printed while the model is built",
+        "native text while the model is built",
+        "printed during a frame",
+        "first stream during a frame",
+    ):
+        assert text in logged, text
+
+
 # -- Slurm and the listing ---------------------------------------------------------------------
 
 
@@ -619,7 +854,7 @@ def _opencood_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     registry.clear_cache()
 
 
-def test_the_registry_resolves_the_plugin_and_its_six_models(
+def test_the_registry_resolves_the_plugin_and_its_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _opencood_entry_point(monkeypatch)
@@ -655,12 +890,13 @@ def test_model_list_json_lets_a_chooser_filter_by_dataset_and_fusion(
             "trained_with_noise": noise,
         }, key
     on_opv2v = sorted(key for key, model in models.items() if model["zoo"]["dataset"] == "opv2v")
-    assert on_opv2v == sorted(key for key in REGISTERED if key != SHIPPED_FIRST)
+    on_v2xset = {SHIPPED_FIRST, "where2comm-lidar-v2xset", "v2xvit-lidar-v2xset"}
+    assert on_opv2v == sorted(key for key in REGISTERED if key not in on_v2xset)
     early = [key for key, model in models.items() if model["zoo"]["fusion"] == "early"]
-    assert early == ["pointpillar-early-lidar-opv2v"]
+    assert early == ["pointpillar-early-lidar-opv2v", "voxelnet-early-lidar-opv2v"]
 
 
-def test_model_list_prints_the_six_models_with_dataset_and_fusion(
+def test_model_list_prints_every_model_with_dataset_and_fusion(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _opencood_entry_point(monkeypatch)
@@ -672,4 +908,4 @@ def test_model_list_prints_the_six_models_with_dataset_and_fusion(
     for line, (dataset, fusion, method, _) in zip(lines[1:], REGISTERED.values(), strict=True):
         assert line.startswith("  ") and line.split()[1:5] == [dataset, fusion, method, "lidar"]
     assert lines[1].endswith("  CoBEVT LiDAR (V2XSet)")
-    assert lines[-1].endswith("  PointPillar early fusion LiDAR (OPV2V)")
+    assert lines[-1].endswith("  V2X-ViT LiDAR, trained with simulated noise (V2XSet)")

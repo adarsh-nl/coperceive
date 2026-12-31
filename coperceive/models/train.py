@@ -12,6 +12,7 @@ else changes.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -19,7 +20,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -68,10 +69,16 @@ from coperceive.models.spec import (
 LOG_FILE = "train.log"  # the training's own output, in the run folder
 EXIT_CHILD = 3  # the training process ended with a non-zero code
 EXIT_STOPPED = 4  # this command was interrupted (Ctrl-C, or the scheduler's TERM)
-# The job script's TERM trap. A trapped signal reaches bash while it waits for model train;
-# bash runs the trap only after that command has ended and keeps its exit status, so the
-# job ends with model train's 4 (a trap, unlike an ignored signal, is not inherited).
-STOP_TRAP = "trap 'echo \"stop requested: waiting for model train to end\" >&2' TERM"
+# The job script's trap. A scheduler may signal the job's shell alone, so the trap passes the
+# stop on to model train, which runs in the background: for a command in the foreground bash
+# would run the trap only after that command has ended. INT is trapped as well: without that
+# it would end the shell and leave the background command running.
+STOP_TRAP = (
+    "trap 'AGAIN=1; "
+    'kill -TERM "$TRAIN" 2>/dev/null; '
+    'echo "stop requested: waiting for model train to end" >&2'
+    "' TERM INT"
+)
 TIME_SOURCE = "--slurm-time (training has no estimate, so the limit is the one you gave)"
 _RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
 _TIME = re.compile(r"(?:[0-9]{1,3}-)?[0-9]{1,3}:[0-5][0-9]:[0-5][0-9]")
@@ -269,6 +276,26 @@ def train_argv(
     return argv
 
 
+@contextlib.contextmanager
+def noted_stops() -> Generator[list[int], None, None]:
+    """Until the block ends, TERM and INT go into the list this gives and do not end this
+    process. A stop can come twice (from the scheduler and from the job script, or a cancel
+    after the time limit), and the second must not cut off what the first one started."""
+    asked: list[int] = []
+
+    def note(signum: int, _frame: FrameType | None) -> None:
+        # Only noted here: run_training stops the child between two reads of the log, so a
+        # signal can never cut the follower off in the middle of a write.
+        asked.append(signum)
+
+    previous = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield asked
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def run_training(
     manifest: Manifest,
     spec: ModelSpec,
@@ -276,8 +303,11 @@ def run_training(
     *,
     parent_env: Mapping[str, str],
     poll_s: float = 1.0,
+    asked: list[int] | None = None,
 ) -> TrainReport:
-    """Run the training entry here and follow its log into the curve file until it ends."""
+    """Run the training entry here and follow its log into the curve file until it ends.
+    ``asked`` is the list of a ``noted_stops`` block the caller is in, for a caller that has
+    something to finish after a stop; without it, stops are noted while the entry runs."""
     train = check_request(manifest, spec, request)
     check_run_folder(train, request)
     assert manifest.source is not None
@@ -329,43 +359,36 @@ def run_training(
             )
             return 0
 
-    asked: list[int] = []
-
-    def note(signum: int, _frame: FrameType | None) -> None:
-        # Only noted here: the loop below stops the child between two reads of the log, so
-        # a signal can never cut the follower off in the middle of a write.
-        asked.append(signum)
-
     points = 0
-    previous = {sig: signal.signal(sig, note) for sig in (signal.SIGTERM, signal.SIGINT)}
-    try:
-        with log_path.open("ab") as log:
-            process = subprocess.Popen(  # noqa: S603 - argv list, no shell, allow-listed env
-                argv,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=env,
-                cwd=str(run_dir),
-                start_new_session=True,
-            )
-            try:
-                put_statement(run_dir, training_statement(code_now))
-                while process.poll() is None and not asked:
-                    points += follow()
-                    time.sleep(poll_s)
-            except BaseException:
-                # The training started its own session: nothing that goes wrong here may
-                # leave it running unsupervised.
-                _stop(process)
-                raise
-            if asked:
-                _stop(process)
-            code = process.wait()
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+    noted = noted_stops() if asked is None else contextlib.nullcontext(asked)
+    with noted as stops, log_path.open("ab") as log:
+        process = subprocess.Popen(  # noqa: S603 - argv list, no shell, allow-listed env
+            argv,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            cwd=str(run_dir),
+            start_new_session=True,
+        )
+        try:
+            put_statement(run_dir, training_statement(code_now))
+            while process.poll() is None and not stops:
+                points += follow()
+                time.sleep(poll_s)
+        except BaseException:
+            # The training started its own session: nothing that goes wrong here may
+            # leave it running unsupervised.
+            _stop(process)
+            raise
+        # A training that ended by itself with 0 just before the stop was seen is finished.
+        finished = process.poll() == 0
+        if stops and not finished:
+            _stop(process)
+        code = process.wait()
+        # A stop from here on finds a training that has ended.
+        stopped = bool(stops) and not finished
     points += follow()
     # A resume that was refused, or failed at its start, made nothing in the folder: what the
     # folder said about the code of its checkpoints still holds.
@@ -375,7 +398,7 @@ def run_training(
     return TrainReport(
         run_dir=run_dir,
         exit_code=code,
-        stopped=bool(asked),
+        stopped=stopped,
         points=points,
         checkpoints=tuple(list_checkpoints(run_dir, train.checkpoints)),
     )
@@ -512,13 +535,24 @@ def plan_train_sbatch(
         "",
         *staging,
         "# The exit status is kept: 3 means the training process failed, 4 that it was stopped.",
-        "# At the time limit the scheduler sends TERM to this shell as well as to model train.",
-        "# The trap keeps the shell waiting until model train has stopped the training and",
-        "# ended with 4; without it the shell would end first, with the scheduler's status.",
-        STOP_TRAP,
-        "set +e",
+        "# At the time limit, or at a cancel, the scheduler may send TERM to this shell alone.",
+        "# The trap passes it on to model train, which runs in the background because bash runs",
+        "# no trap while it waits for a command in the foreground. A signal also ends 'wait'",
+        "# early, so the shell waits again until model train has stopped the training and ended.",
+        "TRAIN_COMMAND=(",
         " ".join(command),
-        "RC=$?",
+        ")",
+        "set +e",
+        '"${TRAIN_COMMAND[@]}" &',
+        "TRAIN=$!",
+        STOP_TRAP,
+        "AGAIN=1",
+        'while [ -n "$AGAIN" ]; do',
+        "  AGAIN=",
+        '  wait "$TRAIN"',
+        "  RC=$?",
+        "done",
+        "trap '' TERM INT  # model train has ended: a later signal leaves its exit status alone",
         "set -e",
         'echo "model train exit $RC"',
         'exit "$RC"',
@@ -566,6 +600,7 @@ __all__ = [
     "check_run_folder",
     "check_time_limit",
     "held_checkpoints",
+    "noted_stops",
     "plan_train_sbatch",
     "run_training",
     "train_argv",

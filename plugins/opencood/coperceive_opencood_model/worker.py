@@ -21,6 +21,9 @@ parent but not read here, and a key only that file lists is refused before ``hel
 key is only a label here; the architecture always comes from the checkpoint's own config, and
 the ``loaded:`` line of ``plugin.log`` names the model and fusion class that config states.
 
+Standard output carries protocol lines and nothing else: ``main`` keeps it for them and sends
+whatever OpenCOOD or a library prints to standard error (``_reserve_stdout``).
+
 The worker imports neither coperceive nor any vendored OpenCOOD code: OpenCOOD is imported
 from the conda environment at runtime, behind ``engine``. With ``--option code_dir`` (and
 ``code_package``) the package comes instead from a clone that ``coperceive model clone``
@@ -68,10 +71,33 @@ def _mapping(value: object) -> dict[str, Any] | None:
     return cast("dict[str, Any]", value) if isinstance(value, dict) else None
 
 
+# Where protocol lines go once ``main`` serves (``_reserve_stdout``); None: standard output.
+_protocol_stream: Any = None
+
+
+def _reserve_stdout() -> None:
+    """Keep the parent's channel for protocol lines; all other output goes to stderr.
+
+    The parent ends a run at the first line on this process's standard output that is not a
+    message, and a model may print (OpenCOOD's Where2comm fusion does while it is built). So
+    the messages get a private copy of descriptor 1, and standard output becomes standard
+    error, which the parent writes to ``plugin.log``: ``sys.stdout`` for Python code, the
+    descriptor for native code and child processes. Nothing is put back afterwards, because
+    native code may write its buffered text as late as at the end of the process.
+    """
+    global _protocol_stream
+    sys.stdout.flush()
+    # Like standard output itself, the private descriptor stays open until the process ends.
+    _protocol_stream = open(os.dup(1), "w", encoding="utf-8", newline="\n", closefd=False)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
+
 def _emit(payload: dict[str, Any]) -> None:
     payload.setdefault("protocol", PROTOCOL)
-    sys.stdout.write(json.dumps(payload, allow_nan=False) + "\n")
-    sys.stdout.flush()
+    stream = sys.stdout if _protocol_stream is None else _protocol_stream
+    stream.write(json.dumps(payload, allow_nan=False) + "\n")
+    stream.flush()
 
 
 def _log(text: str) -> None:
@@ -697,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     try:
         code_dir = None if args.code_dir is None else str(args.code_dir)
+        _reserve_stdout()  # before hello, which imports torch
         return Worker(model, str(args.checkpoint), models, code_dir).run()
     except BrokenPipeError:
         return 0

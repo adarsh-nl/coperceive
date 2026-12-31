@@ -111,10 +111,12 @@ without the click.
 read by a5c's strict reader. Each cell's values are read from its one `--perturb=` argument
 (`field=value` pairs, coperceive's canonical text); the first field that varies, in
 coperceive's order with the seed last, gives the rows, the second the columns, and every
-other varied value and the seed are written in the cell. A fault text in any other form (the
-JSON of per-agent faults) is not laid out: the page says so, and the task table lists every
-task with its own **Open run** (the same rule: a completed task only). No value is computed or
-rounded by the app.
+other varied value and the seed are written in the cell. The JSON of per-agent faults is laid
+out too, since the page can make such sweeps ([section 14 of the fault studio
+note](v02-b1-fault-studio.md#14-make-this-a-sweep-b1d2)). A fault text in any other form is not
+laid out: the page says so, and the task table lists every task with its own **Open run** (the
+same rule: a completed task only). No value is computed by the app, and none is rounded in a
+sweep without per-agent faults.
 
 **Open run.** A completed cell's button calls `open_sweep_cell`: `sweep_array::cell_paths`
 refuses any name that is not `<sweep run id>-<10 hex>` of that sweep, then checks the sweep's
@@ -604,8 +606,9 @@ Written on 2026-12-31. A comparison of fusion methods needed a grid file and the
 
 - **What the page takes.** Several models of one plugin, alone or with one fault field and its
   seeds: the matrix has the models as rows and the values as columns. A fusion method is a model
-  of the plugin (a5b). Per-agent axes, more fault fields and models that need separate arrays
-  stay on the command line.
+  of the plugin (a5b). Per-agent axes came later, from the viewer's fault studio (b1d2); several
+  values in more than one fault field and models that need separate arrays stay on the command
+  line.
 - **No experiment file.** Options: (a) the app writes two files on the cluster, then runs the
   command; (b) the grid is one JSON word of the command, as a sweep's definition is. Chosen:
   (b): the confirmed command holds everything and no file can change between the two steps. The
@@ -676,6 +679,16 @@ intensity was read from the files, so every point had intensity 0 and the scores
 comparable with runs on scenes prepared now
 ([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). The pull requests of the parts
 have the commands and the full tables.
+
+Later both models used below, CoBEVT and F-Cooper, ran on one V2XSet test scene prepared both ways,
+and both scored lower with intensity 0. The runs of this section were not made again. So:
+
+- **What this section shows:** that each cell ran its own model and fault, that the scoring read
+  the right run, and how the scores of one grid compare on that input. The states and every
+  "equal" and "byte-identical" do not rest on the intensity.
+- **What the scores do not show:** the accuracy of these models on scenes prepared now, which may
+  well be higher; or how much a fault costs, or a further agent adds, on such scenes. Do not
+  quote them for that.
 
 **The 2 × 2 sweep (a5a).** Pose noise 0 and 0.4 m × latency 0 and 1 frame, one seed, the zoo's
 CoBEVT LiDAR model. A job array counts one job per task, so the grid ran as two 2-task arrays

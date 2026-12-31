@@ -9,8 +9,13 @@
  *
  * A sweep over several models is the same request with `models`, whose command is
  * `coperceive experiment grid` (`src-tauri/src/sweep_grid.rs`).
+ *
+ * Both take faults of single agents (`agents`), which the viewer's fault studio fills in; a
+ * sweep of one model also takes a repair.
  */
+import { AGENT_FIELDS, AXES, calibrationField } from "../viewer/faultStudio";
 import { isTauriEnvironment } from "./clusterDatasets";
+import type { RepairChoice } from "./runPlan";
 
 /** The fields a sweep can vary, in coperceive's order, with their units. */
 export const SWEEP_AXES: ReadonlyArray<{ name: string; label: string; unit: string }> = [
@@ -33,6 +38,22 @@ export interface GridModel {
   checkpoint: string;
 }
 
+/** Where a fault of one agent is in coperceive's fault spec: the keys inside the agent's block. */
+export interface AgentFault {
+  agent: string;
+  path: string[];
+}
+
+/** A fault of one agent with its values, as the request has it. */
+export interface AgentAxis extends AgentFault {
+  values: string[];
+}
+
+/** The same in the form: its values as typed. */
+export interface AgentRow extends AgentFault {
+  values: string;
+}
+
 /**
  * One sweep. Without `models` it is a robustness sweep of `model`. With `models` it compares
  * them: `run_id` is `grid-<seconds>`, `plugin` the plugin's name in the cluster's list,
@@ -52,6 +73,10 @@ export interface SweepArrayRequest {
   limit: number;
   gres: string;
   constraint: string;
+  /** Faults of single agents; absent when there are none. */
+  agents?: AgentAxis[];
+  /** The repair every cell's poses go through; a sweep over models has none. */
+  repair?: RepairChoice;
   models?: GridModel[];
   plugin?: string;
   /** Only in the submission of a sweep over models: `files_sha256` of the written plan. */
@@ -113,6 +138,12 @@ export interface SweepForm {
   limit: number;
   gres: string;
   constraint: string;
+  /** Faults of single agents, filled in from the viewer's fault studio. */
+  agents?: AgentRow[];
+  /** The repair method's name; not used while several models are compared. */
+  repair?: string;
+  /** Its options, one `key=value` per line. */
+  repairOptions?: string;
   /** Set while the form compares several models; the form's `model` is then not used. */
   comparison?: ModelComparison | null;
 }
@@ -133,6 +164,26 @@ export function splitValues(text: string): string[] {
     .filter(Boolean);
 }
 
+const typedLines = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+/** What a fault of one agent is called on the page: the agent, the fault and its unit. */
+export function agentAxisLabel(agent: string, path: readonly string[]): string {
+  const [name, sensor, part, axis] = path;
+  const field = AGENT_FIELDS.find((item) => item.key === name);
+  if (field && path.length === 1) return `${agent}: ${field.label} (${field.unit})`;
+  if (name === "sensor_dropout" && path.length === 2) return `${agent}: Dropout of ${sensor} (fraction, 0 to 1)`;
+  const known = AXES.find((item) => item === axis);
+  if (name === "lidar_calibration" && path.length === 4 && known && (part === "offset" || part === "drift_per_s")) {
+    const { label, unit } = calibrationField(part, known);
+    return `${agent}: ${label} of ${sensor} (${unit})`;
+  }
+  return `${agent}: ${path.join(" ")}`;
+}
+
 export function requestFromForm(form: SweepForm, runId: string): SweepArrayRequest {
   const axes: Record<string, string[]> = {};
   for (const axis of SWEEP_AXES) {
@@ -149,10 +200,7 @@ export function requestFromForm(form: SweepForm, runId: string): SweepArrayReque
       .map((id) => id.trim())
       .filter(Boolean),
     raw_root: form.rawRoot.trim(),
-    options: form.options
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean),
+    options: typedLines(form.options),
     plugin_python: form.pluginPython.trim(),
     axes,
     seeds: splitValues(form.seeds),
@@ -160,8 +208,14 @@ export function requestFromForm(form: SweepForm, runId: string): SweepArrayReque
     gres: form.gres.trim(),
     constraint: form.constraint.trim(),
   };
-  const { comparison } = form;
-  if (!comparison) return request;
+  const { agents = [], comparison } = form;
+  if (agents.length > 0) {
+    request.agents = agents.map(({ agent, path, values }) => ({ agent, path, values: splitValues(values) }));
+  }
+  if (!comparison) {
+    const repair = { name: (form.repair ?? "").trim(), options: typedLines(form.repairOptions ?? "") };
+    return repair.name || repair.options.length > 0 ? { ...request, repair } : request;
+  }
   const models = comparison.chosen.map((key) => ({ key, checkpoint: (comparison.checkpoints[key] ?? "").trim() }));
   return {
     ...request,
@@ -177,9 +231,15 @@ export function submissionRequest(request: SweepArrayRequest, plan: SweepArrayPl
   return plan.files_sha256 ? { ...request, files_sha256: plan.files_sha256 } : request;
 }
 
+/** The values of every fault field of the request, those of single agents included. */
+const valueLists = ({ axes, agents = [] }: SweepArrayRequest): string[][] => [
+  ...Object.values(axes),
+  ...agents.map((axis) => axis.values),
+];
+
 /** How many cells the request makes; models without a fault field are one cell each, with no seed. */
 export function cellCount(request: SweepArrayRequest): number {
-  const counts = Object.values(request.axes).map((values) => values.length);
+  const counts = valueLists(request).map((values) => values.length);
   if (request.models && counts.length === 0) return request.models.length;
   if (request.models) counts.push(request.models.length);
   if (counts.length === 0) return 0;
@@ -193,15 +253,28 @@ export function cellCount(request: SweepArrayRequest): number {
  */
 export function formProblems(request: SweepArrayRequest): string[] {
   const problems: string[] = [];
-  const fields = Object.keys(request.axes).length;
+  const lists = valueLists(request);
+  const fields = lists.length;
   if (request.models && request.models.length < 2) problems.push("Choose at least two models to compare.");
   else if (!request.manifest || !request.model) problems.push("Choose a model from the cluster's list.");
   if (!request.scenes) problems.push("Give the prepared scenes folder on the cluster.");
   if (!request.models && fields === 0) problems.push("Give values for at least one fault field.");
-  if (request.models && fields > 1) {
+  for (const { agent, path, values } of request.agents ?? []) {
+    if (values.length > 0) continue;
+    problems.push(`${agentAxisLabel(agent, path)} has no value. Give at least one, or remove the field.`);
+  }
+  if (request.repair && !request.repair.name) {
+    problems.push("Name the repair method the options are for, or remove the options.");
+  }
+  if (request.models && lists.filter((values) => values.length > 1).length > 1) {
     problems.push(
-      "Compare models with values for at most one fault field. For more fields, write a grid file and run " +
+      "Compare models with several values for at most one fault field. For more fields, write a grid file and run " +
         "coperceive experiment grid on the cluster.",
+    );
+  }
+  if (request.models && request.agents?.some(({ path }) => path[0] === "lidar_calibration")) {
+    problems.push(
+      "Comparing models has no LiDAR calibration faults: remove those fields, or make one sweep per model.",
     );
   }
   if ((!request.models || fields > 0) && request.seeds.length === 0) problems.push("Give at least one seed, for example 0.");

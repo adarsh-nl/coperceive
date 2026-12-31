@@ -1,6 +1,6 @@
 # Fault studio
 
-Set faults on one scene in the viewer, see at once what a model would be sent, then recompute the detections with a cluster job and look at them beside the clean run. The [viewer page](../viewer.md#fault-studio) describes every field; this page is one walk from a scene to the comparison.
+Set faults on one scene in the viewer, see at once what a model would be sent, then recompute the detections with a cluster job and look at them beside the clean run, or make the faults the start of a sweep. The [viewer page](../viewer.md#fault-studio) describes every field; this page is one walk from a scene to the comparison.
 
 Two things take very different times, and the panel says which is which:
 
@@ -9,7 +9,7 @@ Two things take very different times, and the panel says which is which:
 
 ## Before you start
 
-- In the desktop app, turn on **Settings → Viewer → Fault studio (preview)** and **Settings → General → Experiment builder (preview)**. Both are off by default.
+- In the desktop app, turn on **Settings → Viewer → Fault studio (preview)**. To set up a job from it, also turn on **Settings → General → Experiment builder (preview)**; a sweep does not need that one. Both are off by default.
 - The scene must be prepared on the cluster, in a dataset the app has indexed ([Open a dataset on a cluster](cluster.md)). Open it from the dataset view, so that the app knows its server.
 - The cluster's coperceive needs the model plugin and its checkpoint ([Run a model](run-a-model.md)).
 
@@ -21,6 +21,19 @@ Two things take very different times, and the panel says which is which:
 4. **Follow it.** The panel's line of the job reads queued (with the reason), running, finished, failed or cancelled, as Job watch in New experiment reads it; while the job is queued or running it also says when that was read. **Show the job page** goes there. You can close the viewer and open it again. New experiment follows its jobs only while it stays open: if the main window shows its own viewer or its page is loaded again, or the server cannot be reached, the line says that the job is not followed now and when it was last read. After the app is restarted the line is gone. In both cases the job is in **Run history**, which can open its predictions too.
 5. **Bring the run home.** When the job has finished, choose **Open predictions** on the job's page or in **Run history**. The viewer opens on that run. Turn **Show fault studio** on again and choose **Load the faults of job …**: the page was loaded again, so its fields are empty.
 6. **Compare.** The panel names the run that has exactly these faults. If it also finds a clean run of the same model, checkpoint, options and evaluation protocol, **Show the faulted run beside the clean run** opens both in [Model comparison](../viewer.md#model-comparison). If it finds none, choose **Set up the clean job for …**: the same steps, without faults, and the checkpoint you entered is still there. If the faulted run was made with config overrides or with model code of its own, the panel says that the clean job needs the same: set them in New experiment if they are not there any more. Open its predictions too, then compare.
+
+## Make it a sweep
+
+A job answers what these faults do. A sweep answers how much of a fault the model takes: it runs the same scene once per value.
+
+1. **Hand the faults over.** Set the faults as above and choose **Make this a sweep…** under **Detections of these faults**. The main window comes forward on **Sweeps** with the server, the scene, its prepared folder, the model, the repair and every fault filled in, each fault with the one value that was on screen. A banner says what could not be filled in and what to do about it. The app then reads the cluster's list of models; it writes and submits nothing.
+2. **Add the values to compare.** In the field of one fault, type more values with commas between them, for example `0, 0.5, 1, 2` for the pose offset x of one agent. In a field of one agent, 0 is no fault, so it is the point to compare with. The line under the form says how many cells the values make: values of two fields multiply, and so do seeds. A sweep has at most 64 cells, and each cell is one run of the model.
+3. **Complete it.** Type the checkpoint as `checkpoint=<path>` under **Model options** if the model takes one. Options you typed before stay only for the same model on the same server, because one of them can be your consent to load a checkpoint's pickled objects.
+4. **Write, then submit.** **Write job array…** and **Submit job array…** each show the exact command, with **Cancel** in focus; the first writes files only, and the page then shows the limits coperceive printed. From here on it is a sweep like any other: refresh its task states, choose **Score the cells…** once every task has completed, and read the results matrix ([From the desktop app](robustness.md#from-the-desktop-app)).
+
+These cannot be a sweep, and the note under the button says so: an agent that is left out of every frame, because a sweep varies numbers (use **Agent dropout** or **Most agents**); a number with more than 9 digits before or after the point; a seed of more than 9 digits; and a scene whose id has a comma, starts with a dash or has a space at an end.
+
+The panel does not follow a sweep: it is not listed under the jobs of the scene. **Sweeps** follows it, and **Open run** there opens a cell in the viewer. A sweep of several models takes faults of one agent too, except LiDAR calibration, and has no repair ([A grid from the desktop app](experiments.md#a-grid-from-the-desktop-app)).
 
 ## What counts as the same
 
@@ -36,4 +49,4 @@ Agent ids belong to a scene, so faults on a named agent are a job for this scene
 
 ## Without the app
 
-Under **The same run as a command** the panel gives the run as `coperceive model run … --perturb=… --repair=… --evaluate`, quoted for a shell. Replace the words in capitals (folders, run id, checkpoint). Run it where the model runs. A page that `coperceive serve` serves has no job button, and in this version it does not show the panel, because the setting is the app's; the command works the same from a terminal.
+Under **The same run as a command** the panel gives the run as `coperceive model run … --perturb=… --repair=… --evaluate`, quoted for a shell. Replace the words in capitals (folders, run id, checkpoint). Run it where the model runs. A page that `coperceive serve` serves has no job or sweep button, and in this version it does not show the panel, because the setting is the app's; the command works the same from a terminal.

@@ -8,12 +8,14 @@ import {
   SAVED_SWEEPS_MAX,
   TASK_STATE_ORDER,
   canOpenCell,
+  axisLabel,
   cellValues,
   matrixKey,
   openedCellNote,
   rememberSweep,
   savedSweeps,
   sweepMatrix,
+  sweepValues,
   taskCountLine,
   taskStateText,
   unansweredNotes,
@@ -39,10 +41,65 @@ const CELLS_2X2 = [
 test("a cell's values are read from coperceive's fault text, never made up", () => {
   assert.deepStrictEqual(cellValues(CELLS_2X2[1]), { latency_frames: "0", pose_noise_xy: "1.5", seed: "0" });
   assert.strictEqual(cellValues({ index: 0, run_id: "x", argv: ["--other=1"] }), null);
-  // The JSON form of per-agent faults, a repeated field and two fault words are not laid out.
+  // JSON that is not coperceive's own form, a repeated field and two fault words are not laid out.
   assert.strictEqual(cellValues(cell(0, '{"seed":0,"agents":{"car-2":{"pose_offset_x":0.5}}}')), null);
   assert.strictEqual(cellValues(cell(0, "seed=0,seed=1")), null);
   assert.strictEqual(cellValues({ index: 0, run_id: "x", argv: ["--perturb=seed=0", "--perturb=seed=1"] }), null);
+});
+
+/** A cell with faults of single agents, as coperceive writes it: JSON with sorted keys. */
+function agentCell(index: number, agents: Record<string, unknown>, shared: Record<string, number> = {}): ArrayCell {
+  const spec = { agents, format: "coperceive-fault-spec", format_version: 2, ...shared, seed: 0 };
+  return cell(index, JSON.stringify(spec));
+}
+
+test("faults of single agents are values of their own, named by agent and field", () => {
+  const drift = { lidar_calibration: { "to\"p": { drift_per_s: { yaw: 0.1 } } } };
+  const values = cellValues(agentCell(0, { uav: { pose_offset_x: 1.5, ...drift } }, { pose_noise_xy: 0.2 }));
+  const offset = '["uav","pose_offset_x"]';
+  const yaw = JSON.stringify(["uav", "lidar_calibration", 'to"p', "drift_per_s", "yaw"]);
+  assert.deepStrictEqual(values, { pose_noise_xy: "0.2", seed: "0", [offset]: "1.5", [yaw]: "0.1" });
+  assert.strictEqual(axisLabel(offset), "uav: Pose offset x (m, world x)");
+  assert.strictEqual(axisLabel(yaw), 'uav: Drift yaw of to"p (deg/s, body yaw)');
+  // Leaving an agent out is no number, and no sweep has it.
+  assert.strictEqual(cellValues(agentCell(0, { uav: { drop: true } })), null);
+});
+
+test("a sweep over a fault of one agent is laid out, its cell without the fault as 0", () => {
+  // coperceive drops a 0 of one agent, so the first cell of each noise is in the pairs form.
+  const matrix = sweepMatrix([
+    cell(0, "pose_noise_xy=1e-05,seed=0"),
+    agentCell(1, { uav: { pose_offset_x: 1.5 } }, { pose_noise_xy: 0.00001 }),
+    cell(2, "pose_noise_xy=0.123457,seed=0"),
+    agentCell(3, { uav: { pose_offset_x: 1.5 } }, { pose_noise_xy: 0.1234567 }),
+  ]);
+  assert.ok(matrix);
+  assert.deepStrictEqual([matrix.rowAxis, matrix.columnAxis], ["pose_noise_xy", '["uav","pose_offset_x"]']);
+  // One row per noise, though the two forms spell its number in two ways.
+  assert.deepStrictEqual(matrix.rows, ["0.00001", "0.123457"]);
+  assert.deepStrictEqual(matrix.columns, ["0", "1.5"]);
+  assert.deepStrictEqual(
+    (matrix.at.get(matrixKey("0.123457", "1.5")) ?? []).map((item) => [item.cell.index, item.others]),
+    [[3, "seed 0"]],
+  );
+  const table = { states: new Map(), submitted: false, busy: "", onOpen: () => undefined };
+  const cells = [cell(0, "seed=0"), agentCell(1, { uav: { pose_offset_x: 1.5 } })];
+  const html = renderToStaticMarkup(createElement(SweepMatrixTable, { ...table, cells }));
+  assert.match(html, /Rows: uav: Pose offset x \(m, world x\)\./);
+});
+
+test("a shared fault that a cell lacks is not taken for its 0, and whole numbers keep every digit", () => {
+  const values = sweepValues([
+    cell(0, "latency_ms=0,seed=123456789"),
+    agentCell(1, { uav: { time_offset_ms: 100 } }),
+  ]);
+  const time = '["uav","time_offset_ms"]';
+  assert.deepStrictEqual(values, [
+    { latency_ms: "0", seed: "123456789", [time]: "0" },
+    { seed: "0", [time]: "100" },
+  ]);
+  // Without a fault of one agent the texts stay as coperceive wrote them.
+  assert.deepStrictEqual(sweepValues([cell(0, "pose_noise_xy=1e-05,seed=0")]), [{ pose_noise_xy: "1e-05", seed: "0" }]);
 });
 
 test("a 2 x 2 grid is a matrix of rows by the first field and columns by the second", () => {
@@ -177,7 +234,7 @@ test("Open run is enabled for a completed task only, and the task table has it w
     createElement(OpenRunButton, { ...props, busy: "status", task: { index: 0, state: "completed", reported: null } }),
   );
   assert.match(busy, /disabled=""/);
-  // Per-agent faults (the JSON form): no matrix, and the page says where Open run is.
+  // JSON that is not coperceive's own form: no matrix, and the page says where Open run is.
   const perAgent = [cell(0, '{"seed":0,"agents":{"car-2":{"pose_offset_x":0.5}}}')];
   const table = { cells: perAgent, states: new Map(), busy: "", onOpen: () => undefined };
   const submitted = renderToStaticMarkup(createElement(SweepMatrixTable, { ...table, submitted: true }));

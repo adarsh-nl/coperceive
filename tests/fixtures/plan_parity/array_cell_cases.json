@@ -3,6 +3,7 @@
     "Rerun parity of one cell of a job array: a run that was one task of a sweep's or a grid's job array is run again from its capsule as a single job, by coperceive repro rerun and by the desktop app.",
     "Each cell is a case of cases.json planned as task array.task_index of a real job array: a sweep over definition, or a grid over axes whose base experiment is the case's with config_overrides and model base_model. Its job spec is the case's in rerun_app_jobs.json with the cell's run id, the keys of job in place of the case's, and the array block. tests/test_array_cell_parity.py plans the array with the command line and holds the job spec it keeps for the task to that, then runs a capsule of it again with coperceive repro rerun and holds the script to the app's through allowed_differences.json.",
     "The app's script is the case's committed app render with app_run_line.from replaced by app_run_line.to. src-tauri/tests/plan_parity.rs runs the same job spec again in the app and holds the render to it byte for byte, so nothing but the run line differs from a run that had a job of its own.",
+    "extra_agent is one more agent of every scene, as in cases.json, and array_words are words of the array's own command beside its definition: here a repair, which every task of the array has.",
     "The run ids, the array's job number and its script's hash are placeholders; the values are synthetic."
   ],
   "cells": [
@@ -89,6 +90,57 @@
       "app_run_line": {
         "from": "--work \"$SCRATCH_DIR/work\"",
         "to": "--work \"$SCRATCH_DIR/work\" --option trust_checkpoint_pickle=true --option 'config_overrides=[{\"path\":[\"name\"],\"value\":\"-x it'\\''s $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]'"
+      }
+    },
+    {
+      "name": "sweep_cell_with_an_agents_fault_and_a_repair",
+      "case": "no_raw_root",
+      "run_id": "sweep-1790000001-0123456789",
+      "extra_agent": "-rsu 'a' $HOME `id`",
+      "definition": "agents: {\"-rsu 'a' $HOME `id`\": {pose_offset_x: [0.0, 1.5]}}\nseeds: [7]",
+      "array_words": [
+        "--repair=fixture-repair",
+        "--repair-option=quotes=it's \"q\"",
+        "--repair-option=dash=-5"
+      ],
+      "array": {
+        "kind": "sweep",
+        "run_id": "sweep-1790000001",
+        "task_index": 1,
+        "tasks": 2,
+        "job_id": "4242",
+        "script_sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+      },
+      "job": {
+        "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":1.5}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}",
+        "repair": {
+          "name": "fixture-repair",
+          "version": "0",
+          "given": [
+            {
+              "name": "quotes",
+              "value": "it's \"q\""
+            },
+            {
+              "name": "dash",
+              "value": "-5"
+            }
+          ],
+          "options": [
+            {
+              "name": "dash",
+              "value": "-5"
+            },
+            {
+              "name": "quotes",
+              "value": "it's \"q\""
+            }
+          ]
+        }
+      },
+      "app_run_line": {
+        "from": "--work \"$SCRATCH_DIR/work\"",
+        "to": "--work \"$SCRATCH_DIR/work\" --perturb '{\"agents\":{\"-rsu '\\''a'\\'' $HOME `id`\":{\"pose_offset_x\":1.5}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}' --repair=fixture-repair '--repair-option=quotes=it'\\''s \"q\"' --repair-option=dash=-5"
       }
     }
   ]

@@ -95,8 +95,8 @@ pub struct AppState {
     /// The shared link (`coperceive://open?…`) the main window has not taken yet; see
     /// `receive_view_links`.
     pub view_link: coperceive_desktop::view_link::Pending,
-    /// The job the viewer's fault studio asks New experiment for, and the jobs submitted from
-    /// such a request; see `studio_job_in_main_window`.
+    /// The job the viewer's fault studio asks New experiment for (or the sweep it asks Sweeps
+    /// for), and the jobs submitted from such a request; see `studio_job_in_main_window`.
     pub studio_jobs: studio_job::StudioJobs,
 }
 
@@ -1168,9 +1168,9 @@ fn prepare_scene_in_main_window(app: &tauri::AppHandle, scene_id: &str) -> Resul
 /// Hands a job of the viewer's fault studio to the main window (docs/viewer.md, "Fault
 /// studio"): the request is checked, the window comes forward, and only then the request is
 /// kept (it counts as planned) and the window told that one waits. False: no main window, and
-/// nothing kept. New experiment fills itself in from it; the user completes and confirms it
-/// there. Without a request only that screen is shown, where the submitted jobs are followed.
-/// Nothing is planned or submitted here.
+/// nothing kept. New experiment fills itself in from it, or Sweeps from a request for a sweep;
+/// the user completes and confirms it there. Without a request only New experiment is shown,
+/// where the submitted jobs are followed. Nothing is planned or submitted here.
 fn studio_job_in_main_window(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -1178,7 +1178,8 @@ fn studio_job_in_main_window(
 ) -> Result<bool, String> {
     use tauri::{Emitter, Manager};
     let settings = state::load_state();
-    studio_job::allowed(settings.fault_studio, settings.experiment_builder)?;
+    let sweep = request.as_ref().is_some_and(|asked| asked.sweep);
+    studio_job::allowed(settings.fault_studio, settings.experiment_builder, sweep)?;
     let request = request
         .map(studio_job::StudioRequest::checked)
         .transpose()?;
@@ -1676,8 +1677,8 @@ mod viewer_bridge {
             .map_err(|e| format!("Update install task failed: {e}"))?
     }
 
-    /// The fault studio asks for a job, or (without a request) for the screen that follows
-    /// its jobs. The main window plans and submits, after the user confirms there.
+    /// The fault studio asks for a job or a sweep, or (without a request) for the screen that
+    /// follows its jobs. The main window plans and submits, after the user confirms there.
     #[tauri::command]
     pub async fn viewer_studio_job(
         window: tauri::WebviewWindow,
