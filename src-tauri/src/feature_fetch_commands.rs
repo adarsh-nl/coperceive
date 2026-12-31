@@ -82,8 +82,10 @@ pub fn ask_in_main_window(
         .get_webview_window("main")
         .ok_or("The main window is not open, so the fetch cannot be confirmed. Restart Coperceive.")?;
     state.feature_fetch.ask(run_id, scene_id)?;
-    // Opening a run hides the main window; one the user minimized is not hidden.
-    let shown = main.is_visible().unwrap_or(true) || main.is_minimized().unwrap_or(false);
+    // Opening a run hides the main window. On macOS a minimized window does not count as
+    // visible either; it is not hidden.
+    let minimized = cfg!(target_os = "macos") && main.is_minimized().unwrap_or(false);
+    let shown = main.is_visible().unwrap_or(true) || minimized;
     // Noted before the window is shown, so that whatever else shows it meanwhile can undo it.
     state.feature_fetch.main_comes_forward(!shown);
     raise_main_window(&main);
@@ -95,7 +97,8 @@ pub fn ask_in_main_window(
 }
 
 /// The question is answered: the viewer comes back to the front, and the main window is hidden
-/// again when it was before. Without a viewer the main window stays: it is the only one left.
+/// again when it was before and nothing else has shown it since. Without a viewer the main
+/// window stays: it is the only one left.
 fn show_viewer(app: &tauri::AppHandle, state: &AppState) {
     let hide_main = state.feature_fetch.main_goes_back();
     if let Some(viewer) = app.get_webview_window("viewer") {

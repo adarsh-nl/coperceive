@@ -559,7 +559,8 @@ impl FetchDesk {
         self.main_was_hidden.fetch_or(was_hidden, Ordering::SeqCst);
     }
 
-    /// The question is answered: whether the main window goes back to being hidden. True once.
+    /// Takes the note: whether the main window goes back to being hidden. True once. Called for
+    /// the answer, and by whatever else shows the window, which then stays.
     pub fn main_goes_back(&self) -> bool {
         self.main_was_hidden.swap(false, Ordering::SeqCst)
     }
@@ -1071,5 +1072,12 @@ mod tests {
         let ask = part(include_str!("feature_fetch_commands.rs"), "planned(state, run_id, scene_id)?;");
         assert!(at(&ask, "main_comes_forward(!shown)") < at(&ask, "raise_main_window(&main)"));
         assert!(ask.contains("feature_fetch.main_goes_back(); // no question"));
+        let commands = include_str!("feature_fetch_commands.rs");
+        let answer = part(commands, "fn show_viewer(");
+        assert!(answer.contains("let hide_main = state.feature_fetch.main_goes_back();"));
+        assert!(answer.contains("filter(|_| shown && hide_main)"));
+        assert_eq!(commands.matches("raise_main_window(").count(), 1);
+        assert_eq!(commands.matches(".show()").count(), 1, "the viewer's");
+        assert!(!shell.contains("main_window.show()"));
     }
 }
