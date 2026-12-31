@@ -1020,9 +1020,10 @@ usage: coperceive model train [-h] [--manifest MANIFEST] [--model MODEL] [--conf
 
 Start the training entry of a plugin whose manifest has a train block, in the plugin's
 interpreter. The run folder <out>/<run-id> gets the training's own log (train.log), the curve file
-(curves.jsonl: one JSON object per training step and per validated epoch) and the checkpoints.
-With --slurm the job script is written and printed instead and nothing runs; --submit also submits
-it. Resume is the same command with --resume-from.
+(curves.jsonl: one JSON object per training step and per validated epoch), the coperceive version
+and commit that trained (coperceive-code.json) and the checkpoints. With --slurm the job script is
+written and printed instead and nothing runs; --submit also submits it. Resume is the same command
+with --resume-from.
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -1894,9 +1895,11 @@ bound files before anything is written (the plugin manifest, the checkpoint's sh
 scenes listing and dataset file, the evaluation preset and config, the coperceive commit), and
 render the job as coperceive model run --slurm does, with the time limit and its estimate taken
 from the capsule. The same bindings and the same run id give the same script, byte for byte. The
-capsule of a run that was one task of a job array gives a single job that runs that one cell. It
-is for running a model's job again on the cluster; coperceive export rerun is something else: it
-writes a file for the Rerun viewer.
+capsule of a run that was one task of a job array gives a single job that runs that one cell. A
+note says when the bound coperceive is at another commit than the one that made the capsule's run,
+or when either had changes that are not in its commit; it refuses nothing. The command is for
+running a model's job again on the cluster; coperceive export rerun is something else: it writes a
+file for the Rerun viewer.
 
 positional arguments:
   capsule               Path to a capsule (repro card version 2) with a job.

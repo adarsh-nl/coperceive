@@ -102,6 +102,8 @@ def test_the_route_answers_what_the_command_prints(
     third = client.post(SEARCH, headers=_HEADERS, json={"query": QUERIES[2]}).json()
     assert third["notes"] == [
         "no value: weather in 2 of 3 scenes (not recorded, or nothing to measure)",
+        "no weather stored: griffin in 1 of 3 scenes (probably prepared by an earlier version; "
+        "prepare them again from the same raw files, then update the index)",
         'unknown class: "pedestrain" is in no indexed scene',
     ]
     first_hit = third["result"]["hits"][0]

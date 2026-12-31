@@ -21,7 +21,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from coperceive import code_state
 from coperceive.cli import main
+from coperceive.code_state import CodeState
 from coperceive.models import experiment_train
 from coperceive.models.experiment_train import model_train_argv, override_text
 from coperceive.models.spec import load_manifest, manifest_sha256
@@ -583,6 +585,26 @@ def test_status_and_fetch_write_the_record_of_a_training(
     experiment = json.loads((target / "experiment.json").read_text(encoding="utf-8"))
     assert Experiment.from_json(experiment).train is not None
     assert training_problems(experiment, document) == []
+
+
+def test_the_record_of_a_training_names_the_coperceive_that_trained(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit of the command that trained, not of the one that fetches."""
+    monkeypatch.setattr(code_state, "running_code", lambda: CodeState("c3" * 20, True))
+    paths = _trained(tmp_path, capsys)
+    monkeypatch.setattr(code_state, "running_code", lambda: CodeState("d4" * 20, False))
+    monkeypatch.setenv("FAKE_SACCT", "COMPLETED\n")
+    main(["experiment", "fetch", "r1", f"--out={paths['out']}", f"--to={tmp_path / 'home'}"])
+    home = tmp_path / "home" / "r1"
+    record = json.loads((home / "run-record.json").read_text(encoding="utf-8"))
+    assert validate_run(record) == []
+    assert record["code"] == {
+        "coperceive_commit": "c3" * 20,
+        "coperceive_changed": True,
+        "plugin_commit": None,
+    }
+    assert (home / "coperceive-code.json").is_file()
 
 
 def test_the_overrides_of_a_training_need_no_option_in_a_capsule(

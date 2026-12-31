@@ -239,6 +239,8 @@ def test_the_cli_prints_hits_as_text_and_as_json(
         "synthetic\tnested/pair\ttime_us=100000\tsample=1\tmatched=1",
         "town-night\ttown\ttime_us=0\tsample=0\tmatched=2",
         "no value: weather in 2 of 3 scenes (not recorded, or nothing to measure)",
+        "no weather stored: griffin in 1 of 3 scenes (probably prepared by an earlier version; "
+        "prepare them again from the same raw files, then update the index)",
         'unknown class: "pedestrain" is in no indexed scene',
     ]
     main(["scenes", "search", str(root), "agents >= 3", "--json"])
@@ -390,6 +392,8 @@ def test_text_output_sends_no_control_characters_to_the_terminal(
         'query: classes has " [31mcar " or boxes[" ]0;x "] > 0 or weather = " "',
         "scenes searched: 3, matching: 0",
         "no value: weather in 2 of 3 scenes (not recorded, or nothing to measure)",
+        "no weather stored: griffin in 1 of 3 scenes (probably prepared by an earlier version; "
+        "prepare them again from the same raw files, then update the index)",
         'unknown class: " [31mcar " is in no indexed scene',
         'unknown class: " ]0;x " is in no indexed scene',
     ]

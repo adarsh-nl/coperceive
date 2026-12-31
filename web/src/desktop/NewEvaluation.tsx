@@ -56,6 +56,8 @@ import {
   type EvalProtocol,
   pluginPythonLabel,
   pluginPythonProblem,
+  checkWord,
+  planChecksWord,
   planSummary,
   jobStateLabel,
   submissionSummary,
@@ -171,12 +173,14 @@ const secondaryButton = {
 function CheckRow({ check }: { check: RunPlan["checks"][number] }) {
   return (
     <div style={{ display: "flex", gap: "0.5rem", padding: "0.3rem 0", fontSize: "0.82rem" }}>
-      <span aria-hidden style={{ color: check.ok ? "var(--ok)" : "#d29922", flex: "0 0 auto" }}>
-        {check.ok ? "✓" : "!"}
+      <span aria-hidden style={{ color: checkWord(check) === "Passed" ? "var(--ok)" : "#d29922", flex: "0 0 auto" }}>
+        {checkWord(check) === "Passed" ? "✓" : "!"}
       </span>
       <div>
         <span style={{ color: check.ok ? "var(--text)" : "#d29922", fontWeight: 500 }}>{check.label}</span>
-        <span style={{ color: "var(--text-subtle)" }}> — {check.detail}</span>
+        <span style={{ color: "var(--text-subtle)" }}>
+          {check.not_checked ? " (not checked)" : ""} — {check.detail}
+        </span>
         {!check.ok && check.hint ? (
           <div style={{ color: "var(--text-subtle)", marginTop: "0.15rem" }}>{check.hint}</div>
         ) : null}
@@ -728,7 +732,7 @@ export default function NewEvaluation() {
                 <dt>Environment</dt>
                 <dd>{pipelineDone ? environmentText : "—"}</dd>
                 <dt>Contract check</dt>
-                <dd>{plan ? (plan.checks.every((check) => check.ok) ? "passed" : "needs attention") : "—"}</dd>
+                <dd>{plan ? planChecksWord(plan) : "—"}</dd>
               </dl>
             </InspectorSection>
             <InspectorSection title="Contract-check script">

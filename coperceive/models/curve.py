@@ -196,6 +196,7 @@ class CurveFollower:
         self._base = 0.0
         self._full = False
         self._points = 0
+        self.continues = False  # whether the curve file held points before
         if curve_path.is_file() and curve_path.stat().st_size > 0:
             existing = read_curve(curve_path)
             for key in ("plugin", "model"):
@@ -206,6 +207,7 @@ class CurveFollower:
                         "A curve file holds the points of one model: use another run id.",
                     )
             self._full = existing.truncated
+            self.continues = bool(existing.points)
             for point in existing.points:
                 self._base = max(self._base, point.elapsed_s)
                 if point.kind == "train":

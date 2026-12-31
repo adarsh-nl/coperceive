@@ -125,6 +125,14 @@ and follows the same training ([below](#from-the-desktop-app)).
   file (for OpenCOOD the lowest validation loss; it reports no accuracy during training).
   If two epochs have the same value, the earlier one is chosen. If no listed checkpoint has
   a validation value, none is called best and the command says why.
+- **Which code trained.** `<out>/<run-id>/coperceive-code.json` holds the version of coperceive
+  and, when it ran from a git checkout, the commit and whether that code had changes that are
+  not in it. It names a commit only when one commit made the whole run. The commit is `null`
+  when a coperceive at another commit continued the folder (also when only curve points of a
+  first attempt were there), when an earlier coperceive that wrote no such file started it,
+  and when `--resume-from` names a checkpoint of another run folder that was trained at
+  another commit or holds no such file. A resume in the same folder that is refused, or that
+  ends before it adds a checkpoint or a curve point, leaves the file as it was.
 
 ## Read the curve
 
