@@ -40,7 +40,7 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewExperiment } = await import("./NewExperiment.tsx");
 const { studioAsk, useStudioAsks } = await import("./studioJob.ts");
-const { handOver } = await import("./evaluationHandover.tsx");
+const { handOver } = await import("./evaluationHandover.ts");
 const { emptyProfile } = await import("./hpc.ts");
 const { forgetCachedIndex, writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
@@ -1556,7 +1556,7 @@ test("a fault studio request leaves out the config an opened file names, and say
   }
 });
 
-/** A checkpoint as the Training page hands it over (evaluationHandover.tsx). */
+/** A checkpoint as the Training page hands it over (evaluationHandover.ts). */
 const TRAINED = {
   profileId: "server-1",
   plugin: "opencood",

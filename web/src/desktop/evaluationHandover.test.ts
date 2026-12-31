@@ -29,7 +29,7 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
-const { evaluationPage, handOver } = await import("./evaluationHandover.tsx");
+const { evaluationPage, handOver } = await import("./evaluationHandover.ts");
 const { emptyProfile } = await import("./hpc.ts");
 const { emptyEnvironmentOverride } = await import("./runPlan.ts");
 import type { PipelineEntry } from "./runPlan.ts";

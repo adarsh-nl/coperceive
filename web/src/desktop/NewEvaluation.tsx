@@ -72,7 +72,8 @@ import {
   type SubmitOptions,
 } from "./runPlan";
 import { OwnModels } from "./OwnModels";
-import { HandedOverNote, replacedText, useHandedOver } from "./evaluationHandover";
+import { HandedOverNote } from "./HandedOverNote";
+import { replacedText, useHandedOver } from "./evaluationHandover";
 import { runCodeFacts, takesOwnCode } from "./runCode";
 import { errorText } from "./errors";
 import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";

@@ -6,7 +6,7 @@
  * checked, saved or submitted by this, and the consent to unpickle a checkpoint is never
  * filled in.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { WorkspaceTab } from "./HpcWorkspace";
 import { getPersistentState } from "./local";
 
@@ -105,35 +105,3 @@ export const replacedText = (jobId: string | null): string =>
   jobId === null
     ? "The plan that was open here is closed."
     : `The plan that was open here is closed. Its job ${jobId} is not affected and is in Run history; this page no longer watches it, so no notification comes when it ends.`;
-
-type NoteProps = { page: EvaluationPage; handed: ReturnType<typeof useHandedOver>; next: string; also?: string };
-
-/**
- * Says on the receiving page what was filled in, and in `also` what the page dropped or kept
- * besides; it takes the focus when it appears.
- */
-export function HandedOverNote({ page, handed, next, also }: NoteProps) {
-  const note = useRef<HTMLDivElement>(null);
-  const wanted = handed?.wanted;
-  useEffect(() => {
-    if (wanted) note.current?.focus();
-  }, [wanted]);
-  if (!handed || !wanted) return null;
-  const python = wanted.pluginPython ? " and the interpreter the training ran with" : "";
-  return (
-    <div ref={note} tabIndex={-1} role="region" aria-label="Checkpoint from a training" className="c-banner" style={{ margin: "0 0 12px" }}>
-      <p style={{ margin: 0 }}>
-        Evaluate {wanted.source}: {wanted.plugin} model {wanted.model}, packaged as <span className="c-mono">{wanted.checkpoint}</span>.{" "}
-        {handed.filled ? `The server, the model, the checkpoint${python} are filled in.` : next} Nothing runs until you check the plan
-        and confirm the job.
-        {wanted.ownCode ? " The training ran registered code of yours: choose the same code here." : ""}
-      </p>
-      {also ? <p style={{ margin: "6px 0 0" }}>{also}</p> : null}
-      {page === "experiment" ? (
-        <button type="button" className="c-secondary" onClick={() => handOver("evaluation", wanted)}>
-          Use New evaluation instead
-        </button>
-      ) : null}
-    </div>
-  );
-}
