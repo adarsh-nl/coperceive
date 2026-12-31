@@ -108,7 +108,7 @@ that is off until the last part turns it on.
 
 - `coperceive/models/spec.py`: optional `zoo` block per model, every key required once
   present. `coperceive model list`: model rows under each plugin; `--json` gains `zoo`.
-- `plugins/opencood/.../model.yaml`: six entries sharing inputs, resources and options
+- `plugins/opencood/.../model.yaml`: six entries (more since) sharing inputs, resources and options
   through YAML anchors. The attentive-fusion entry carries member hints.
 - `plugins/opencood/.../worker.py`: `hello.models` is read from the `model.yaml` beside the
   worker (PyYAML, imported only for this); if it cannot be read the worker serves the one
