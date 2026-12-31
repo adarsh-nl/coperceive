@@ -217,6 +217,7 @@
           }
         },
         "pointpillar-attentive-lidar-opv2v-compressed": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -296,6 +297,7 @@
           }
         },
         "v2vnet-lidar-opv2v": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -335,6 +337,7 @@
           }
         },
         "v2xvit-lidar-v2xset": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -382,6 +385,7 @@
           }
         },
         "voxelnet-attentive-lidar-opv2v": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -421,6 +425,7 @@
           }
         },
         "voxelnet-attentive-lidar-opv2v-compressed": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -460,6 +465,7 @@
           }
         },
         "voxelnet-early-lidar-opv2v": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],
@@ -499,6 +505,7 @@
           }
         },
         "where2comm-lidar-v2xset": {
+          "checkpoint_option": "checkpoint",
           "conversion_seconds": 60.0,
           "cpus": 8,
           "depends_on": [],

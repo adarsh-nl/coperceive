@@ -677,18 +677,15 @@ comparable with runs on scenes prepared now
 ([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). The pull requests of the parts
 have the commands and the full tables.
 
-**The scenes held LiDAR intensity 0.** They were prepared before v0.2.0, when the adapter stored
-0 for every point instead of the value in the raw files
-([Scenes prepared before v0.2.0](../datasets/opv2v.md#scenes-prepared-before-v020)). Later both
-models used below, CoBEVT and F-Cooper, ran on one V2XSet test scene prepared both ways, and both
-scored lower with intensity 0. The runs of this section were not made again. So:
+Later both models used below, CoBEVT and F-Cooper, ran on one V2XSet test scene prepared both ways,
+and both scored lower with intensity 0. The runs of this section were not made again. So:
 
 - **What this section shows:** that each cell ran its own model and fault, that the scoring read
   the right run, and how the scores of one grid compare on that input. The states and every
   "equal" and "byte-identical" do not rest on the intensity.
 - **What the scores do not show:** the accuracy of these models on scenes prepared now, which may
   well be higher; or how much a fault costs, or a further agent adds, on such scenes. Do not
-  quote them for that, and do not compare them with runs on scenes prepared now.
+  quote them for that.
 
 **The 2 × 2 sweep (a5a).** Pose noise 0 and 0.4 m × latency 0 and 1 frame, one seed, the zoo's
 CoBEVT LiDAR model. A job array counts one job per task, so the grid ran as two 2-task arrays
