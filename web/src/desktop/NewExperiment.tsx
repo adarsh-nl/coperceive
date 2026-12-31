@@ -3,7 +3,7 @@
  * "New experiment" (v0.2 experiment builder, behind Settings → General → "Experiment
  * builder (preview)"): choose a dataset the app has indexed, its prepared scenes, a model of
  * the cluster's model list, its checkpoint with optional config overrides, an evaluation
- * preset and optional faults.
+ * preset and optional faults. An experiment file can fill the overrides.
  *
  * The choices become an experiment (experimentBuilder.ts), which the desktop shell maps
  * onto the plan request New evaluation sends (`experiment_plan_request`, the mapping the
@@ -17,6 +17,7 @@ import ConfigOverrides from "./ConfigOverrides";
 import IdentifierInput from "./IdentifierInput";
 import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
+import OpenExperimentFile from "./OpenExperimentFile";
 import { OwnModels } from "./OwnModels";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
@@ -52,8 +53,10 @@ import {
   faultSummary,
   modelTakes,
   needsOverridesCheck,
+  otherConfig,
   OVERRIDES_OPTION,
   overridesCheckKey,
+  overridesSummary,
   readFaultText,
   readRepair,
   repairSummary,
@@ -63,6 +66,7 @@ import {
   type RepairFields,
 } from "./experimentBuilder";
 import {
+  checkWord,
   DEFAULT_EVAL_PROTOCOL,
   defaultWalltime,
   evalPresetFitsProtocol,
@@ -128,8 +132,11 @@ export default function NewExperiment() {
   const [pythonDefault, setPythonDefault] = useState("");
   const [ownCode, setOwnCode] = useState<CodeChoice | null>(null);
   const [overrides, setOverrides] = useState<OverrideRow[]>([]);
+  // The sha256 of the config the overrides of an opened experiment file were written for.
+  const [baseSha256, setBaseSha256] = useState<string | null>(null);
+  const [fileName, setFileName] = useState("");
   // The last check of config overrides that passed, and what it was a check of.
-  const [passed, setPassed] = useState<{ key: string; lines: string[] } | null>(null);
+  const [passed, setPassed] = useState<{ key: string; lines: string[]; base_sha256: string | null } | null>(null);
   const [presetId, setPresetId] = useState("");
   const [withFaults, setWithFaults] = useState(false);
   const [faultText, setFaultText] = useState("");
@@ -153,6 +160,8 @@ export default function NewExperiment() {
   const [askNote, setAskNote] = useState("");
   const [askPlaced, setAskPlaced] = useState(true);
   const [codeLeftOut, setCodeLeftOut] = useState(false);
+  // The opened file whose named config such a request let go; "" for none.
+  const [configLeftOut, setConfigLeftOut] = useState("");
   const [busy, setBusy] = useState<"check" | "prepare" | null>(null);
   const [error, setError] = useState("");
 
@@ -207,6 +216,7 @@ export default function NewExperiment() {
           gres,
           constraint,
           overrides,
+          baseSha256,
         }
       : null;
   const manifest = model?.pipeline.plugin_manifest ?? "";
@@ -214,7 +224,14 @@ export default function NewExperiment() {
     const input = choices ? experimentInput(choices) : null;
     return input && !("error" in input) ? overridesCheckKey(profileId, manifest, input) : null;
   };
-  const diff = passed !== null && passed.key === overridesKey() ? passed.lines : null;
+  const current = passed !== null && passed.key === overridesKey() ? passed : null;
+  const diff = current?.lines ?? null;
+  const wrongConfig = current !== null && otherConfig(baseSha256, current);
+  const overrideChoices = { overrides, baseSha256, model };
+  const overridesWords = overridesSummary(
+    overrideChoices,
+    wrongConfig ? "another config" : diff ? "checked" : "not checked",
+  );
 
   // Any change of a choice drops the checked plan, its script and an open confirmation; a
   // check or save still running for the earlier choices then shows nothing (generation).
@@ -238,6 +255,13 @@ export default function NewExperiment() {
   const choose = <T,>(set: (value: T) => void) => (value: T) => {
     changed();
     set(value);
+  };
+
+  // An opened file's config stays with its overrides while they are edited, and goes with the last.
+  const chooseOverrides = (rows: OverrideRow[], base = rows.length > 0 ? baseSha256 : null) => {
+    changed();
+    setOverrides(rows);
+    setBaseSha256(base);
   };
 
   // The interpreter recorded with the clone runs registered code, unless the field names one.
@@ -374,8 +398,13 @@ export default function NewExperiment() {
         setCodeLeftOut(true);
       }
     }
-    // The config overrides stay in their rows, and their check is asked for again.
+    // The config overrides stay in their rows, and their check is asked for again. The config an
+    // opened file names goes: Check plan would hold the studio's model to that file's checkpoint.
     setPassed(null);
+    if (baseSha256 !== null) {
+      setBaseSha256(null);
+      setConfigLeftOut(fileName);
+    }
     setModelId("");
     setAskNote("error" in found ? found.error : "");
     setAskPlaced(!("error" in found));
@@ -446,7 +475,11 @@ export default function NewExperiment() {
     // A fault studio request filled the steps in meanwhile: it goes on, and asks for a new check.
     if (generation.current !== mine) return;
     changed();
-    setPassed({ key: overridesCheckKey(profileId, manifest, input), lines: diffLines(check.answer) });
+    setPassed({
+      key: overridesCheckKey(profileId, manifest, input),
+      lines: diffLines(check.answer),
+      base_sha256: check.base_sha256,
+    });
   };
 
   const prepareSubmission = async () => {
@@ -521,7 +554,10 @@ export default function NewExperiment() {
   // What a fault studio request does not name and this screen still holds or has left out.
   const besideAsk = [
     overrides.length > 0
-      ? "The config overrides of step 6 were entered here, not in the fault studio: this job has them too, after a new check on the cluster, unless you remove them."
+      ? "The config overrides of step 6 are not from the fault studio: this job has them too, after a new check on the cluster, unless you remove them."
+      : "",
+    configLeftOut
+      ? `The config that ${configLeftOut} names is left out: Check plan takes a checkpoint with any config. To hold this job to that config, open the file again.`
       : "",
     ownCode ? `The job also imports the registered code chosen here, commit ${ownCode.commit}.` : "",
     codeLeftOut
@@ -549,7 +585,7 @@ export default function NewExperiment() {
                 <dt>Model</dt>
                 <dd>{model ? model.zoo.title : "—"}</dd>
                 <dt>Config overrides</dt>
-                <dd>{overrides.length > 0 ? `${overrides.length} (${diff ? "checked" : "not checked"})` : "None"}</dd>
+                <dd>{overridesWords}</dd>
                 <dt>Evaluation preset</dt>
                 <dd className={preset ? "c-mono" : undefined}>{preset ? preset.id : "None"}</dd>
                 <dt>Faults</dt>
@@ -572,7 +608,7 @@ export default function NewExperiment() {
             </div>
           ) : null}
           {ask && askOpen ? (
-            <div role="status" aria-label="From the fault studio" className="c-banner" style={{ margin: "0 0 12px" }}>
+            <div role="status" aria-label="From the fault studio" className="c-banner" style={{ margin: "0 0 12px", overflowWrap: "anywhere" }}>
               <strong>{ask.request.spec === null ? "Clean run" : "Faulted run"} from the fault studio</strong>, scene{" "}
               <span className="c-mono">{ask.request.scene_id}</span>.{" "}
               {askPlaced ? "The steps below are filled in from it." : "The app does not choose its dataset."} Enter the
@@ -587,6 +623,14 @@ export default function NewExperiment() {
             </p>
           ) : (
             <>
+              <OpenExperimentFile
+                onFill={(found, name) => {
+                  chooseOverrides(found.rows, found.baseSha256);
+                  setFileName(name);
+                  setConfigLeftOut("");
+                }}
+              />
+
               <Step index={1} title="Server" value={profile?.profile.name ?? ""} done={Boolean(profile)} open>
                 <select
                   aria-label="Server"
@@ -801,18 +845,25 @@ export default function NewExperiment() {
               <Step
                 index={6}
                 title="Config overrides (optional)"
-                value={overrides.length > 0 ? `${overrides.length} given` : model ? "none" : ""}
-                done={Boolean(model) && (overrides.length === 0 || diff !== null)}
+                value={overrides.length > 0 ? `${overrides.length} given` : model ? overridesWords.toLowerCase() : ""}
+                done={
+                  Boolean(model) &&
+                  ((overrides.length === 0 && !needsOverridesCheck(overrideChoices)) || (diff !== null && !wrongConfig))
+                }
                 open={Boolean(model)}
               >
                 <ConfigOverrides
                   rows={overrides}
+                  baseSha256={baseSha256}
+                  fileName={fileName}
                   read={readOverrides(overrides)}
                   takesOverrides={modelTakes(model, OVERRIDES_OPTION)}
                   serverName={profile?.profile.name ?? ""}
                   ownCode={code !== null}
-                  onChange={choose(setOverrides)}
+                  onChange={(rows) => chooseOverrides(rows)}
+                  onAnyConfig={() => choose(setBaseSha256)(null)}
                   diff={diff}
+                  otherConfig={wrongConfig}
                   askCommand={async () => overridesCheckCommand(profileId, inputToCheck(), manifest)}
                   runCheck={runOverridesCheck}
                 />
@@ -996,8 +1047,8 @@ export default function NewExperiment() {
                   <ul style={list}>
                     {plan.checks.map((check) => (
                       <li key={check.name}>
-                        <span aria-hidden="true">{check.ok ? "✓ " : "! "}</span>
-                        <strong>{check.ok ? "Passed" : "Needs attention"}:</strong> {check.label}: {check.detail}
+                        <span aria-hidden="true">{checkWord(check) === "Passed" ? "✓ " : "! "}</span>
+                        <strong>{checkWord(check)}:</strong> {check.label}: {check.detail}
                         {!check.ok && check.hint ? ` ${check.hint}` : ""}
                       </li>
                     ))}
@@ -1005,8 +1056,8 @@ export default function NewExperiment() {
                   <h4 style={{ margin: "0.5rem 0 0.25rem", fontSize: "0.95rem" }}>Notes</h4>
                   {checked.mapped.notes.length === 0 ? (
                     <p className="c-step-note">
-                      None: an experiment built here states no hash or size. The checkpoint&apos;s
-                      size and hashes are not checked before the run; the run&apos;s capsule records them.
+                      None: the experiment built here states no hash or size of the checkpoint. They
+                      are not checked before the run; the run&apos;s capsule records them.
                     </p>
                   ) : (
                     <ul style={list} aria-label="Plan notes">

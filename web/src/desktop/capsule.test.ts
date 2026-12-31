@@ -119,6 +119,25 @@ test("a full capsule says what ran, on what data, which code, its fingerprints a
   ]);
 });
 
+test("a run that records its coperceive commit says it, and whether that code had changes", () => {
+  const capsule = fullCapsule();
+  const run = capsule.run as Record<string, unknown>;
+  capsule.unknown = ["run.code.coperceive_changed"];
+  const code = { coperceive_commit: HEX("9", 40), plugin_commit: HEX("4", 40) };
+  const said = `The run used coperceive at commit ${HEX("9", 12)}`;
+  for (const [changed, line] of [
+    [undefined, `${said}.`],
+    [false, `${said}.`],
+    [true, `${said}, with changes that are not in that commit.`],
+  ] as const) {
+    run.code = changed === undefined ? code : { ...code, coperceive_changed: changed };
+    assert.strictEqual(lines(capsuleSummary(capsule), "Which code")[1], line);
+  }
+  assert.deepStrictEqual(capsuleSummary(capsule).unknown, [
+    "Whether the coperceive code of the run had changes that are not in its commit is not recorded.",
+  ]);
+});
+
 test("the commit of a job the app wrote is the cluster's, never the app's", () => {
   for (const [commit, said] of [
     [HEX("7", 40), `The cluster's coperceive was at commit ${HEX("7", 12)} when the run was planned.`],

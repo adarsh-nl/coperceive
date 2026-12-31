@@ -3548,6 +3548,146 @@
       },
       "source": null
     },
+    "experiment_config_base_sha256": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_preset": "coperceive-default-v1",
+        "eval_protocol": "default",
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "trust_checkpoint_pickle",
+          "value": "true"
+        },
+        {
+          "name": "config_overrides",
+          "value": "[{\"path\":[\"model\",\"args\",\"voxel_size\"],\"value\":[0.8,0.8,4]},{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3},{\"path\":[\"train_params\",\"eps\"],\"value\":1e-05},{\"path\":[\"train_params\",\"weight\"],\"value\":1.0}]"
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "cli"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": [
+        "val03",
+        "val07"
+      ],
+      "script_sha256": null,
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 298
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "model-opencood-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
     "own_code_recorded": {
       "agents": null,
       "bindings": [

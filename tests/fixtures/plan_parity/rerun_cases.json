@@ -118,6 +118,10 @@
       "app": "app/experiment_config_overrides.sbatch"
     },
     {
+      "case": "experiment_config_base_sha256",
+      "app": "app/experiment_config_base_sha256.sbatch"
+    },
+    {
       "case": "own_code_recorded",
       "app": "app/own_code_recorded.sbatch"
     },

@@ -18,7 +18,9 @@ import {
   experimentInput,
   faultSummary,
   needsOverridesCheck,
+  otherConfig,
   overridesCheckKey,
+  overridesSummary,
   readFaultText,
   type BuilderChoices,
   type ExperimentInput,
@@ -114,13 +116,15 @@ function withoutNulls(value: unknown): unknown {
   return value;
 }
 
-for (const name of [
+const experimentCases = [
   "experiment_preset_own_request",
   "experiment_fault_v2",
   "experiment_config_overrides",
+  "experiment_config_base_sha256",
   "own_code_experiment",
   "own_code_overrides",
-]) {
+];
+for (const name of experimentCases) {
   test(`the screen's choices for the parity case ${name} are that case's experiment`, () => {
     const parityCase = parity.cases.find((item: any) => item.name === name);
     const wanted = parityCase.experiment;
@@ -138,6 +142,7 @@ for (const name of [
       constraint: parityCase.slurm.constraint,
       code: parityCase.code ?? null,
       overrides: parityCase.config_overrides ? rowsOf(parityCase.config_overrides) : [],
+      baseSha256: wanted.config.base_sha256,
     });
     // The one text of the overrides, byte for byte the CLI's (1.0 and 1e-05 included).
     assert.equal(made.config_overrides, parityCase.config_overrides ?? null);
@@ -347,6 +352,36 @@ test("config overrides become one text; a wrong row is refused and a change need
   assert.equal(new Set([key(), ...stale]).size, 7, "each change is another check");
 });
 
+test("the config an opened file names goes into the experiment, needs the check and is held against it", () => {
+  const baseSha256 = "ab".repeat(32);
+  assert.deepEqual(input({ baseSha256 }).experiment.config, { base_sha256: baseSha256, overrides: [] });
+  // Without overrides too, as coperceive experiment plan checks it; not for a model without them.
+  assert.equal(needsOverridesCheck(choices({ baseSha256 })), true);
+  assert.equal(needsOverridesCheck(choices({ baseSha256: null })), false);
+  const plain = structuredClone(listing.plugins[0]);
+  plain.models["cobevt-lidar-v2xset"].options = ["checkpoint"];
+  const without = zooModelGroups([{ ...pipeline, builtin: plain }], "v2xset")[0].models[0];
+  assert.equal(needsOverridesCheck(choices({ baseSha256, model: without })), false);
+  // The page's words follow from that: a check is named only where there is one to make.
+  const rows = [{ path: ["name"], kind: "text" as const, text: "own" }];
+  const words = [{}, { baseSha256, model: without }, { baseSha256 }, { baseSha256, overrides: rows }].map((given) =>
+    overridesSummary(choices(given), "not checked"),
+  );
+  assert.deepEqual(words, ["None", "None", "None, for a named config (not checked)", "1 (not checked)"]);
+  // The command the check runs is the same for any hash, so it stays a check of these choices.
+  const key = (sha: string | null) => overridesCheckKey("s", "/m.yaml", input({ baseSha256: sha }));
+  assert.equal(key(baseSha256), key(null));
+  assert.deepEqual(
+    [baseSha256, "cd".repeat(32), null].map((base_sha256) => otherConfig(baseSha256, { base_sha256 })),
+    [false, true, true],
+  );
+  assert.equal(otherConfig(null, { base_sha256: baseSha256 }), false);
+  const answer = JSON.stringify({ config: "c.yaml", base_sha256: baseSha256, overrides: [] });
+  const facts = (sha: string | null) => confirmationFacts(choices({ baseSha256: sha }), [], { answer, base_sha256: baseSha256 });
+  assert.match(facts(baseSha256).at(-1) ?? "", /^That config has the sha256 the opened experiment file names/);
+  assert.ok(!facts(null).join("\n").includes("opened experiment file"));
+});
+
 test("overrides and a repair together are the parity case's, and the repair needs no new check of the overrides", () => {
   const both = parity.cases.find((item: any) => item.name === "experiment_overrides_repair");
   const options = both.repair.options.map((option: string) => {
@@ -438,6 +473,19 @@ test("registered code and overrides together: any change of the code is another 
     "Note: n.",
   ].map(at);
   assert.deepEqual(places, [...places].sort((a, b) => a - b));
+});
+
+test("an opened file's config and registered code go into one experiment, and its check is that code's", () => {
+  const { code, experiment } = parity.cases.find((item: any) => item.name === "own_code_overrides");
+  const baseSha256 = "ab".repeat(32);
+  const made = input({ code, baseSha256 });
+  assert.deepEqual(made.experiment.config, { base_sha256: baseSha256, overrides: [] });
+  assert.deepEqual((made.experiment.model as { code: unknown }).code, experiment.model.code);
+  assert.deepEqual(made.code, code);
+  assert.equal(needsOverridesCheck(choices({ code, baseSha256 })), true);
+  const key = (change: Partial<BuilderChoices>) => overridesCheckKey("s", "/m.yaml", input(change));
+  assert.equal(key({ code, baseSha256 }), key({ code }));
+  assert.notEqual(key({ code, baseSha256 }), key({ baseSha256 }));
 });
 
 test("the confirmation states the checked diff and the last line of the command line", () => {
