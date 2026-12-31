@@ -22,7 +22,7 @@ import {
   testServerConnection,
 } from "./local";
 import type { PipelineSpec } from "./runPlan";
-import type { DetectionReport } from "./hpc";
+import { checksPassing, type DetectionReport } from "./hpc";
 
 const field = { marginBottom: "0.75rem" } as const;
 const labelStyle = {
@@ -418,8 +418,7 @@ export function ImportPanel({
       ) : null}
       {report ? (
         <p style={{ color: "#8b949e", fontSize: "0.8rem" }}>
-          Connection test finished with {report.checks.filter((check) => check.ok).length} of{" "}
-          {report.checks.length} checks passing.
+          Connection test finished with {checksPassing(report)}.
         </p>
       ) : null}
       {rows ? <ReviewList rows={rows} /> : null}

@@ -35,6 +35,7 @@ pub mod repro;
 pub mod run_plan;
 pub mod run_predictions;
 pub mod scene_check;
+pub mod scratch_check;
 pub mod server_profiles;
 pub mod sidecar;
 pub mod slurm;

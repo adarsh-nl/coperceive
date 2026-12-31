@@ -272,9 +272,10 @@ def _cli_script(
         args = _experiment_args(case, tmp_path, args)
         # The plugin's check of config overrides reads the checkpoint's own config, which
         # the fixture's checkpoint does not have: it accepts them all over a base value of
-        # 0, as the app's fake cluster does (tests/test_config_overrides.py runs the check).
-        rows = parse(case.get("config_overrides", ""))
-        answer = Diff("config.yaml", None, tuple(DiffRow(row.path, 0, row.value) for row in rows))
+        # 0 in a config of one fixed sha256, as the app's fake cluster does
+        # (tests/test_config_overrides.py runs the check).
+        rows = tuple(DiffRow(o.path, 0, o.value) for o in parse(case.get("config_overrides", "")))
+        answer = Diff("config.yaml", "ab" * 32, rows)
         checked = mock.patch.object(experiment_commands, "config_diff", return_value=answer)
     captured = io.StringIO()
     with contextlib.redirect_stdout(captured), patched, checked as config_check, methods:
@@ -1144,6 +1145,7 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
         "experiment_preset_own_request",
         "experiment_fault_v2",
         "experiment_config_overrides",
+        "experiment_config_base_sha256",
         "experiment_fault_repair",
         "experiment_overrides_repair",
         "own_code_experiment",
@@ -1166,6 +1168,26 @@ def test_the_experiment_cases_hold_coperceives_own_fault_text_and_preset_hashes(
             assert evaluation["preset"] is not None, case["name"]
             (listed,) = [p for p in CASES["eval_presets"] if p["id"] == evaluation["preset"]["id"]]
             assert evaluation["config_sha256"] == listed["config_sha256"], case["name"]
+
+
+def test_an_experiment_for_another_config_is_refused_with_both_hashes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``config_base_refusal`` of cases.json: the experiment of
+    ``experiment_config_base_sha256`` with another ``config.base_sha256``. ``experiment
+    plan`` refuses it before it writes a script; plan_parity.rs holds the app to the same
+    words."""
+    refusal = CASES["config_base_refusal"]
+    case = json.loads(json.dumps(_case(refusal["case"])))
+    fits = case["experiment"]["config"]["base_sha256"]
+    case["experiment"]["config"]["base_sha256"] = refusal["base_sha256"]
+    with pytest.raises(SystemExit) as stopped:
+        _cli_script(case, tmp_path)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert f"config has sha256 {fits}, the experiment names" in error
+    assert f"config.base_sha256 {refusal['base_sha256']}: {refusal['error']}" in error
+    assert not list(tmp_path.rglob("*.sbatch"))
 
 
 def test_an_experiments_config_overrides_reach_both_jobs_as_one_unchanged_word(

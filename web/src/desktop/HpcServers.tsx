@@ -23,6 +23,7 @@ import { ImportPanel, SharePanel } from "./LabShare";
 import {
   applyDiscovery,
   cardVersionStatus,
+  connectionWords,
   emptyEntry,
   environmentLabel,
   formatBytes,
@@ -90,24 +91,29 @@ const secondaryButton = {
 
 function CheckRow({
   ok,
+  notChecked,
   label,
   detail,
   hint,
 }: {
   ok: boolean;
+  notChecked?: boolean;
   label: string;
   detail: string;
   hint?: string | null;
 }) {
+  const passed = ok && !notChecked;
   return (
     <div style={{ display: "flex", gap: "8px", padding: "4px 0", fontSize: "12px" }}>
-      <span aria-hidden style={{ color: ok ? "var(--ok)" : "var(--vehicle)", flex: "0 0 auto" }}>
-        {ok ? "✓" : "!"}
+      <span aria-hidden style={{ color: passed ? "var(--ok)" : "var(--vehicle)", flex: "0 0 auto" }}>
+        {passed ? "✓" : "!"}
       </span>
       <div>
         <span style={{ color: ok ? "var(--text)" : "var(--vehicle)", fontWeight: 500 }}>{label}</span>
-        <span style={{ color: "var(--text-tertiary)" }}> — {detail}</span>
-        {!ok && hint ? (
+        <span style={{ color: "var(--text-tertiary)" }}>
+          {notChecked ? " (not checked)" : ""} — {detail}
+        </span>
+        {!passed && hint ? (
           <div style={{ color: "var(--text-subtle)", marginTop: "2px" }}>{hint}</div>
         ) : null}
       </div>
@@ -527,11 +533,7 @@ export default function HpcServers() {
       </div>
       {cardReport ? (
         <div className="c-server-report" role="status">
-          {cardReport.checks
-            .filter((check) => !check.ok)
-            .map((check) => check.detail)
-            .slice(0, 2)
-            .join(" ") || "Connection works."}
+          {connectionWords(cardReport)}
         </div>
       ) : null}
       <ClusterVersionBanner
@@ -1142,6 +1144,7 @@ export default function HpcServers() {
                 <CheckRow
                   key={check.name}
                   ok={check.ok}
+                  notChecked={check.not_checked}
                   label={check.label}
                   detail={check.detail}
                   hint={check.hint}
