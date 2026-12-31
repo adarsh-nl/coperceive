@@ -13,7 +13,9 @@ per epoch, comma separated. ``--mode`` injects a fault:
 - ``cut``: end the log with half a line (no line end) after the last epoch;
 - ``carriage``: end every step line with a carriage return instead of a line end;
 - ``signal-parent``: send SIGTERM to the parent after the first step, then wait;
-- ``wait``: wait 60 s after each step, so that a test can stop it during the first wait.
+- ``wait``: wait 60 s after each step, so that a test can stop it during the first wait;
+- ``slow-stop``: as ``wait``, but on SIGTERM print a line and end only once the test has put
+  the file ``let-go`` into the run folder.
 
 It also writes ``argv.json``, ``env.json`` (the names of its environment variables) and
 ``data.json`` (the entries of the training folder and whether each is a link) into the run
@@ -30,11 +32,26 @@ import signal
 import sys
 import time
 from pathlib import Path
+from types import FrameType
 
 
 def _settings(path: Path) -> dict[str, str]:
     pairs = (line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if line)
     return {key.strip(): value.strip() for key, value in pairs}
+
+
+def _end_slowly(run_dir: Path) -> None:
+    """On SIGTERM: say so in the log, wait for the file ``let-go``, then end by that signal."""
+
+    def stop(signum: int, _frame: FrameType | None) -> None:
+        os.write(1, b"fake trainer: stopping\n")
+        deadline = time.monotonic() + 60
+        while not (run_dir / "let-go").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 def main() -> int:
@@ -58,6 +75,8 @@ def main() -> int:
     if args.mode == "refuse":
         print("fake trainer: refusing as asked", flush=True)
         return 2
+    if args.mode == "slow-stop":
+        _end_slowly(run_dir)
     settings = _settings(Path(args.config))
     iterations = int(settings.get("iterations", "3"))
     scores = [text for text in settings.get("scores", "").split(",") if text]
@@ -82,7 +101,7 @@ def main() -> int:
             if args.mode == "signal-parent":
                 os.kill(os.getppid(), signal.SIGTERM)
                 time.sleep(60)
-            if args.mode == "wait":
+            if args.mode in ("wait", "slow-stop"):
                 time.sleep(60)
         (run_dir / f"ckpt-{epoch}.bin").write_bytes(b"x" * (10 * epoch))
         score = scores[epoch - 1] if epoch <= len(scores) else None

@@ -111,9 +111,11 @@ from coperceive.models.train import (
     EXIT_STOPPED,
     LOG_FILE,
     TrainError,
+    TrainReport,
     TrainRequest,
     check_request,
     check_run_folder,
+    noted_stops,
     plan_train_sbatch,
     run_training,
     write_train_plan,
@@ -1427,12 +1429,19 @@ def _train(args: argparse.Namespace) -> None:
     log = run_dir / LOG_FILE
     print(f"run folder {run_dir}")
     print(f"log {log}", flush=True)
-    report = run_training(manifest, spec, request, parent_env=dict(os.environ))
+    with noted_stops() as asked:
+        report = run_training(manifest, spec, request, parent_env=dict(os.environ), asked=asked)
+        _end_training(report, log)
+
+
+def _end_training(report: TrainReport, log: Path) -> None:
+    """Print how the training ended and leave with the exit code for it."""
     code, count = report.exit_code, len(report.checkpoints)
     ended = f"exit {code}" if code >= 0 else f"ended by signal {_signal_name(code)}"
     print(
         f"training {ended}: {report.points} curve point{'' if report.points == 1 else 's'}, "
-        f"{count} checkpoint{'' if count == 1 else 's'}"
+        f"{count} checkpoint{'' if count == 1 else 's'}",
+        flush=True,  # a job at its time limit can be killed before this process has ended
     )
     if report.stopped:
         print(

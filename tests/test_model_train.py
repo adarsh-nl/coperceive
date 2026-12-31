@@ -9,16 +9,25 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shlex
+import signal
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from types import FrameType
 from typing import Any, cast
 
 import pytest
 import yaml
 from coperceive.cli import main
-from coperceive.models.curve import CURVE_FILE, CurveFollower, read_curve
+from coperceive.models.curve import (
+    CURVE_FILE,
+    Checkpoint,
+    CurveFollower,
+    list_checkpoints,
+    read_curve,
+)
 from coperceive.models.spec import ModelSpecError, load_manifest, parse_manifest, select_model
 from coperceive.models.train import (
     TrainError,
@@ -613,6 +622,83 @@ def test_a_term_signal_stops_the_training_and_exits_4(
     assert (run_dir / "train.log").read_text(encoding="utf-8").count("step epoch=") == 1
     keys = [(p.epoch, p.iteration) for p in read_curve(run_dir / "curves.jsonl").points]
     assert keys == [(1, 1)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "ended"),
+    [
+        ("", 0, "training exit 0: 8 curve points, 2 checkpoints"),
+        ("kill-self", 4, "training ended by signal SIGKILL: 1 curve point, 0 checkpoints"),
+    ],
+)
+def test_a_stop_just_after_the_training_ended_does_not_hide_a_finished_one(
+    inputs: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    status: int,
+    ended: str,
+) -> None:
+    """TERM comes after the training process has ended and before the command has looked. A
+    training that ended with 0 is finished; one that a signal ended was stopped, because a
+    scheduler can signal the training process itself too."""
+    real_popen = subprocess.Popen
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        process: Any = real_popen(*args, **kwargs)
+        if kwargs.get("start_new_session"):  # the training
+            process.wait(timeout=30)
+            os.kill(os.getpid(), signal.SIGTERM)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    code: object = 0
+    try:
+        main(_cli(inputs, "--epochs", "2", *(["--option", f"mode={mode}"] if mode else [])))
+    except SystemExit as exc:
+        code = exc.code
+    captured = capsys.readouterr()
+    assert code == status and ended in captured.out
+    assert ("Training was stopped before it ended." in captured.err) == (status == 4)
+
+
+def test_a_second_stop_cannot_cut_off_the_closing_lines(
+    inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """TERM comes again when the training has already ended: once while its checkpoints are
+    listed, once while the first closing line is made. Neither may reach what this process
+    does with a TERM outside the command (by default it would end it there); this test puts
+    a handler of its own in that place and finds it back afterwards."""
+    sent: list[str] = []
+    reached: list[int] = []
+
+    def own(signum: int, _frame: FrameType | None) -> None:
+        reached.append(signum)
+
+    def listing(run_dir: Path, template: str) -> list[Checkpoint]:
+        sent.append("listing")
+        os.kill(os.getpid(), signal.SIGTERM)
+        return list_checkpoints(run_dir, template)
+
+    def name(code: int) -> str:
+        sent.append("closing line")
+        os.kill(os.getpid(), signal.SIGTERM)
+        return signal.Signals(-code).name
+
+    monkeypatch.setattr("coperceive.models.train.list_checkpoints", listing)
+    monkeypatch.setattr("coperceive.models.commands._signal_name", name)
+    before = signal.signal(signal.SIGTERM, own)
+    try:
+        with pytest.raises(SystemExit) as caught:
+            main(_cli(inputs, "--epochs", "2", "--option", "mode=signal-parent"))
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert (sent, reached) == (["listing", "closing line"], [])
+    assert caught.value.code == 4 and after is own
+    captured = capsys.readouterr()
+    assert "training ended by signal SIGTERM: 1 curve point, 0 checkpoints" in captured.out
+    assert "Training was stopped before it ended." in captured.err
 
 
 def test_the_child_gets_no_secret_and_only_the_allow_listed_environment(

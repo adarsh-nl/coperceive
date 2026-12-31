@@ -6,6 +6,7 @@ machine with the fake trainer. Nothing here calls a scheduler."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -15,6 +16,8 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -544,3 +547,131 @@ def test_a_term_to_the_whole_job_ends_it_with_the_stopped_status(tmp_path: Path)
     assert log.read_text(encoding="utf-8").count("step epoch=") == 1
     assert not list((paths["out"] / "t1").glob("ckpt-*.bin"))
     assert not (tmp_path / "scratch" / "42").exists()
+
+
+@dataclass(frozen=True)
+class _Job:
+    """An emitted job script that ``bash`` runs in a session of its own, and its files."""
+
+    process: subprocess.Popen[bytes]
+    run_dir: Path
+    scratch: Path
+    out: Path
+    err: Path
+
+    def wait_for(self, path: Path, text: str, count: int = 1) -> None:
+        deadline = time.monotonic() + 30
+        while True:
+            # Asked before the file is read: a job may write the text and end in between.
+            ended = self.process.poll() is not None
+            if _read(path).count(text) >= count:
+                return
+            assert not ended, (_read(self.out), _read(self.err))
+            assert time.monotonic() < deadline, f"no {text!r} in {path}: {_read(self.err)}"
+            time.sleep(0.05)
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+@contextlib.contextmanager
+def _running(tmp_path: Path, mode: str) -> Iterator[_Job]:
+    """The job of a training in ``mode`` whose first step is in its log."""
+    tmp_path = tmp_path.resolve()
+    paths = _inputs(tmp_path / "in")
+    plan = _plan(
+        tmp_path,
+        _request(paths, epochs=2, options={"mode": mode}),
+        python=_launcher(tmp_path),
+        scratch_template=f"{tmp_path}/scratch/$SLURM_JOB_ID",
+        repo_root=REPO,
+    )
+    path = write_train_plan(plan, paths["out"], "t1")
+    out, err = tmp_path / "job.out", tmp_path / "job.err"
+    # A shell cannot trap an INT that was ignored when it started, and tests started in the
+    # background of a script have it ignored: the job starts with the usual handling.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with out.open("wb") as stdout, err.open("wb") as stderr:
+            process = subprocess.Popen(
+                ["bash", str(path)],
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                env=_job_env(),
+                start_new_session=True,
+            )
+    finally:
+        signal.signal(signal.SIGINT, before)
+    job = _Job(process, paths["out"] / "t1", tmp_path / "scratch" / "42", out, err)
+    try:
+        job.wait_for(job.run_dir / "train.log", "step epoch=1 ")
+        yield job
+    finally:
+        if process.poll() is None:
+            # To model train itself as well: it ends the trainer, which has its own session.
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def _assert_stopped(job: _Job, status: int, *, stops: int) -> None:
+    """The job ended with 4 and all four closing lines, one of them once per stop."""
+    out, err = _read(job.out), _read(job.err)
+    assert status == 4, (out, err)
+    assert out.splitlines()[-2:] == [
+        "training ended by signal SIGTERM: 1 curve point, 0 checkpoints",
+        "model train exit 4",
+    ]
+    assert err.count("stop requested: waiting for model train to end") == stops
+    assert err.count("Training was stopped before it ended.") == 1
+    assert _read(job.run_dir / "train.log").count("step epoch=") == 1
+    assert not job.scratch.exists()
+
+
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_sent_to_the_jobs_shell_alone_ends_the_training(
+    tmp_path: Path, sent: signal.Signals
+) -> None:
+    """A scheduler may signal the batch shell and nothing else at the time limit. The shell
+    passes the stop on, so the job ends with 4 long before the trainer would end by itself
+    (it waits 60 s after each of its four steps)."""
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    with _running(tmp_path, "wait") as job:
+        os.kill(job.process.pid, sent)
+        status = job.process.wait(timeout=25)
+    _assert_stopped(job, status, stops=1)
+
+
+def test_a_second_stop_while_the_training_ends_changes_nothing(tmp_path: Path) -> None:
+    """A cancel after the time limit, or a site that signals twice: the second TERM reaches
+    the shell, and through it model train, while both wait for the training to end."""
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    with _running(tmp_path, "slow-stop") as job:
+        os.kill(job.process.pid, signal.SIGTERM)
+        job.wait_for(job.run_dir / "train.log", "fake trainer: stopping")
+        os.kill(job.process.pid, signal.SIGTERM)
+        # The trap prints this line after it has passed the signal on.
+        job.wait_for(job.err, "stop requested: waiting for model train to end", count=2)
+        (job.run_dir / "let-go").touch()
+        status = job.process.wait(timeout=25)
+    _assert_stopped(job, status, stops=2)
+
+
+def test_a_failed_training_ends_the_job_with_3(tmp_path: Path) -> None:
+    """Without a stop the job has the exit status of model train, as before."""
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    with _running(tmp_path, "fail") as job:
+        status = job.process.wait(timeout=25)
+    out, err = _read(job.out), _read(job.err)
+    assert status == 3, (out, err)
+    assert out.splitlines()[-1] == "model train exit 3"
+    assert "stop requested" not in err and "exit code 7" in err
+    assert not job.scratch.exists()
