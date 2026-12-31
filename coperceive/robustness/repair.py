@@ -212,18 +212,25 @@ def repair_names() -> tuple[str, ...]:
 
 def listed_repairs() -> list[dict[str, object]]:
     """Every name ``--repair`` accepts, in name order, for the fault studio's model list. A
-    built-in method comes with its version and what it reads from a frame; a package's
-    method by name only, with ``None`` for both, because listing never imports a package."""
+    built-in method comes with its version, what it reads from a frame and the options a run
+    records when none is given; a package's method by name only, with ``None`` for the rest,
+    because listing never imports a package."""
     rows: list[dict[str, object]] = []
     for name in repair_names():
         builtin = _BUILTIN.get(name)
         if builtin is None:
-            rows.append({"name": name, "source": "package", "version": None, "modalities": None})
+            row: dict[str, object] = {"name": name, "source": "package"}
+            rows.append({**row, "version": None, "modalities": None, "options": None})
             continue
         method = builtin()
-        modalities = list(method.modalities)
         rows.append(
-            {"name": name, "source": "builtin", "version": method.version, "modalities": modalities}
+            {
+                "name": name,
+                "source": "builtin",
+                "version": method.version,
+                "modalities": list(method.modalities),
+                "options": method.check_options({}),
+            }
         )
     return rows
 

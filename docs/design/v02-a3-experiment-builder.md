@@ -434,7 +434,7 @@ Written on `7c45615`, which contains a3e2 and a3f.
   experiment): the words stand in the order `plan_sbatch` writes them, the overrides as the
   last `--option`, then the fault spec, then the repair. A repair is no part of the check, so
   adding or changing one does not make a passed check stale. The job spec holds both, the
-  repair since A1e ([section 12 of the fault studio's note](v02-b1-fault-studio.md)).
+  repair since A1e ([section 13 of the fault studio's note](v02-b1-fault-studio.md)).
   The CLI's form is `coperceive model run --slurm --evaluate`, which checks the form of
   the overrides text only; the app still asks for the check against the checkpoint's config.
   The case `experiment_overrides_repair` holds both sides to this, and is run again from
@@ -487,7 +487,9 @@ Written on `7c45615`, which contains a3e2 and a3f.
 - **When the named config stays.** On an edit of a row: the overrides still come from that
   file, and an override that changes one value is still written for that config. On another
   model, checkpoint or server: that is the case the hash is for. It goes with the last row,
-  with another file, and with "Allow any config". The step states this beside the hash.
+  with another file, and with "Allow any config". The step states this beside the hash. A
+  request of the fault studio lets it go too, and its banner says so
+  ([the fault studio's section 12](v02-b1-fault-studio.md)).
 - **When the check is stale.** Its words are the command's, which the hash is no part of, so
   a passed check stays one of the same config; the shell compares the hash at every plan.
   The page says at once when the check found another config, but does not block: the refusal

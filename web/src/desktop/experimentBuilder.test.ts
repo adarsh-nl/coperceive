@@ -265,6 +265,16 @@ test("the confirmation says in words what a repair does, and names the capsule o
   assert.ok(bare.includes("Repair: m corrects the faulted poses before the model sees them, with its default options."));
 });
 
+test("faults that name agents warn before a job over several scenes", () => {
+  const named: string = parity.cases.find((item: any) => item.name === "experiment_fault_v2").perturbation;
+  const warned = (overrides: Partial<BuilderChoices>) =>
+    confirmationFacts(choices(overrides), []).some((fact) => fact.includes("(-rsu 'a' $HOME `id`)") && fact.includes("refuses the whole job"));
+  assert.equal(warned({ faultText: named }), true);
+  assert.equal(warned({ faultText: named, sceneIds: ["s1"] }), false);
+  assert.equal(warned({ faultText: "latency_ms=100,seed=0" }), false);
+  assert.equal(warned({}), false);
+});
+
 test("missing choices are refused, each with what to do", () => {
   const none = experimentInput(choices({ sceneIds: [] }));
   assert.deepEqual(none, { error: "Choose at least one prepared scene for the experiment." });

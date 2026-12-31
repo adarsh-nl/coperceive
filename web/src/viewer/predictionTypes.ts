@@ -22,6 +22,25 @@ export type RunMeta = {
   sources: Record<string, string>;
   notes?: string;
   provenance?: {
+    /** The model plugin's name and the model's key, as `model run` was given them. */
+    plugin?: string;
+    model?: string;
+    /** "complete", or "partial" with why the run stopped in `reason`. */
+    status?: string;
+    reason?: string | null;
+    /** The method that corrected the faulted poses, with every option it used. */
+    repair?: { name: string; version: string; options: Record<string, string> } | null;
+    checkpoint?: { md5?: string } | null;
+    /** Every model option the run used (`--option` and the manifest's defaults). */
+    options?: Record<string, unknown>;
+    /** The ids given with `--agents`; null without it, absent when not known. */
+    agents?: string[] | null;
+    /** Which of the sources the model's manifest lists was run (`--source`); absent when not known. */
+    source?: string;
+    /** Finished scenes an earlier command made with other settings than recorded here; absent for none. */
+    scenes_with_other_settings?: string[];
+    /** The commit of the model's code, when it came from the folder option `code_dir` names. */
+    code_commit?: string | null;
     /**
      * The fault spec the run applied. Version 1: eight flat fields. Version 2 adds `format`,
      * `format_version` and `agents`, an object of per-agent faults (see perturbationSummary).
