@@ -17,7 +17,7 @@ test("each global section resets to the Rust state defaults (impl Default for Ap
     viewer_point_size: 2,
     default_viewpoint: null,
     theme_choice: "system",
-    annotation_editing: false,
+    annotation_editing: true,
     feature_maps: false,
     fault_studio: false,
   });

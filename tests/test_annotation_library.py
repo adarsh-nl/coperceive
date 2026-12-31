@@ -25,6 +25,7 @@ from coperceive.model import Scene
 from coperceive.patches import library
 from coperceive.patches.files import append_entry, create_patch
 from coperceive.patches.library import library_basis, library_scene
+from coperceive.patches.queue import library_queue
 from coperceive.remote_view.scenes import DiskCache, RemoteScenes
 from coperceive.store import read_scene, write_scene
 from fastapi.testclient import TestClient
@@ -193,6 +194,59 @@ def test_the_basis_changes_with_what_the_numbers_depend_on_and_with_nothing_else
     assert basis() == second
     (folder / "COMPLETE.json").write_text('{"adapter": "generic"}\n', encoding="utf-8")
     assert changed(second, basis()) == ["scene"]
+
+
+@pytest.mark.parametrize("named", ["../../outside", "..", "a/../../../outside", "{outside}"])
+def test_the_basis_never_looks_outside_the_folder_of_the_patches(
+    tmp_path: Path, named: str
+) -> None:
+    """The scene id comes from the manifest, so it can be anything. The row says that the id is
+    unsafe, in the command's words, whether or not the place it leads to exists."""
+    root, outside = tmp_path / "scenes", tmp_path / "outside"
+    outside.mkdir()
+    _store(root, disagreement_scene())
+    folder = root / SCENE
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest["scene_id"] = named.format(outside=outside)
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    refused = library_scene(root, folder, LIMITS, "review-1")["error"]
+    # Every folder on the way that such an id takes from the folder of the patches.
+    (root / "annotation-patches" / "a").mkdir(parents=True)
+    places = [outside / "review-1.json", tmp_path / "review-1.json", root / "review-1.json"]
+    before = library_basis(root, folder, LIMITS, "review-1")
+    for place in places:
+        place.write_text("{}", encoding="utf-8")
+    assert library_basis(root, folder, LIMITS, "review-1") == before
+    row = library_scene(root, folder, LIMITS, "review-1")
+    assert "unsafe scene id" in str(refused) and row["error"] == refused
+    assert (row["basis"], row["score"], row["patch_id"]) == (before, None, None)
+    command = library_queue(root, [folder], LIMITS, patch_id="review-1")
+    assert command["unreadable"] == [{"directory": SCENE, "error": refused}]
+    assert (command["scenes"], command["scenes_with_patch"]) == ([], 0)
+
+
+@pytest.mark.parametrize("linked", ["folder", "scene", "file", "loop"])
+def test_the_basis_follows_no_link_in_place_of_a_patch(tmp_path: Path, linked: str) -> None:
+    """What a link leads to is not looked at, also when it leads to itself."""
+    root, outside = tmp_path / "scenes", tmp_path / "outside"
+    _store(root, disagreement_scene())
+    kept_in = root / "annotation-patches"
+    target = (outside / SCENE if linked == "folder" else outside) / "review-1.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("{}", encoding="utf-8")
+    if linked == "loop":
+        kept_in.symlink_to(kept_in, target_is_directory=True)
+    elif linked == "folder":
+        kept_in.symlink_to(outside, target_is_directory=True)
+    elif linked == "scene":
+        kept_in.mkdir()
+        (kept_in / SCENE).symlink_to(outside, target_is_directory=True)
+    else:
+        (kept_in / SCENE).mkdir(parents=True)
+        (kept_in / SCENE / "review-1.json").symlink_to(target)
+    before = library_basis(root, root / SCENE, LIMITS, "review-1")
+    target.write_text("{} ", encoding="utf-8")
+    assert library_basis(root, root / SCENE, LIMITS, "review-1") == before
 
 
 def test_a_change_while_a_scene_is_read_makes_its_row_out_of_date(

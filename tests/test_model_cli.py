@@ -9,6 +9,8 @@ from importlib import metadata
 from pathlib import Path
 
 import pytest
+from coperceive.adapters.ingest import manifest_sha256
+from coperceive.adapters.registry import resolve_adapter
 from coperceive.cli import main
 from coperceive.evaluation.predictions import read_run_meta
 from coperceive.models import registry
@@ -326,6 +328,26 @@ def test_existing_run_needs_force(
     assert "use --force" in capsys.readouterr().err
     main(_run_args(scenes, out, "r1", "--force"))
     assert "1 cached" in capsys.readouterr().out
+
+
+def test_a_run_on_scenes_prepared_with_earlier_rules_says_so(
+    scenes: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = {"adapter": "opv2v", "manifest_sha256": "0" * 64}
+    (scenes / "coop" / "COMPLETE.json").write_text(json.dumps(marker), encoding="utf-8")
+    out = tmp_path / "predictions"
+    main(_run_args(scenes, out))
+    captured = capsys.readouterr()
+    assert "scene coop: 7 frames, 0 cached, 10 boxes" in captured.out  # the run is made
+    (line,) = [line for line in captured.err.splitlines() if "conversion rules" in line]
+    assert line.startswith("warning: scenes of this run were prepared with other conversion rules")
+    assert "LiDAR intensity 0 for every point" in line and "a new --run-id" in line
+
+    current = manifest_sha256(resolve_adapter("opv2v"))
+    marker["manifest_sha256"] = str(current)
+    (scenes / "coop" / "COMPLETE.json").write_text(json.dumps(marker), encoding="utf-8")
+    main(_run_args(scenes, out, "r2"))
+    assert "conversion rules" not in capsys.readouterr().err
 
 
 def test_unknown_plugin_lists_known(

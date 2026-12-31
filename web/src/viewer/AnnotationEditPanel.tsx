@@ -36,6 +36,7 @@ import AnnotationSuggestPanel from "./AnnotationSuggestPanel";
 import type { FrameSource } from "./cache";
 import { boxName, isRefused, lateText, outdatedText, typedLeft, typedText, type Form, type Typed, type Wanted } from "./cardHandover";
 import { toPick, type PickRecord } from "./inspect";
+import LabelExportPanel from "./LabelExportPanel";
 import { noPatchText } from "./libraryRanking";
 import type { RunInfo } from "./predictionTypes";
 import type { SceneLibrary } from "./sceneLibrary";
@@ -138,17 +139,21 @@ function BoxInputs<F extends BoxFields>({
 }
 
 /**
- * Edit boxes (Settings → Viewer → Edit boxes (preview)): open or start an annotation patch
- * of the scene, change the selected box's centre, size, yaw or class, add or delete a box, go
- * through where the agents disagree, copy a box to the other agents, fill a track between
- * keyframes, accept boxes a run predicted, undo and redo, and read the patch's history. Every
- * change is one step that the app's server appends to the patch file for the log the viewer last
- * read; the scene and the dataset are never changed.
+ * Edit boxes (Settings → Viewer → Edit boxes): once shown, rank the library's scenes by how much
+ * the agents disagree and open one, open or start an annotation patch of the scene, change the
+ * selected box's centre, size, yaw or class, add or delete a box, go through where the agents
+ * disagree, copy a box to the other agents, fill a track between keyframes, accept boxes a run
+ * predicted, export the labels, undo and redo, and read the patch's history. The card starts
+ * closed and asks the server for nothing until it is shown. Every change is one step that the
+ * app's server appends to the patch file for the log the viewer last read; the scene and the
+ * dataset are never changed.
  */
 export default function AnnotationEditPanel(props: Props) {
   const { sceneId, library, scenes, frame, agents, times, names, runs, runNote, shownRun, pick, token, onPick: pickInViewer, onSource, onPause, onJump, playheadUs } = props;
   const { ranking, handover } = library;
   const notices = useSyncExternalStore(handover.subscribe, handover.notices);
+  // The card of the next scene is shown or closed as this one is.
+  const shown = useSyncExternalStore(handover.subscribe, handover.isShown);
   // False once the scene was left: an answer that comes later must not touch the next one.
   const alive = useRef(false);
   const onPick = useCallback(
@@ -199,6 +204,7 @@ export default function AnnotationEditPanel(props: Props) {
   const list: ListLoad = answered && answered.n === asked ? answered.load : { state: "loading" };
 
   useEffect(() => {
+    if (!shown) return;
     let active = true;
     void listPatches(sceneId, token).then((answer) => {
       if (!active) return;
@@ -208,7 +214,7 @@ export default function AnnotationEditPanel(props: Props) {
     return () => {
       active = false;
     };
-  }, [sceneId, token, asked]);
+  }, [shown, sceneId, token, asked]);
 
   // The 3D view shows the open patch's boxes; a new log length is a new revision of them.
   const openId = open?.patch_id ?? null;
@@ -555,8 +561,8 @@ export default function AnnotationEditPanel(props: Props) {
     setLacking(made && box && agentId !== null ? { pick: made, key: editKeyText(box), agentId } : null);
   };
 
-  let body: ReactNode;
-  if (!open) {
+  let body: ReactNode = null;
+  if (shown && !open) {
     body = (
       <>
         {list.state === "loading" ? <p className="muted">Reading the scene's patches…</p> : null}
@@ -601,7 +607,7 @@ export default function AnnotationEditPanel(props: Props) {
         ) : null}
       </>
     );
-  } else {
+  } else if (open) {
     const undoText = stepText(open, "undo");
     const redoText = stepText(open, "redo");
     const fieldsReady = selected && fields && frame && !identicalRow(frame, selected);
@@ -769,6 +775,7 @@ export default function AnnotationEditPanel(props: Props) {
           onBehind={readAgain}
           onError={onError}
         />
+        <LabelExportPanel sceneId={sceneId} open={open} names={names} token={token} busy={busy} />
         <h4 className="edit-history-head">History</h4>
         {lines.length === 0 ? <p className="muted">The patch has no entries yet.</p> : null}
         {/* A stop of its own for Tab: a long history scrolls and holds no control. */}
@@ -810,7 +817,21 @@ export default function AnnotationEditPanel(props: Props) {
           >
             Close patch
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="link side-card-action"
+            aria-expanded={shown}
+            onClick={() => {
+              setMessage(null);
+              handover.show(!shown);
+              // Nothing looked after the list of scenes while the card was closed.
+              if (!shown && ranking.snapshot().shown) void ranking.check(token);
+            }}
+          >
+            {shown ? "Hide" : "Show"}
+          </button>
+        )}
       </h3>
       <div role="status">
         {message ? (
@@ -836,16 +857,18 @@ export default function AnnotationEditPanel(props: Props) {
           Dismiss what was said about another scene
         </button>
       ) : null}
-      <AnnotationLibraryPanel
-        ranking={ranking}
-        sceneId={sceneId}
-        scenes={scenes}
-        openId={openId}
-        unavailable={list.state === "ready" && !list.list.available}
-        busy={busy}
-        token={token}
-        onOpen={openScene}
-      />
+      {shown || open ? (
+        <AnnotationLibraryPanel
+          ranking={ranking}
+          sceneId={sceneId}
+          scenes={scenes}
+          openId={openId}
+          unavailable={list.state === "ready" && !list.list.available}
+          busy={busy}
+          token={token}
+          onOpen={openScene}
+        />
+      ) : null}
       {body}
     </section>
   );

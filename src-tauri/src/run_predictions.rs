@@ -40,7 +40,16 @@ use crate::ssh::{shell_quote, SshTarget};
 /// else under the run directory is copied; the feature maps of a run made with
 /// `--capture-features` stay on the cluster.
 pub const RUN_FILE: &str = "run.json";
-pub const RUN_FILES: [&str; 2] = [RUN_FILE, "perturbation.json"];
+/// The files copied from the run folder itself. The last two are documents a user writes there
+/// with a command: the agent contribution report (`coperceive/contributionview.py`
+/// `CONTRIBUTION_FILE`) and the capsule (`coperceive/repro/run_capsule.py` `CAPSULE_FILE`). The
+/// viewer's server checks each before it shows any of it.
+pub const RUN_FILES: [&str; 4] = [
+    RUN_FILE,
+    "perturbation.json",
+    "contribution.json",
+    "capsule.json",
+];
 pub const SCENE_FILES: [&str; 5] = [
     "boxes.parquet",
     "metrics.json",
@@ -65,7 +74,7 @@ const COPY_SCRIPT: &str = "# coperceive-predictions-copy
 cd -- \"$1\" 2>/dev/null || { echo \"no prediction store at $1\" >&2; exit 3; }
 [ -d \"$2\" ] || { echo \"no run directory $2 in $1\" >&2; exit 3; }
 [ -f \"$2/run.json\" ] || { echo \"no run.json in $1/$2\" >&2; exit 4; }
-for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json \"$2\"/*/transmitted.json; do
+for f in \"$2/run.json\" \"$2/perturbation.json\" \"$2/contribution.json\" \"$2/capsule.json\" \"$2\"/*/boxes.parquet \"$2\"/*/metrics.json \"$2\"/*/matches.parquet \"$2\"/*/outcomes.json \"$2\"/*/transmitted.json; do
   [ -f \"$f\" ] || continue
   n=$(wc -c < \"$f\" | tr -d ' ')
   printf 'F %s %s\\n' \"$n\" \"$f\"
@@ -827,6 +836,56 @@ mod tests {
             assert!(COPY_SCRIPT.contains(&format!("\"$2\"/*/{name}")), "{name}");
         }
         let _ = std::fs::remove_dir_all(&store);
+    }
+
+    /// Runs the "remote" command in this computer's shell, as sshd would on the cluster.
+    #[cfg(unix)]
+    struct LocalShell;
+
+    #[cfg(unix)]
+    impl BulkRunner for LocalShell {
+        fn run_bytes(&self, remote_cmd: &str, timeout: Duration, limit: usize) -> Result<BulkOutput, String> {
+            run_bytes_local("sh", &["-c".to_string(), remote_cmd.to_string()], timeout, limit)
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_report_and_the_capsule_beside_the_cluster_run_come_with_it_and_replace_local_ones() {
+        let store = scratch("documents-store");
+        let local = scratch("documents-local");
+        let (run, copy) = (store.join(RUN), local.join(RUN));
+        std::fs::create_dir_all(run.join("hand")).unwrap();
+        std::fs::write(run.join("run.json"), b"{}").unwrap();
+        std::fs::write(run.join("hand/boxes.parquet"), b"PAR1").unwrap();
+        // Read from the run folder only; the report's table export is read nowhere.
+        std::fs::write(run.join("hand/contribution.json"), b"not copied").unwrap();
+        std::fs::write(run.join("contribution.csv"), b"not copied").unwrap();
+        let documents = ["contribution.json", "capsule.json"];
+        std::fs::create_dir_all(&copy).unwrap();
+        for name in documents {
+            std::fs::write(run.join(name), format!("cluster {name}\n")).unwrap();
+            std::fs::write(copy.join(name), b"written on this computer").unwrap();
+        }
+        // A leave-one-out run that the user copied beside it by hand.
+        let other = local.join("clean-without-car-2/run.json");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, b"{}").unwrap();
+        let open = || copy_run(&LocalShell, &store.to_string_lossy(), RUN, &local).unwrap();
+        assert_eq!(open(), ["hand"]);
+        for name in documents {
+            let read = std::fs::read_to_string(copy.join(name)).unwrap_or_default();
+            assert_eq!(read, format!("cluster {name}\n"));
+            std::fs::remove_file(run.join(name)).unwrap();
+        }
+        assert!(!copy.join("hand/contribution.json").exists());
+        assert!(!copy.join("contribution.csv").exists());
+        // The folder is a copy of the cluster's: what the cluster no longer has goes here too.
+        open();
+        assert!(documents.iter().all(|name| !copy.join(name).exists()));
+        assert!(other.is_file(), "another run's folder is left alone");
+        let _ = std::fs::remove_dir_all(&store);
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     #[test]

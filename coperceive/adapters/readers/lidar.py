@@ -11,11 +11,13 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from coperceive.adapters.prefetch import read_bytes
+from coperceive.adapters.readers.registry import COLOUR_CHANNELS
 from coperceive.errors import CoperceiveError
 
 _PLY_TYPES: dict[str, str] = {
@@ -105,8 +107,12 @@ def read_pcd(
     *,
     fields: Mapping[str, str],
     intensity_fill: float | None = None,
+    intensity_channel: tuple[str, str] | None = None,
 ) -> tuple[int, bytes]:
-    """PCD 0.7 with ``DATA ascii`` or ``DATA binary``."""
+    """PCD 0.7 with ``DATA ascii`` or ``DATA binary``.
+
+    ``intensity_channel`` is a packed colour field and one of its channels, for example
+    ``("rgb", "red")``: the intensity is that channel divided by 255."""
     data = read_bytes(path)
     names: list[str] = []
     sizes: list[int] = []
@@ -144,8 +150,13 @@ def read_pcd(
         counts = [1] * len(names)
     if any(c != 1 for c in counts):
         raise LidarError(f"{path}: COUNT other than 1 is not supported")
+    colour, channel = intensity_channel or ("", "")
+    colour_type = _colour_type(colour, names, kinds, sizes, path) if colour else ""
+    intensity: float | npt.NDArray[np.float64] | None = intensity_fill
     if mode == "ascii":
         columns = _ascii_columns(data[offset:].decode("utf-8"), points, names)
+        if colour:
+            intensity = _channel(_stored(columns[colour], colour_type, colour, path), channel)
     elif mode == "binary":
         dtype = np.dtype(
             [
@@ -154,10 +165,14 @@ def read_pcd(
             ]
         )
         rows = np.frombuffer(data, dtype=dtype, count=points, offset=offset)  # pyright: ignore[reportUnknownMemberType]
-        columns = {name: rows[name].astype(np.float64) for name in names}
+        # The colour keeps the bytes of the file: as a number, an opaque rgba can be a NaN,
+        # and a detour through float64 changes its bits.
+        columns = {name: rows[name].astype(np.float64) for name in names if name != colour}
+        if colour:
+            intensity = _channel(np.ascontiguousarray(rows[colour]), channel)
     else:
         raise LidarError(f"{path}: DATA {mode!r} is not supported")
-    return _pack(columns, fields, intensity_fill, points, path, what="field")
+    return _pack(columns, fields, intensity, points, path, what="field")
 
 
 def read_bin_f32(
@@ -205,10 +220,54 @@ def _ascii_columns(text: str, count: int, names: list[str]) -> dict[str, npt.NDA
     return {name: grid[:, index] for index, name in enumerate(names)}
 
 
+def _colour_type(
+    name: str, names: list[str], kinds: list[str], sizes: list[int], path: Path
+) -> str:
+    """The numpy type of the packed colour field ``name``: four bytes, by the header."""
+    if name not in names:
+        raise LidarError(
+            f"{path}: no field {name!r} to take the intensity from; the file has "
+            f"{' '.join(names)}. Use the dataset's original point files, or a copy of the "
+            "adapter manifest whose lidar intensity is a fill with a reason"
+        )
+    index = names.index(name)
+    kind = kinds[index] if index < len(kinds) else "?"
+    size = sizes[index] if index < len(sizes) else 0
+    if size != 4 or kind not in ("F", "I", "U"):
+        raise LidarError(
+            f"{path}: field {name!r} has TYPE {kind} and SIZE {size}; a packed colour has "
+            "TYPE F, U or I and SIZE 4. If the file holds the intensity in a field of its "
+            "own, name that field in the manifest's lidar fields"
+        )
+    return _pcd_type(kind, size, path)
+
+
+def _stored(column: npt.NDArray[np.float64], kind: str, name: str, path: Path) -> npt.NDArray[Any]:
+    """The values of an ASCII column as the header's type stores them in four bytes."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        stored = column.astype(np.dtype(f"<{kind}"))
+    exact: npt.NDArray[np.bool_] = (
+        np.isfinite(stored) if kind == "f4" else stored.astype(np.float64) == column
+    )
+    if not exact.all():
+        raise LidarError(
+            f"{path}: field {name!r} holds a value that is not a packed colour of its TYPE "
+            "in the header. Use the dataset's original point files"
+        )
+    return stored
+
+
+def _channel(stored: npt.NDArray[Any], channel: str) -> npt.NDArray[np.float64]:
+    """One channel, 0 to 1, of colours packed as ``0xAARRGGBB`` in four bytes each."""
+    bits = stored.view(np.uint32)
+    shift = 8 * (2 - COLOUR_CHANNELS.index(channel))
+    return ((bits >> shift) & 255).astype(np.float64) / 255.0
+
+
 def _pack(
     by_name: Mapping[str, npt.NDArray[np.float64]],
     fields: Mapping[str, str],
-    intensity_fill: float | None,
+    intensity_fill: float | npt.NDArray[np.float64] | None,
     count: int,
     path: Path,
     *,

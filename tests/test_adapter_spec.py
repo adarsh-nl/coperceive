@@ -118,6 +118,57 @@ def test_zero_fill_needs_a_reason(tmp_path: Path) -> None:
         load_manifest(_write(tmp_path, payload))
 
 
+def _lidar_payload(**lidar: object) -> dict[str, object]:
+    """The OPV2V manifest with other lidar keys; a key given as None is left out."""
+    payload = yaml.safe_load(builtin_manifest_path("opv2v").read_text(encoding="utf-8"))
+    stream = {**payload["streams"]["lidar"], **lidar}
+    payload["streams"]["lidar"] = {key: value for key, value in stream.items() if value is not None}
+    return payload
+
+
+def test_the_intensity_can_be_one_channel_of_a_packed_colour(tmp_path: Path) -> None:
+    for name in ("opv2v", "v2v4real", "v2xset"):
+        lidar = load_manifest(builtin_manifest_path(name)).streams.lidar
+        assert lidar is not None
+        assert lidar.intensity_channel == ("rgb", "red")
+        assert lidar.intensity_fill is None
+    payload = _lidar_payload(intensity={"field": "rgba", "channel": "blue"})
+    lidar = load_manifest(_write(tmp_path, payload)).streams.lidar
+    assert lidar is not None and lidar.intensity_channel == ("rgba", "blue")
+
+
+@pytest.mark.parametrize(
+    ("lidar", "message"),
+    [
+        (
+            {"intensity": {"field": "rgb", "channel": "alpha"}},
+            r"lidar\.intensity\.channel: expected one of red, green, blue, got 'alpha'",
+        ),
+        ({"intensity": {"field": "rgb"}}, r"lidar\.intensity\.channel: required"),
+        ({"intensity": {"channel": "red"}}, r"lidar\.intensity\.field: required"),
+        (
+            {"intensity": {"field": "rgb", "channel": "red", "scale": 255}},
+            r"lidar\.intensity: unknown key 'scale'",
+        ),
+        (
+            {"intensity": {"field": "rgb", "channel": "red", "fill": 0.0}},
+            r"lidar\.intensity: take the intensity from a colour channel .* not both",
+        ),
+        ({"reader": "ply"}, r"lidar\.intensity: only the pcd reader takes a colour channel"),
+        (
+            {"fields": {"x": "x", "y": "y", "z": "z", "intensity": "i"}},
+            r"streams\.lidar: name an intensity source or an intensity block .* one of the two",
+        ),
+        ({"intensity": None}, r"streams\.lidar: name an intensity source or an intensity block"),
+    ],
+)
+def test_an_intensity_channel_is_checked(
+    tmp_path: Path, lidar: dict[str, object], message: str
+) -> None:
+    with pytest.raises(SpecError, match=message):
+        load_manifest(_write(tmp_path, _lidar_payload(**lidar)))
+
+
 @pytest.mark.parametrize(
     ("value", "message"),
     [
