@@ -22,6 +22,7 @@ import shlex
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from coperceive.code_state import training_code
 from coperceive.hpc.scheduler import JobState
 from coperceive.models.batch import utc_now
 from coperceive.models.commands import (
@@ -537,8 +538,8 @@ def training_run_record(record: Mapping[str, object], state: JobState, run_dir: 
     validation value of each, the best one by the plugin's rule, the sha256 of the files the
     plugin's package block names and of the curve file. Its status is ``complete`` for a
     completed job that wrote a checkpoint, ``partial`` for another end after a checkpoint and
-    ``failed`` without one. What a training does not record (counts, timings, hardware,
-    code) is null."""
+    ``failed`` without one. What a training does not record (counts, timings, hardware, the
+    plugin's commit) is null."""
     run_id, job_id = str(record["run_id"]), str(record["job_id"])
     try:
         manifest = load_manifest(Path(str(record.get("manifest"))))
@@ -584,7 +585,7 @@ def training_run_record(record: Mapping[str, object], state: JobState, run_dir: 
         "ended_utc": None,
         "scheduler": {"kind": "slurm", "job_id": job_id, "array_task_id": None},
         "hardware": {"gpu": None},
-        "code": {"coperceive_commit": None, "plugin_commit": None},
+        "code": {**training_code(run_dir).run_code(), "plugin_commit": None},
         "counts": dict.fromkeys(counts),
         "timings": dict.fromkeys(timings),
         "outputs": {"boxes": None},

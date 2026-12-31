@@ -2395,6 +2395,43 @@ mod tests {
         assert_eq!(plan(&plain).unwrap().request.checked_code, None);
     }
 
+    /// The config an opened experiment file names is held against a run of registered code as
+    /// against the plugin's own: with overrides and without, the check ran with the clone's
+    /// words, and the plan is held to the code it ran with.
+    #[test]
+    fn a_named_config_is_held_against_the_check_of_registered_code() {
+        let (ours, other) = ("ab".repeat(32), "cd".repeat(32));
+        let recorded = "/opt/envs/own/bin/python";
+        for overrides in [true, false] {
+            let mut given = own_code_overridden(recorded);
+            given.experiment["config"]["base_sha256"] = json!(ours);
+            if !overrides {
+                given.experiment["config"]["overrides"] = json!([]);
+                given.config_overrides = None;
+            }
+            given.overrides_check = None;
+            let error = plan(&given).unwrap_err();
+            assert!(
+                error.contains("Check the overrides on the cluster"),
+                "{error}"
+            );
+            check(&mut given, Some(&ours));
+            let held = plan(&given).unwrap().request.checked_code;
+            assert_eq!(
+                held.map(|code| code.plugin_python).as_deref(),
+                Some(recorded)
+            );
+            check(&mut given, Some(&other));
+            let error = plan(&given).unwrap_err();
+            assert!(
+                error.contains(&format!(
+                    "has sha256 {other}, the experiment names config.base_sha256 {ours}"
+                )),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn a_check_with_other_code_or_another_interpreter_lets_no_plan_through() {
         let recorded = "/opt/envs/own/bin/python";

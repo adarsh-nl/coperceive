@@ -366,6 +366,20 @@ def test_a_capsule_its_schema_or_the_leak_scan_refuses_is_refused_naming_the_fie
         prepare(card)
 
 
+def test_a_row_of_the_board_names_the_coperceive_commit_of_the_run(tmp_path: Path) -> None:
+    """The code that made the run, not the coperceive that exported the capsule."""
+    known, older = submitted(key="fusion-a", ap=0.71), submitted(key="fusion-b", ap=0.61)
+    known["run"]["code"].update(coperceive_commit="c3" * 20, coperceive_changed=True)
+    older["run"]["code"]["coperceive_commit"] = None
+    for card in (known, older):
+        write(tmp_path, restamp(card))
+    entries, problems = check_folder(tmp_path)
+    assert problems == []
+    first, second = tables_of(build_board(entries))[0]["rows"]
+    assert (first["coperceive_commit"], first["coperceive_changed"]) == ("c3" * 20, True)
+    assert (second["coperceive_commit"], second["coperceive_changed"]) == (None, None)
+
+
 def test_the_board_has_one_table_per_preset_and_never_ranks_two_presets_together(
     tmp_path: Path,
 ) -> None:

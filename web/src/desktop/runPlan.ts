@@ -181,6 +181,8 @@ export interface PlanCheck {
   name: string;
   label: string;
   ok: boolean;
+  /** The login node could not look: neither passed nor failed, and no reason to stop. */
+  not_checked?: boolean;
   detail: string;
   hint: string | null;
   duration_ms: number;
@@ -543,12 +545,26 @@ export function environmentKindLabel(kind: EnvironmentKind): string {
   }
 }
 
+/** What a check's line says first: a check nobody could make never reads as passed. */
+export function checkWord(check: PlanCheck): "Passed" | "Needs attention" | "Not checked" {
+  if (check.not_checked) return "Not checked";
+  return check.ok ? "Passed" : "Needs attention";
+}
+
+/** All checks of a plan in a word or two. */
+export function planChecksWord(plan: RunPlan): string {
+  if (!plan.checks.every((check) => check.ok)) return "needs attention";
+  return plan.checks.some((check) => check.not_checked) ? "passed, except one not checked" : "passed";
+}
+
 /** Plain-language summary of a plan's result, for the panel header. */
 export function planSummary(plan: RunPlan | null, entry: ServerEntry | null): string {
   if (!plan) return "No plan checked yet.";
   const server = entry?.profile.name ?? plan.profile_name;
-  const ok = plan.checks.filter((check) => check.ok).length;
-  return `${plan.pipeline.name} on ${server} · ${ok}/${plan.checks.length} checks passed`;
+  const words = plan.checks.map(checkWord);
+  const ok = words.filter((word) => word === "Passed").length;
+  const open = words.filter((word) => word === "Not checked").length;
+  return `${plan.pipeline.name} on ${server} · ${ok}/${plan.checks.length} checks passed${open > 0 ? `, ${open} not checked` : ""}`;
 }
 
 /** What the user can change under Advanced before submitting a saved plan. */

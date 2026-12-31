@@ -417,6 +417,7 @@ def _table_and_row(entry: Entry) -> tuple[dict[str, object], dict[str, object]]:
     split = _object(experiment["split"])
     model = _object(experiment["model"])
     run = _object(card["run"])
+    code = _object(run["code"])
     preset = get_preset(str(_object(_object(experiment["eval"])["preset"])["id"]))
     thresholds = list(preset.config.thresholds)
     table: dict[str, object] = {
@@ -451,7 +452,9 @@ def _table_and_row(entry: Entry) -> tuple[dict[str, object], dict[str, object]]:
         "gt": pooled.get("gt"),
         "scenes_evaluated": _object(_object(card["results"])["summary"])["scenes_evaluated"],
         "gpu": _object(run["hardware"])["gpu"],
-        "plugin_commit": _object(run["code"])["plugin_commit"],
+        "plugin_commit": code["plugin_commit"],
+        "coperceive_commit": code["coperceive_commit"],
+        "coperceive_changed": code.get("coperceive_changed"),
         "coperceive_version": _object(card["coperceive"])["version"],
         "created_utc": card["created_utc"],
     }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -14,7 +15,10 @@ def write_release(
     lidar: bool = True,
     lidar_frames: set[int] | None = None,
     drop_pose: tuple[str, str, int] | None = None,
+    weather: Mapping[str, object] | None = None,
 ) -> None:
+    """``weather`` maps a scene to its ``info.weather``; a scene it leaves out has no such key."""
+    stated = weather or {}
     infos = [
         {
             "name": name,
@@ -22,6 +26,7 @@ def write_release(
                 "map_name": "Carla/Maps/Town03",
                 "frames": [f"{frame:06d}" for frame in frames],
                 "cruise_altitude": 25.5,
+                **({"weather": stated[name]} if name in stated else {}),
             },
         }
         for name, frames in scenes.items()

@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import cast
 
+from coperceive.code_state import recorded_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import PresetError, get_preset
 from coperceive.evaluation.scoring import config_sha256, resolve_scoring
@@ -1182,9 +1183,12 @@ def run_record(
         "ended_utc": text("ended_utc", "utc_or_null"),
         "scheduler": {"kind": "slurm", "job_id": job_id, "array_task_id": array_task_id},
         "hardware": {"gpu": text("gpu", "label_or_null")},
-        # The job ran the tree on its PYTHONPATH, which may have changed since it was
+        # The tree the job ran, as run.json records it: it may have changed since the job was
         # planned; the job spec beside the record holds the commit it was planned with.
-        "code": {"coperceive_commit": None, "plugin_commit": text("git_commit", "commit_or_null")},
+        "code": {
+            **recorded_code(provenance).run_code(),
+            "plugin_commit": text("git_commit", "commit_or_null"),
+        },
         "counts": {
             "scenes": len(cast(list[object], completed)) if isinstance(completed, list) else None,
             "frames_run": count(provenance.get("frames_run")),

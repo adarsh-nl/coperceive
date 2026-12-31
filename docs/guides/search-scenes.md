@@ -45,6 +45,7 @@ What else the box can say:
 - **A scene could not be indexed.** The scene is named with the reason and cannot be found by a search until its folder is repaired or removed.
 - **A query error**, with the column, what is allowed there, and the query with a `^` under the problem, exactly as the command prints it.
 - **`no value` and `unknown class` lines**, as the command prints them ([Not recorded is not "no"](#not-recorded-is-not-no)).
+- **A `no weather stored` line**, when a query asks for the weather or the time of day of Griffin scenes that do not have it. It says how many and what to do ([Weather and time of day](#weather-and-time-of-day)).
 - **No scene matches this query**, with the number of scenes searched.
 - **This scene is not in the Library's list, so it cannot be opened from here**, on a result that has no row in the list below. If the scene was removed after the index was built, update the index and it goes. A folder directly in the library folder that has `manifest.json` but no `COMPLETE.json` (for example an import that did not finish) is searched all the same, because the index reads every such folder, while the Library lists only folders that have both files; updating the index does not change that. Import that scene again, or remove the folder.
 - **Scene search did not answer within 120 seconds, so it was stopped**, in the desktop app, when one answer (the state of the index, a search or one build step) takes longer than two minutes (for example when the library folder is on a disk or a network folder that stopped answering). Check that the folder opens, then try again. A very large library can be indexed without a time limit with `coperceive scenes index` in a terminal; the box then uses that index.
@@ -72,7 +73,7 @@ A field on its own describes the whole scene. With `sample.` in front it describ
 
 | Field | Kind | What it is |
 | --- | --- | --- |
-| `id`, `dataset`, `town`, `weather`, `time_of_day` | text, scene only | Scene id; the adapter that prepared the scene (`opv2v`, `v2xset`, `griffin`, …); the last part of the map name; weather and time of day, when the scene states them (see below). |
+| `id`, `dataset`, `town`, `weather`, `time_of_day` | text, scene only | Scene id; the adapter that prepared the scene (`opv2v`, `v2xset`, `griffin`, …); the last part of the map name; weather and time of day, when the scene states them ([below](#weather-and-time-of-day)). |
 | `samples`, `duration` | number, scene only | Number of samples (distinct pose times); time from the first to the last sample, so 150 samples at 10 Hz are 14.9 s. The app's Library shows one sample step more (15.0 s) and takes its sample count from `COMPLETE.json`, so its two columns can differ from these. |
 | `agents`, `agents[TYPE]` | number | Agents, or agents of one type: `vehicle`, `uav`, `infrastructure`, `other`. Per sample: the agents with a pose at that sample. |
 | `agent_types` | set | The agent types present. |
@@ -84,13 +85,38 @@ A field on its own describes the whole scene. With `sample.` in front it describ
 | `visibility.min` | number | The smallest visibility value stored with a box, as the dataset writes it. The scene format sets no range for it; the evaluation's occlusion bins read it as a fraction from 0 to 1. |
 | `sample.time`, `sample.index` | number, sample only | Time since the scene's first sample; the sample's number, from 0. |
 
-`weather` and `time_of_day` are read from the agents' `platform` values named `weather` and `time_of_day` in the scene's `manifest.json`, when every agent that states one agrees; `town` comes from `platform.map_name` the same way. No built-in dataset adapter writes those two today, and neither does the bring-your-own (generic) adapter. A scene has them when the `platform` block of a custom adapter manifest sets them, or when the scene was written with them.
+`weather` and `time_of_day` are read from the agents' `platform` values named `weather` and `time_of_day` in the scene's `manifest.json`, when every agent that states one agrees; `town` comes from `platform.map_name` the same way.
 
 Values: a number may carry a unit, `m` or `km` for a distance and `s` or `ms` for a duration; without a unit a distance is in metres and a duration in seconds. A unit is exact: `700ms` and `0.7s` are the same value, and `sample.time = 700ms` matches the sample 0.7 s after the first. Text is a plain word (letters, digits, `_`, `-`, starting with a letter or `_`) or anything in double quotes; inside quotes write `\"` for a quote and `\\` for a backslash. Text that starts with a digit, contains a space, or is one of the reserved words (`and`, `or`, `not`, `in`, `has`, `any`, `all`, `contains`, `recorded`, `sample`) needs the quotes. Reserved words may be written in any case; field names are lower case.
 
+### Weather and time of day
+
+The values are the dataset's own words. Nothing is translated, and nothing is worked out from numbers or images.
+
+| Dataset | `weather` | `time_of_day` |
+| --- | --- | --- |
+| Griffin | The whole text of the raw file, four words joined by `+`: `Noon+norain+clear+softwind` | Its first word: `Noon`, `Sunset` or `Night` |
+| OPV2V, V2XSet, V2V4Real, V2X-Real, DAIR-V2X-C, bring your own | no value | no value |
+| A custom adapter manifest | what its [`platform` block](../datasets/add-a-dataset.md#4-ingest-it) sets | the same |
+
+- `weather contains softrain` finds the Griffin scenes with rain and `weather contains foggy` those with fog. The words in the release are `norain` or `softrain`, `clear` or `foggy`, and `nowind`, `softwind` or `hardwind`. Write the whole word: `contains` compares plain text, so `weather contains rain` also finds `norain`.
+- `time_of_day = Night` compares the word exactly, with its capital letter. `time_of_day = Night and weather contains softrain` asks for both.
+- A Griffin weather text of another form is kept as `weather` and gives no `time_of_day`.
+- OPV2V's scene description files (`data_protocol.yaml`) state no weather. V2XSet's state it as simulator numbers, the same ones for every scene, so no search could tell its scenes apart; they are not indexed, and not turned into words such as "clear", which would be a guess.
+
+#### Griffin scenes prepared earlier
+
+Griffin scenes prepared by an earlier version have neither value. Their entry in the index has no `weather` and no `time_of_day`, and a search that asks for one adds a line such as `no weather stored: griffin in 12 of 12 scenes (…)`. The value is only in the raw dataset, so building the index again is not enough:
+
+1. Check that the raw folder still holds the same files as the first time. **The old scene folder, with anything you put inside it, is removed before the new one is written.** If the scenes have LiDAR points, `vehicle-side/lidar` must be there: from a metadata-only download the new scenes have no points, and the command does not warn about it. If a pose, a label or a point cloud of a scene is missing, the command names the scene and that scene is gone until you prepare it from complete files. To be safe, prepare into a new folder first (another `--out`), look at the scenes there, and keep the old folder until then.
+2. Prepare the scenes again, with the command you used before, for example `coperceive convert griffin --subset 25m --raw-root /data/griffin/griffin-release --out /data/griffin-scenes`. In the same folder it builds the scenes that were prepared by other conversion rules again and skips the rest. On a cluster the app shows these scenes as **Stale**: it does not open them and New experiment does not offer them until they are prepared again. Choose **Re-prepare** on a scene, or **Prepare remaining** for all of them. The cluster job replaces a scene only once the new one is complete, but it too writes no points from a raw folder without LiDAR.
+3. Choose **Update index**, or run `coperceive scenes index` on the folder.
+
+If the line stays after that, the raw release states no weather for those scenes (look for `info.weather` in `vehicle-side/scene_infos.json`), and preparing them once more changes nothing.
+
 ### Not recorded is not "no"
 
-No built-in dataset stores weather or time of day today, most datasets store no visibility, and only two record who saw an object. A test on a fact the scene does not have is neither true nor false, and `not` does not turn it into true: `not weather = rain` finds scenes whose recorded weather is something else, not scenes without weather. The result says so, for example `no value: weather in 12 of 12 scenes`. Use `recorded(weather)` or `not recorded(weather)` to ask for exactly that. A fact can also be missing for one sample only: `sample.range.min` has no value at a sample without boxes.
+Most datasets store no weather or time of day, most store no visibility, and only two record who saw an object. A test on a fact the scene does not have is neither true nor false, and `not` does not turn it into true: `not weather = rain` finds scenes whose recorded weather is something else, not scenes without weather. The result says so, for example `no value: weather in 12 of 12 scenes`. Use `recorded(weather)` or `not recorded(weather)` to ask for exactly that. A fact can also be missing for one sample only: `sample.range.min` has no value at a sample without boxes.
 
 A class name that occurs in no indexed scene is reported as `unknown class`, which usually means a typo.
 
