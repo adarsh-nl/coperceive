@@ -196,6 +196,13 @@ def _cli_script(
         checkpoint_args = ["--option", f"checkpoint={src}"]
     extras = [*_model_code(case, tmp_path), *case.get("extras", [])]
     options = [word for extra in extras for word in ("--option", extra)]
+    for row in case.get("path_options", []):
+        there = _under(tmp_path, row["path"])
+        if row["kind"] == "dir":
+            there.mkdir(parents=True, exist_ok=True)
+        else:
+            there.write_text("{}", encoding="utf-8")
+        options += ["--option", f"{row['name']}={there}"]
     protocol = case.get("eval_protocol")
     override: list[str] = []
     if "plugin_python" in case:

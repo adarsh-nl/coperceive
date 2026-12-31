@@ -9,7 +9,9 @@ same sweep as a user types it, with its definition in a sweep file, are run here
 scenes. The two must write the same script, task map, record and staging list byte for byte
 and print the same lines, starting with the case's ``limits_lines``, which the app's parser
 reads in its own test. The app's submission is the same command with ``--submit``: it submits
-exactly the files the first step wrote. Only a stand-in ``sbatch`` is ever reached.
+exactly the files the first step wrote. The app's command that scores the finished sweep
+(``score_argv`` of ``tests/fixtures/sweep_scores/vectors.json``) is run the same way beside a
+typed one. Only a stand-in ``sbatch`` is ever reached.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import contextlib
 import io
 import json
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import replace
@@ -38,6 +41,9 @@ REPO = Path(__file__).resolve().parents[1]
 PARITY = REPO / "tests" / "fixtures" / "plan_parity"
 CASES: dict[str, Any] = json.loads((PARITY / "sweep_array_cases.json").read_text(encoding="utf-8"))
 RERUN: dict[str, Any] = json.loads((PARITY / "rerun_cases.json").read_text(encoding="utf-8"))
+SCORES: dict[str, Any] = json.loads(
+    (REPO / "tests/fixtures/sweep_scores/vectors.json").read_text(encoding="utf-8")
+)
 PREFIX: list[str] = CASES["profile"]["environment"]["coperceive_command"]
 
 
@@ -190,6 +196,61 @@ def test_the_apps_submission_submits_the_files_the_first_step_wrote(
     assert call.endswith(f"{stem}.sbatch"), call
     record = cast(dict[str, object], json.loads(submitted[f"{stem}.json"]))
     assert record["job_id"] == "4242"
+
+
+@pytest.mark.parametrize("name", list(SCORES["score_argv"]))
+def test_the_apps_scoring_command_writes_the_job_the_user_would_write(
+    name: str, tmp_path: Path, stand_ins: FakeScheduler
+) -> None:
+    """The app's scoring command and the same sweep as a user types it, options first and the
+    definition in a sweep file, submit the same job: the same script, record and printed
+    lines. Only the definition's word differs, because the job repeats it as it was typed."""
+    case = _case(name)
+    root = (tmp_path / "root").resolve()
+    out = _setup(case, root)
+    _emit(_mapped(_app_words(case), root))
+    array_files = _files(out)
+    # The finished array: every cell of its task map has the boxes of the one scene.
+    (task_map,) = [text for file, text in array_files.items() if file.endswith(".array.tasks.txt")]
+    for task in read_array_task_map(task_map.decode("utf-8")):
+        boxes = out / task.run_id / "coop" / "boxes.parquet"
+        boxes.parent.mkdir(parents=True)
+        boxes.write_bytes(b"")
+
+    words: list[str] = SCORES["score_argv"][name]
+    assert words[: len(PREFIX)] == PREFIX
+    app = _mapped(words[len(PREFIX) :], root)
+    sweep_file = tmp_path / "sweep.yaml"
+    sweep_file.write_text(case["definition_yaml"], encoding="utf-8")
+    typed = [*app[:2], *app[3:], str(sweep_file)]
+    assert {"--slurm", "--score-only", "--submit"} <= set(typed)
+    assert load_grid(app[2]) == load_grid(case["definition_yaml"])
+
+    run_id = app[app.index("--run-id") + 1]
+    script, record = f"{run_id}.score.sbatch", f"{run_id}.score.json"
+    printed: list[str] = []
+    written: list[dict[str, bytes]] = []
+    for command in (app, typed):
+        printed.append(_emit(command))
+        files = _files(out)
+        # The array's own files stay as they were, and nothing but the two is new.
+        assert files == {**array_files, script: files[script], record: files[record]}
+        written.append({script: files[script], record: files[record]})
+        for file in (script, record):
+            (out / ".slurm" / file).unlink()
+    assert stand_ins.calls("sbatch") == [f"sbatch {out / '.slurm' / script}"] * 2
+    assert json.loads(written[0][record])["job_id"] == "4242"
+
+    def retyped(text: str) -> str:
+        """The app's text with the definition as the user typed it."""
+        inline = shlex.quote(app[2])
+        assert text.count(inline) == 1
+        return text.replace(inline, shlex.quote(str(sweep_file)))
+
+    assert retyped(written[0][script].decode("utf-8")) == written[1][script].decode("utf-8")
+    assert written[0][record] == written[1][record]
+    assert retyped(printed[0]) == printed[1]
+    assert "job 4242" in printed[0].splitlines()
 
 
 def test_the_hostile_case_reaches_the_script_quoted_and_the_task_map_unchanged(

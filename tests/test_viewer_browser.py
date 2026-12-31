@@ -54,6 +54,7 @@ from coperceive.evaluation.box_comparison import (
     build_box_comparison,
     render_box_comparison,
 )
+from coperceive.evaluation.budget_report import table_cells
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
 from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
@@ -89,6 +90,9 @@ from coperceive.store import read_scene, write_scene
 from coperceive.viewdata import frame_document, pose_times
 from PIL import Image
 
+from tests.budget_fixture import ODD_RUNS as ODD_BUDGET_RUNS
+from tests.budget_fixture import write_odd_set as write_odd_budget_set
+from tests.budget_fixture import write_set as write_budget_set
 from tests.contribution_fixture import CLEAN as CONTRIBUTION_CLEAN
 from tests.contribution_fixture import RUNS as CONTRIBUTION_RUNS
 from tests.contribution_fixture import SCENE as SCENE_CONTRIBUTION
@@ -3758,7 +3762,9 @@ def test_a_place_asked_for_while_the_next_scene_loads_opens_paused_on_its_sample
 # a box is 0 bytes only at a time the run has a single row of some agent, and missing
 # otherwise.
 PAYLOAD_RECORD = struct.calcsize("<11fH")
-PAYLOAD_COLUMNS = "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note"
+PAYLOAD_COLUMNS = (
+    "scene_id,sample,time_us,agent_id,kind,bytes,items,sweeps,boxes_from,note,features_from,bits"
+)
 
 
 def _payload_body(session: _Session, scene_id: str, run_id: str | None) -> dict[str, Any]:
@@ -3896,7 +3902,7 @@ def test_what_agents_send_opens_on_request_reads_out_each_sample_and_exports_its
     text = Path(download.value.path()).read_text(encoding="utf-8")
     lines = list(csv.reader(text.splitlines()))
     assert ",".join(lines[0]) == PAYLOAD_COLUMNS
-    assert len(lines) == 1 + len(times) * 2 * len(order)
+    assert len(lines) == 1 + len(times) * 3 * len(order)
     for line in lines[1:]:
         scene_id, sample, time_us, agent_id, kind, size, items = line[:7]
         index = int(sample) - 1
@@ -3905,6 +3911,7 @@ def test_what_agents_send_opens_on_request_reads_out_each_sample_and_exports_its
         assert size == ("" if value is None else str(value)), line
         assert (items == "") == (value is None) and (line[9] == "") == (value is not None), line
         assert line[8] == ("run:synthetic" if kind == "boxes" else ""), line
+        assert line[10:] == ["", ""], line  # the run has no transmitted sizes
 
     axe = Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
     if axe.exists():
@@ -4201,6 +4208,233 @@ def test_a_failure_row_in_another_scene_keeps_the_list_it_was_chosen_from(
         page.close()
 
 
+def test_the_failure_list_and_groups_are_saved_as_shown(
+    browser: Browser, failures_viewer_url: str
+) -> None:
+    """Export list (CSV) and Export groups (CSV) save the rows and the buckets on screen, in
+    their order, with the request they answer (not the form, edited since) and the numbers as
+    the route gives them. Neither is offered while the answer is on its way or after a refused
+    request, and a list without rows offers the groups only. Saving asks the route nothing, and
+    the list saves the same after one of its rows has opened another scene."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, failures_viewer_url)
+    held: list[Route] = []
+
+    def answer(route: Route) -> None:
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    def lines(download: Any) -> list[dict[str, str]]:
+        text = Path(download.value.path()).read_bytes().decode("utf-8")
+        assert text.endswith("\r\n") and "\n" not in text.replace("\r\n", ""), text[:200]
+        return list(csv.DictReader(io.StringIO(text, newline="")))
+
+    try:
+        page.route(lambda url: "/failures" in url, answer)
+        page.goto(
+            f"{failures_viewer_url}/#/viewer?scene={SCENE_FULL}&predictions={FEWER_RUN}",
+            wait_until="networkidle",
+        )
+        run = page.locator("#prediction-run")
+        session.wait_for(
+            lambda: run.count() == 1 and run.inner_text().strip() == FEWER_RUN, "the run"
+        )
+        card = page.locator(".failures-card")
+        card.scroll_into_view_if_needed()
+        exports = card.get_by_role("button", name=re.compile("^Export "))
+        card.get_by_role("button", name="Show", exact=True).click()
+        reading = card.get_by_text(f"Reading the failures of run {FEWER_RUN}")
+        session.wait_for(lambda: len(held) == 1 and reading.count() == 1, "the held request")
+        assert exports.count() == 0, "offered while the answer is on its way"
+        held[0].fulfill(
+            status=400,
+            content_type="application/json",
+            body=json.dumps({"detail": "the test refused this request"}),
+        )
+        session.wait_for(lambda: card.get_by_role("alert").count() == 1, "the refusal")
+        assert exports.count() == 0, "offered after a refused request"
+
+        rows = card.locator(".failures-rows button")
+        head = card.locator(".failures-list-head").first
+        card.get_by_label("List", exact=True).select_option("run-delta")
+        card.get_by_label("Compared with run", exact=True).select_option(REFERENCE_RUN)
+        card.get_by_label("Rows", exact=True).fill("3")
+        # With this weight the run is worse at two times of each scene, by 6 and by 4: 4 rows,
+        # of which 3 are asked for and the first two tie. With the defaults one time is unchanged.
+        weights = '{"class_weights": {"car": 3}}'
+        card.get_by_text("Bins and weights", exact=True).click()
+        card.get_by_label("Weights (JSON").fill(weights)
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "worse than run" in head.inner_text(),
+            "the two-run list",
+        )
+        assert exports.all_inner_texts() == ["Export list (CSV)", "Export groups (CSV)"]
+        asked = [url for url in session.requests if "/failures" in url]
+        document: Any = page.request.get(f"{failures_viewer_url}{asked[-1]}").json()["failures"]
+        card.get_by_label("Rows", exact=True).fill("7")  # not asked for: the file must say 3
+
+        with page.expect_download() as download:
+            exports.first.click()
+        name = f"failures-{FEWER_RUN}-run-delta-vs-{REFERENCE_RUN}.csv"
+        assert download.value.suggested_filename == name
+        saved = card.locator(".failures-saved")
+        note = f"Your browser saves the failure list as {name}."
+        session.wait_for(lambda: saved.inner_text() == note, "the note of the saved list")
+        listed = lines(download)
+        assert len(listed) == rows.count() == 3
+        assert document["list"]["total"] == 4
+        assert [line["value"] for line in listed] == ["6", "6", "4"]
+        for index, line in enumerate(listed):
+            shown, row = rows.nth(index), document["list"]["rows"][index]
+            assert shown.inner_text().startswith(f"{line['rank']}. "), line
+            assert line["scene_id"] == shown.get_attribute("data-scene"), line
+            assert line["time_us"] == shown.get_attribute("data-time-us"), line
+            output = f"{line['agent_id']}|{line['source']}"
+            assert output == shown.get_attribute("data-output"), line
+            for key in ("value", "badness", "reference"):
+                assert float(line[key]) == row[key], (key, line)
+            assert line["object_ids"] == ";".join(row["object_ids"]), line
+            keys = ("run_id", "list", "against", "weights", "top", "total")
+            asked_for = [FEWER_RUN, "run-delta", REFERENCE_RUN, weights, "3", "4"]
+            assert [line[key] for key in keys] == asked_for, line
+
+        with page.expect_download() as download:
+            exports.last.press("Enter")
+        assert download.value.suggested_filename == f"failures-{FEWER_RUN}-groups.csv"
+        buckets = [
+            (cause, bucket)
+            for cause, block in document["groups"]["causes"].items()
+            for bucket in block["buckets"]
+        ]
+        table = card.locator(".failures-groups tbody tr")
+        grouped = lines(download)
+        assert len(grouped) == table.count() == len(buckets) > 0
+        for index, line in enumerate(grouped):
+            cause, bucket = buckets[index]
+            cells = table.nth(index).locator("th, td").all_text_contents()
+            shown_counts = [cells[0], cells[1], cells[2], cells[4]]
+            keys = ("bucket", "misses", "false_positives", "frames")
+            assert [line[key] for key in keys] == shown_counts, line
+            assert line["cause"] == cause and float(line["badness"]) == bucket["badness"], line
+            assert line["weights"] == weights, line
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # The second row opens the other scene. The list stays on screen and is saved the same.
+        assert (listed[1]["scene_id"], listed[1]["time_us"]) == (SCENE_FULL_OTHER, "200000")
+        rows.nth(1).click()
+        session.wait_status(f"{SCENE_FULL_OTHER} at 200000 µs")
+        session.wait_for(
+            lambda: f"/api/scenes/{SCENE_FULL_OTHER}/predictions" in session.requests,
+            "the run list of the other scene",
+        )
+        session.wait_for(lambda: run.inner_text().strip() == FEWER_RUN, "the run, kept")
+        with page.expect_download() as download:
+            exports.first.click()
+        assert lines(download) == listed
+        assert [url for url in session.requests if "/failures" in url] == asked
+
+        # No frame carries this tag without a latency run, so the list is empty.
+        card.get_by_label("List", exact=True).select_option("tag")
+        card.get_by_label("Tag", exact=True).select_option("latency_sensitive")
+        card.get_by_role("button", name="Show list", exact=True).click()
+        session.wait_for(
+            lambda: head.count() == 1 and "latency_sensitive" in head.inner_text(),
+            "the empty list",
+        )
+        assert rows.count() == 0
+        assert exports.all_inner_texts() == ["Export groups (CSV)"]
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_the_desktop_app_saves_one_failure_file_at_a_time(session: _Session) -> None:
+    """The app keeps one chosen destination, so while the save dialog is open both export
+    buttons are off, also after a new list and after hiding and showing the section. The save
+    that then fails still says so under the list shown by then, and the next Show list clears
+    that sentence."""
+    page = session.page
+    page.add_init_script(
+        """
+        window.__COPERCEIVE_DESKTOP__ = true;
+        window.__TEST_DIALOGS__ = [];
+        window.__TAURI_INTERNALS__ = {
+            transformCallback: () => 0,
+            invoke: async (cmd, args) => {
+                if (cmd === 'pick_save_path') {
+                    return new Promise((choose) => {
+                        window.__TEST_DIALOGS__.push({ name: args.defaultName, choose });
+                    });
+                }
+                if (cmd === 'save_exported_file') throw 'the folder is read-only';
+                return null;
+            }
+        };
+        """
+    )
+    page.reload(wait_until="networkidle")
+    session.wait_status(SCENE_FULL)
+    session.wait_for(lambda: page.locator("#prediction-run").count() == 1, "the run list")
+    card = page.locator(".failures-card")
+    card.scroll_into_view_if_needed()
+    rows = card.locator(".failures-rows button")
+    exports = card.get_by_role("button", name=re.compile("^Export "))
+    saved = card.locator(".failures-saved")
+
+    def dialogs() -> list[str]:
+        names: list[str] = page.evaluate("window.__TEST_DIALOGS__.map((dialog) => dialog.name)")
+        return names
+
+    def answered(count: int) -> None:
+        """The rows of the ``count``-th request of this page are shown."""
+        session.wait_for(
+            lambda: (
+                len([url for url in session.requests if "/failures" in url]) == count
+                and rows.count() > 0
+            ),
+            f"the answer to request {count}",
+        )
+
+    def off() -> list[bool]:
+        return [exports.nth(index).is_disabled() for index in range(exports.count())]
+
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(1)
+    assert off() == [False, False]
+    exports.first.click()
+    session.wait_for(lambda: len(dialogs()) == 1, "the save dialog")
+    assert dialogs() == ["failures-synthetic-ranking.csv"]
+    assert off() == [True, True], "a second save is offered while the dialog is open"
+
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(2)
+    assert off() == [True, True], "a second save is offered after a new list"
+    card.get_by_role("button", name="Hide", exact=True).click()
+    card.get_by_role("button", name="Show", exact=True).click()
+    answered(3)
+    assert off() == [True, True], "a second save is offered after hiding the section"
+    assert saved.inner_text() == ""
+
+    page.evaluate("() => { window.__TEST_DIALOGS__[0].choose('/exports/list.csv'); }")
+    refused = (
+        "The failure list was not saved: the folder is read-only. Export it again and choose "
+        "another folder, or ask for fewer rows if it is too large."
+    )
+    session.wait_for(lambda: saved.inner_text() == refused, "the sentence of the refused save")
+    assert off() == [False, False]
+    card.get_by_role("button", name="Show list", exact=True).click()
+    answered(4)
+    assert saved.inner_text() == ""
+
+    exports.last.click()
+    session.wait_for(lambda: len(dialogs()) == 2, "the second save dialog")
+    assert dialogs()[1] == "failures-synthetic-groups.csv"
+    assert session.errors == [], session.errors
+
+
 # ---- Agent disagreement ------------------------------------------------------------------
 
 SCENE_DISAGREE = "disagree-000"  # tests/disagreement_fixture.py: one record kind per sample
@@ -4405,6 +4639,240 @@ def test_a_scene_switch_while_the_disagreement_answer_is_on_its_way_shows_the_ne
     assert [row[1] for row in marks] == ["outline", "place"]
     assert {row[4] for row in marks} == {f"{SCENE_DISAGREE_OTHER}|0"}
     assert page.locator(".marker-disagree").count() == 0  # no scored sample in that scene
+
+
+# ---- Transmitted features, and accuracy against bytes --------------------------------------
+
+BUDGET_RUNS = ["alone", "early", "late", "mid-2", "mid-32", "mid-8", "other-8"]
+
+
+@dataclass(frozen=True)
+class _BudgetViewer:
+    url: str
+    files: dict[str, bytes]  # what `coperceive eval budget --out` wrote for BUDGET_RUNS
+
+
+@pytest.fixture(scope="module")
+def budget_viewer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_BudgetViewer]:
+    """tests/budget_fixture.py: seven scored runs of two small scenes, the command's files for
+    them, and the three runs of ``write_odd_set``."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    base = tmp_path_factory.mktemp("budget")
+    root, out = base / "scenes", base / "report"
+    write_budget_set(root)
+    write_odd_budget_set(root)
+    said = ["--payload", "late=boxes", "--payload", "early=raw_points"]
+    main(["eval", "budget", *BUDGET_RUNS, "--root", str(root), *said, "--out", str(out)])
+    files = {path.name: path.read_bytes() for path in out.iterdir()}
+    app = create_app(root=root, token=None, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-budget-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield _BudgetViewer(f"http://127.0.0.1:{port}", files)
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def budgeting(browser: Browser, budget_viewer: _BudgetViewer) -> Iterator[_Session]:
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    try:
+        session = _Session(page, budget_viewer.url)
+        page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+        session.wait_status("one at 0 µs")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_what_agents_send_shows_the_features_a_run_transmitted(budgeting: _Session) -> None:
+    """The third payload: the sizes in the run's transmitted.json, with the bit width. The
+    receiver is said to receive, not to be unmeasured; a run without sizes says why."""
+    page = budgeting.page
+    run = page.locator("#prediction-run")
+    budgeting.wait_for(lambda: run.count() == 1, "the run menu")
+    run.click()
+    page.get_by_role("option", name="mid-8", exact=True).click()
+    card = page.locator(".payload-card")
+    card.scroll_into_view_if_needed()
+    card.get_by_role("button", name="Show").click()
+    card.get_by_role("button", name="Features").click()
+    source = card.locator(".payload-from")
+    wanted = "Features of run mid-8, sent as codes of 8 bits a value, from fused."
+    budgeting.wait_for(lambda: source.inner_text().startswith(wanted), "the features of the run")
+    chart = card.locator("[role=slider]")
+    assert chart.get_attribute("aria-label") == "Features sent per sample"
+    text = chart.get_attribute("aria-valuetext") or ""
+    assert text.count(": 100 bytes.") == 2 and ": receives, so it sends nothing." in text, text
+    assert "not measured" not in text, text
+    assert text.endswith("Total of 2 measured agents: 200 bytes."), text
+    legend = card.locator(".payload-legend .payload-missing")
+    assert [legend.nth(i).text_content() for i in range(legend.count())] == ["receives"]
+    card.get_by_role("button", name="Show table").click()
+    totals = card.locator(".payload-table tbody tr td:last-child")
+    budgeting.wait_for(lambda: totals.count() == 2, "the table")
+    # Of the two agents that could send, rsu has no pose at the second sample.
+    assert [totals.nth(i).text_content() for i in range(totals.count())] == [
+        "200",
+        "100 (1 of 2 agents)",
+    ]
+    first = card.locator(".payload-table tbody tr").first.locator("td")
+    assert sorted(first.nth(i).text_content() or "" for i in range(1, first.count() - 1)) == [
+        "100",
+        "100",
+        "receives",
+    ]
+    with page.expect_download() as download:
+        card.get_by_role("button", name="Export CSV").click()
+    lines = list(csv.reader(Path(download.value.path()).read_text(encoding="utf-8").splitlines()))
+    features = [line for line in lines if line[4] == "features"]
+    assert [line[5] for line in features if line[3] == "car-b"] == ["100", "100"]
+    assert all(line[10:] == ["run:mid-8", "8"] for line in features)
+
+    run.click()
+    page.get_by_role("option", name="late", exact=True).click()
+    said = card.locator(".payload-readout")
+    budgeting.wait_for(
+        lambda: said.count() == 1 and "run late has no transmitted sizes" in said.inner_text(),
+        "the reason a run without sizes has none",
+    )
+
+
+def test_accuracy_against_bytes_shows_and_saves_what_the_command_writes(
+    budgeting: _Session, budget_viewer: _BudgetViewer, shots: Path
+) -> None:
+    """Closed it asks for nothing. A refusal is the module's sentence; the report is the
+    command's table, plot and notes; the saved zip holds the command's files byte for byte.
+    The viewer's keys do nothing behind the window, and Escape gives the focus back."""
+    page = budgeting.page
+    files = budget_viewer.files
+    opener = page.locator(".accuracy-card").get_by_role("button", name="Open")
+    budgeting.wait_for(lambda: opener.is_enabled(), "the run list")
+    # Playback stops for the window: another scene behind it would take the report away.
+    assert page.locator("button[aria-label=Loop][aria-pressed=true]").count() == 1
+    page.locator("button[aria-label=Play]").click()
+    budgeting.wait_for(lambda: page.locator("button[aria-label=Pause]").count() == 1, "playing")
+    opener.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Accuracy against bytes per frame")
+    assert dialog.count() == 1
+    budgeting.wait_for(lambda: page.locator("button[aria-label=Play]").count() == 1, "paused")
+    compare = dialog.get_by_role("button", name="Compare")
+    assert compare.is_disabled()
+    boxes = dialog.get_by_role("checkbox")
+    assert boxes.count() == len(BUDGET_RUNS) + len(ODD_BUDGET_RUNS)
+    for run_id in BUDGET_RUNS:
+        dialog.get_by_role("checkbox", name=run_id, exact=True).check()
+    assert not [url for url in budgeting.requests if "communication-budget" in url]
+
+    compare.click()
+    alert = dialog.get_by_role("alert")
+    budgeting.wait_for(lambda: alert.count() == 1, "the refusal")
+    assert "run.json of run 'early' does not say what its agents sent" in alert.inner_text()
+    assert "--payload is the list beside each run" in alert.inner_text()
+    for run_id, kind in (("early", "raw_points"), ("late", "boxes")):
+        dialog.get_by_label(f"Sent by the agents of {run_id}", exact=True).select_option(kind)
+    assert alert.count() == 0  # a changed choice takes the old answer away
+
+    compare.click()
+    rows = dialog.locator("tbody tr")
+    budgeting.wait_for(lambda: rows.count() == len(BUDGET_RUNS), "the report")
+    document = json.loads(files["communication-budget.json"])
+    header, wanted = table_cells(document)
+    heads = dialog.locator("thead th")
+    assert [heads.nth(i).text_content() for i in range(1, heads.count())] == header[1:]
+    for index, cells in enumerate(wanted):
+        found = rows.nth(index).locator("th, td")
+        assert [found.nth(i).text_content() for i in range(found.count())] == cells
+    remarks = dialog.get_by_role("list", name="Warnings and notes").locator("li")
+    assert [remarks.nth(i).text_content() for i in range(remarks.count())] == [
+        *(item["message"] for item in document["warnings"]),
+        *document["notes"],
+    ]
+    assert dialog.locator(".accuracy-caption").text_content() == document["caption"]
+    assert document["lines"] == [["mid-2", "mid-8", "mid-32"]]
+    joined = dialog.locator(".accuracy-joined")
+    assert joined.count() == 1
+    assert joined.text_content() == "Joined by a line: mid-2, mid-8, mid-32."
+    plot = dialog.get_by_role("img")
+    encoded = (plot.get_attribute("src") or "").removeprefix("data:image/png;base64,")
+    assert base64.b64decode(encoded) == files["communication-budget.png"]
+    budgeting.wait_for(
+        lambda: bool(plot.evaluate("image => image.complete && image.naturalWidth > 0")), "the plot"
+    )
+    page.screenshot(path=str(shots / "accuracy-against-bytes.png"))
+
+    with page.expect_download() as download:
+        dialog.get_by_role("button", name="Save the files").click()
+    assert download.value.suggested_filename == "communication-budget.zip"
+    with zipfile.ZipFile(download.value.path()) as archive:
+        assert {name: archive.read(name) for name in archive.namelist()} == files
+
+    axe = Path(__file__).resolve().parents[1] / "web" / "node_modules" / "axe-core" / "axe.min.js"
+    if axe.exists():
+        page.evaluate(axe.read_text(encoding="utf-8"))
+        theme = "document.documentElement.dataset.theme"
+        for name in ("light", "dark"):
+            page.evaluate(f"(name) => {{ {theme} = name; }}", name)
+            serious = page.evaluate(
+                """async () => {
+                    const values = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+                    const box = document.querySelector('.accuracy-dialog');
+                    const found = await axe.run(box, {runOnly: {type: 'tag', values}});
+                    return found.violations
+                        .filter((item) => ['serious', 'critical'].includes(item.impact))
+                        .map((item) => item.id);
+                }"""
+            )
+            assert serious == [], (name, serious)
+
+    # The viewer steps a sample on an arrow key; not while this window has the focus.
+    dialog.get_by_role("button", name="Save the files").focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Escape")
+    budgeting.wait_for(lambda: dialog.count() == 0, "the window to close")
+    assert budgeting.slider("aria-valuenow") == 0
+    assert opener.evaluate("button => button === document.activeElement")
+
+
+def test_accuracy_against_bytes_shows_its_warning_a_fault_and_a_size_that_is_missing(
+    budgeting: _Session,
+) -> None:
+    """Runs scored under two evaluation presets, one with a fault spec and one without sizes:
+    the warning is the first remark, and a missing size is an empty cell with its reason."""
+    page = budgeting.page
+    opener = page.locator(".accuracy-card").get_by_role("button", name="Open")
+    budgeting.wait_for(lambda: opener.is_enabled(), "the run list")
+    opener.click()
+    dialog = page.get_by_role("dialog", name="Accuracy against bytes per frame")
+    for run_id in ODD_BUDGET_RUNS:
+        dialog.get_by_role("checkbox", name=run_id, exact=True).check()
+    kind = dialog.get_by_label("Sent by the agents of odd-unsized", exact=True)
+    kind.select_option("features")
+    dialog.get_by_role("button", name="Compare").click()
+    rows = dialog.locator("tbody tr")
+    budgeting.wait_for(lambda: rows.count() == len(ODD_BUDGET_RUNS), "the report")
+    remarks = dialog.get_by_role("list", name="Warnings and notes").locator("li")
+    said = remarks.first.text_content() or ""
+    assert said.startswith("warning: runs 'odd-fault' and 'odd-mapped' "), said
+    assert "evaluation preset" in said and "griffin-25m-acceptance-iou-mapped-v1" in said, said
+    cells = [
+        [row.nth(i).text_content() or "" for i in range(row.count())]
+        for row in (rows.nth(index).locator("th, td") for index in range(rows.count()))
+    ]
+    assert [row[1] for row in cells] == ["odd-mapped", "odd-fault", "odd-unsized"]
+    assert cells[1][-1] == "with a fault spec"
+    assert cells[2][-5:-1] == ["", "", "", ""]
+    assert cells[2][-1].startswith("not measured: the run has no transmitted sizes")
+    assert dialog.locator(".accuracy-joined").count() == 0
 
 
 # ---- Agent contribution ------------------------------------------------------------------
@@ -6540,7 +7008,13 @@ _FEATURE_GRID: dict[str, object] = {
 }
 
 
-def _store_features(predictions: Path, run_id: str, times: list[int], agents: list[str]) -> None:
+def _store_features(
+    predictions: Path,
+    run_id: str,
+    times: list[int],
+    agents: list[str],
+    weights: dict[str, Any] | None = None,
+) -> None:
     """Two frames of feature maps for the evaluated run, as the capture store stores them,
     then the byte budget: ``run.json`` says the scene's capture is partial and why."""
     writer: Any = load("opencood_features")  # the OpenCOOD plugin's own writer
@@ -6551,6 +7025,12 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     source = work.resolve() / "artifacts" / "m" / "features" / SCENE_FULL
     source.mkdir(parents=True)
     plane = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    model: dict[str, Any] = {"class": "Fixture", "agent_layer": "backbone"}
+    model["fused_layer"] = "fusion_net"
+    shares: Any = None
+    if weights is not None:  # equal shares, which add up to 1 in every cell
+        model["weights"] = weights
+        shares = np.full((len(agents), 2, 3), 1.0 / len(agents))
     for time_us in times:
         index, planes = writer.frame_documents(
             scene_id=SCENE_FULL,
@@ -6559,7 +7039,8 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
             agent_planes=np.array([plane * (i + 1) for i in range(len(agents))]),
             fused_plane=plane + 1.0,
             grid={**_FEATURE_GRID, "agent_id": agents[0]},
-            model={"class": "Fixture", "agent_layer": "backbone", "fused_layer": "fusion_net"},
+            model=model,
+            shares=shares,
         )
         (source / f"{time_us}.features.json").write_bytes(index)
         (source / f"{time_us}.features.bin").write_bytes(planes)
@@ -6575,22 +7056,28 @@ def _store_features(predictions: Path, run_id: str, times: list[int], agents: li
     run_json.write_text(json.dumps(meta), encoding="utf-8")
 
 
-def _write_feature_roots(base: Path) -> tuple[Path, Path, Path]:
+def _write_feature_roots(
+    base: Path, weights: dict[str, Any] | None = None
+) -> tuple[Path, Path, Path]:
     """The usual roots, with feature maps for the first two samples of the full scene's run."""
     scenes, maps, predictions = _write_roots(base)
     full = _full_scene()
     (run_id,) = [child.name for child in predictions.iterdir() if (child / "run.json").is_file()]
     times = list(pose_times(full))[:2]
-    _store_features(predictions, run_id, times, [agent.agent_id for agent in full.agents[:2]])
+    agents = [agent.agent_id for agent in full.agents[:2]]
+    _store_features(predictions, run_id, times, agents, weights)
     return scenes, maps, predictions
 
 
 @pytest.fixture
 def feature_viewer_url(tmp_path: Path) -> Iterator[str]:
+    yield from _serve_features(*_write_feature_roots(tmp_path))
+
+
+def _serve_features(scenes: Path, maps: Path, predictions: Path) -> Iterator[str]:
     bundle = _bundle_dir()
     if bundle is None:
         _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
-    scenes, maps, predictions = _write_feature_roots(tmp_path)
     app = create_app(root=scenes, token=None, maps=maps, predictions=predictions, static=bundle)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -6721,6 +7208,50 @@ def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
         switch.click()
         session.wait_for(lambda: _feature_quads(session) == [], "the maps turned off")
         assert card.count() == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture
+def weights_viewer_url(tmp_path: Path) -> Iterator[str]:
+    """As :func:`feature_viewer_url`, with the agents' shares in the fusion stored as well."""
+    said = {"measure": "fused_share", "layer": "backbone.fuse_modules.0.att", "reason": None}
+    yield from _serve_features(*_write_feature_roots(tmp_path, weights=said))
+
+
+def test_an_agents_share_in_the_fusion_can_be_chosen_and_says_what_it_is(
+    browser: Browser, weights_viewer_url: str
+) -> None:
+    """The Map list offers each agent's share after the maps before fusion. Once chosen, the
+    plane drawn is that agent's, and the legend says what the share is of, its range from 0
+    to 1, and that it is no proof that the agent helped, with a link to the guide."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
+    session = _Session(page, weights_viewer_url)
+    drawn = "() => window.__COPERCEIVE_STAGE__.features.children.map((mesh) => mesh.userData.plane)"
+    try:
+        session.open()
+        page.get_by_role("switch", name="Show feature maps").click()
+        session.wait_for(lambda: page.evaluate(drawn) == ["fused"], "the fused map")
+        choice = page.locator(".feature-choice select")
+        values = [option.get_attribute("value") for option in choice.locator("option").all()]
+        assert [str(value).split(":")[0] for value in values] == ["fused"] + ["agent"] * 2 + [
+            "weight"
+        ] * 2
+        assert "(share in the fusion)" in choice.locator("option").nth(4).inner_text()
+        block = page.locator(".feature-maps")
+        assert "low" in block.inner_text() and "proof" not in block.inner_text()
+        choice.select_option(index=4)
+        session.wait_for(lambda: page.evaluate(drawn) == [values[4]], "the second agent's share")
+        session.wait_for(lambda: "proof" in block.inner_text(), "the legend of the share")
+        text = block.inner_text()
+        assert "Share of the fused value that comes from this agent: 0 to 1 for every agent" in text
+        assert "It describes one step inside the model. It is not a proof that the agent" in text
+        assert "low" not in text.split("\n")
+        link = block.get_by_role("link", name="measure what an agent adds")
+        assert str(link.get_attribute("href")).endswith("/docs/guides/agent-contribution/")
+        assert "Fusion weights not available" not in text
         assert session.errors == [], session.errors
     finally:
         page.close()

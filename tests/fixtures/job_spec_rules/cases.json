@@ -1,0 +1,605 @@
+{
+ "about": "Texts the capsule format takes or refuses, by the rule of docs/spec/repro-card-v2.schema.json that decides. tests/test_app_job_spec.py holds each row to the schema, and src-tauri/src/job_spec.rs holds the checks the app makes before it writes a job spec to the same rows.",
+ "cases": [
+  {
+   "rule": "name",
+   "text": "scene 1",
+   "fits": true,
+   "why": "a space inside"
+  },
+  {
+   "rule": "name",
+   "text": "-rsu 'a' \"b\" $HOME `id` \u00e9",
+   "fits": true,
+   "why": "quotes, $, a backtick, a leading - and a non-ASCII letter"
+  },
+  {
+   "rule": "name",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": true,
+   "why": "the longest name"
+  },
+  {
+   "rule": "name",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "one character more"
+  },
+  {
+   "rule": "name",
+   "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "fits": true,
+   "why": "the length counts characters, not bytes"
+  },
+  {
+   "rule": "name",
+   "text": "",
+   "fits": false,
+   "why": "empty"
+  },
+  {
+   "rule": "name",
+   "text": " a",
+   "fits": false,
+   "why": "a space first"
+  },
+  {
+   "rule": "name",
+   "text": "a ",
+   "fits": false,
+   "why": "a space last"
+  },
+  {
+   "rule": "name",
+   "text": "~a",
+   "fits": false,
+   "why": "a ~ first"
+  },
+  {
+   "rule": "name",
+   "text": ".",
+   "fits": false,
+   "why": "the folder itself"
+  },
+  {
+   "rule": "name",
+   "text": "..",
+   "fits": false,
+   "why": "the folder above"
+  },
+  {
+   "rule": "name",
+   "text": "a/b",
+   "fits": false,
+   "why": "a path"
+  },
+  {
+   "rule": "name",
+   "text": "a\\b",
+   "fits": false,
+   "why": "a backslash"
+  },
+  {
+   "rule": "name",
+   "text": "a@b",
+   "fits": false,
+   "why": "an account"
+  },
+  {
+   "rule": "name",
+   "text": "a\nb",
+   "fits": false,
+   "why": "a line break"
+  },
+  {
+   "rule": "name",
+   "text": "a\u0085b",
+   "fits": false,
+   "why": "a C1 control character"
+  },
+  {
+   "rule": "name",
+   "text": "a\u2028b",
+   "fits": false,
+   "why": "a line separator"
+  },
+  {
+   "rule": "name",
+   "text": "a~b",
+   "fits": true,
+   "why": "a ~ inside"
+  },
+  {
+   "rule": "label",
+   "text": "nvidia/cuda-11.8",
+   "fits": true,
+   "why": "a / after a letter"
+  },
+  {
+   "rule": "label",
+   "text": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"}]",
+   "fits": true,
+   "why": "JSON with both quotes, $ and a backtick"
+  },
+  {
+   "rule": "label",
+   "text": "a b",
+   "fits": true,
+   "why": "a space"
+  },
+  {
+   "rule": "label",
+   "text": "10.0.0.1",
+   "fits": true,
+   "why": "an address without a port"
+  },
+  {
+   "rule": "label",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": true,
+   "why": "the longest text"
+  },
+  {
+   "rule": "label",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "one character more"
+  },
+  {
+   "rule": "label",
+   "text": "",
+   "fits": false,
+   "why": "empty: an option may be, a label may not"
+  },
+  {
+   "rule": "label",
+   "text": "/etc/x",
+   "fits": false,
+   "why": "a path"
+  },
+  {
+   "rule": "label",
+   "text": "a /b",
+   "fits": false,
+   "why": "a path after a space"
+  },
+  {
+   "rule": "label",
+   "text": "k=/b",
+   "fits": false,
+   "why": "a path after ="
+  },
+  {
+   "rule": "label",
+   "text": "a//b",
+   "fits": false,
+   "why": "a / after a /"
+  },
+  {
+   "rule": "label",
+   "text": "~",
+   "fits": false,
+   "why": "a home folder"
+  },
+  {
+   "rule": "label",
+   "text": "\"~x\"",
+   "fits": false,
+   "why": "a home folder after a quote"
+  },
+  {
+   "rule": "label",
+   "text": "\u00e9/b",
+   "fits": false,
+   "why": "a / after a letter that is not ASCII"
+  },
+  {
+   "rule": "label",
+   "text": "a@b",
+   "fits": false,
+   "why": "an account"
+  },
+  {
+   "rule": "label",
+   "text": "C:\\x",
+   "fits": false,
+   "why": "a backslash"
+  },
+  {
+   "rule": "label",
+   "text": "10.0.0.1:22",
+   "fits": false,
+   "why": "an address with a port"
+  },
+  {
+   "rule": "label",
+   "text": "a\tb",
+   "fits": false,
+   "why": "a tab"
+  },
+  {
+   "rule": "label",
+   "text": "a\u2029b",
+   "fits": false,
+   "why": "a paragraph separator"
+  },
+  {
+   "rule": "option",
+   "text": "nvidia/cuda-11.8",
+   "fits": true,
+   "why": "a / after a letter"
+  },
+  {
+   "rule": "option",
+   "text": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` \u00e9\"}]",
+   "fits": true,
+   "why": "JSON with both quotes, $ and a backtick"
+  },
+  {
+   "rule": "option",
+   "text": "a b",
+   "fits": true,
+   "why": "a space"
+  },
+  {
+   "rule": "option",
+   "text": "10.0.0.1",
+   "fits": true,
+   "why": "an address without a port"
+  },
+  {
+   "rule": "option",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": true,
+   "why": "the longest text"
+  },
+  {
+   "rule": "option",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "one character more"
+  },
+  {
+   "rule": "option",
+   "text": "",
+   "fits": true,
+   "why": "empty: an option may be, a label may not"
+  },
+  {
+   "rule": "option",
+   "text": "/etc/x",
+   "fits": false,
+   "why": "a path"
+  },
+  {
+   "rule": "option",
+   "text": "a /b",
+   "fits": false,
+   "why": "a path after a space"
+  },
+  {
+   "rule": "option",
+   "text": "k=/b",
+   "fits": false,
+   "why": "a path after ="
+  },
+  {
+   "rule": "option",
+   "text": "a//b",
+   "fits": false,
+   "why": "a / after a /"
+  },
+  {
+   "rule": "option",
+   "text": "~",
+   "fits": false,
+   "why": "a home folder"
+  },
+  {
+   "rule": "option",
+   "text": "\"~x\"",
+   "fits": false,
+   "why": "a home folder after a quote"
+  },
+  {
+   "rule": "option",
+   "text": "\u00e9/b",
+   "fits": false,
+   "why": "a / after a letter that is not ASCII"
+  },
+  {
+   "rule": "option",
+   "text": "a@b",
+   "fits": false,
+   "why": "an account"
+  },
+  {
+   "rule": "option",
+   "text": "C:\\x",
+   "fits": false,
+   "why": "a backslash"
+  },
+  {
+   "rule": "option",
+   "text": "10.0.0.1:22",
+   "fits": false,
+   "why": "an address with a port"
+  },
+  {
+   "rule": "option",
+   "text": "a\tb",
+   "fits": false,
+   "why": "a tab"
+  },
+  {
+   "rule": "option",
+   "text": "a\u2029b",
+   "fits": false,
+   "why": "a paragraph separator"
+  },
+  {
+   "rule": "fault",
+   "text": "latency_frames=2,seed=0",
+   "fits": true,
+   "why": "a version 1 text"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a b\":{\"drop\":true}},\"seed\":3}",
+   "fits": true,
+   "why": "a plain agent id"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"-r 'a' \\\"b\\\" $HOME `id` \\u00e9\":{\"drop\":true}},\"seed\":3}",
+   "fits": true,
+   "why": "escaped quotes and a non-ASCII letter as an escape"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a/b\":{\"drop\":true}},\"seed\":3}",
+   "fits": true,
+   "why": "a / after a letter"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\\\b\":{\"drop\":true}},\"seed\":3}",
+   "fits": true,
+   "why": "an escaped backslash inside a word"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\u007fb\":{\"drop\":true}},\"seed\":3}",
+   "fits": true,
+   "why": "the escape of DEL"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"/a\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a path"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"~a\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a home folder"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\n/b\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a path after an escape"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"\\u00e9/b\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a path after a \\u escape"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"\\\\a\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a backslash first"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"C:\\\\a\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a Windows path"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\\\\\\\b\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "two escaped backslashes"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a@b\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "an account"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"10.0.0.1:22\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "an address with a port"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\u0041\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "the escape of a printable ASCII letter"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\u00E9\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "an escape in upper case"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\\/b\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "an escape canonical JSON never writes"
+  },
+  {
+   "rule": "fault",
+   "text": "{\"agents\":{\"a\u00e9\n\":{\"drop\":true}},\"seed\":3}",
+   "fits": false,
+   "why": "a line break"
+  },
+  {
+   "rule": "fault",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "too long"
+  },
+  {
+   "rule": "segment",
+   "text": "$USER",
+   "fits": true,
+   "why": "letters, digits and _.${}-"
+  },
+  {
+   "rule": "segment",
+   "text": "${SLURM_JOB_ID}",
+   "fits": true,
+   "why": "letters, digits and _.${}-"
+  },
+  {
+   "rule": "segment",
+   "text": "a.b_c-1",
+   "fits": true,
+   "why": "letters, digits and _.${}-"
+  },
+  {
+   "rule": "segment",
+   "text": "...",
+   "fits": true,
+   "why": "letters, digits and _.${}-"
+  },
+  {
+   "rule": "segment",
+   "text": "",
+   "fits": false,
+   "why": "empty"
+  },
+  {
+   "rule": "segment",
+   "text": ".",
+   "fits": false,
+   "why": "the folder itself"
+  },
+  {
+   "rule": "segment",
+   "text": "..",
+   "fits": false,
+   "why": "the folder above"
+  },
+  {
+   "rule": "segment",
+   "text": "a b",
+   "fits": false,
+   "why": "a space"
+  },
+  {
+   "rule": "segment",
+   "text": "a/b",
+   "fits": false,
+   "why": "two segments"
+  },
+  {
+   "rule": "segment",
+   "text": "$(id)",
+   "fits": false,
+   "why": "a command"
+  },
+  {
+   "rule": "segment",
+   "text": "\u00e9",
+   "fits": false,
+   "why": "not ASCII"
+  },
+  {
+   "rule": "segment",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "too long"
+  },
+  {
+   "rule": "option_name",
+   "text": "ckpt_root-2",
+   "fits": true,
+   "why": "lower case, digits, _ and -"
+  },
+  {
+   "rule": "option_name",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": true,
+   "why": "the longest name"
+  },
+  {
+   "rule": "option_name",
+   "text": "",
+   "fits": false,
+   "why": "empty"
+  },
+  {
+   "rule": "option_name",
+   "text": "Ckpt",
+   "fits": false,
+   "why": "an upper-case letter"
+  },
+  {
+   "rule": "option_name",
+   "text": "a b",
+   "fits": false,
+   "why": "a space"
+  },
+  {
+   "rule": "option_name",
+   "text": "a.b",
+   "fits": false,
+   "why": "a dot"
+  },
+  {
+   "rule": "option_name",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fits": false,
+   "why": "too long"
+  },
+  {
+   "rule": "commit",
+   "text": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+   "fits": true,
+   "why": "40 hex digits"
+  },
+  {
+   "rule": "commit",
+   "text": "0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A",
+   "fits": false,
+   "why": "upper case"
+  },
+  {
+   "rule": "commit",
+   "text": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+   "fits": false,
+   "why": "too short"
+  },
+  {
+   "rule": "commit",
+   "text": "",
+   "fits": false,
+   "why": "empty"
+  },
+  {
+   "rule": "commit",
+   "text": "gggggggggggggggggggggggggggggggggggggggg",
+   "fits": false,
+   "why": "not hex"
+  }
+ ]
+}

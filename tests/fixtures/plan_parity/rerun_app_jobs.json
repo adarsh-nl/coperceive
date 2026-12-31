@@ -4317,6 +4317,181 @@
         "time": "00:20:00"
       },
       "source": null
+    },
+    "path_options": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "raw",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "media-1",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-ckpt_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "option-nusc_root",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "results_nusc_det.json",
+          "kind": "file",
+          "name": "option-det_json",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": false,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "vehicle-side",
+      "options": [
+        {
+          "name": "ckpt_root",
+          "value": {
+            "binding": "option-ckpt_root"
+          }
+        },
+        {
+          "name": "nusc_root",
+          "value": {
+            "binding": "option-nusc_root"
+          }
+        },
+        {
+          "name": "det_json",
+          "value": {
+            "binding": "option-det_json"
+          }
+        }
+      ],
+      "perturbation": null,
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "cli"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": null,
+      "script_sha256": null,
+      "slurm": {
+        "constraint": "a40",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 100.0,
+              "model": "vehicle-side",
+              "per_sample_s": 0.394,
+              "source": "manifest",
+              "staging_s": 700.0
+            }
+          ],
+          "samples": 1490
+        },
+        "gres": "gpu:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "model-griffin-plan-1790000000-aabbccddeeff",
+        "mem_gb": 64,
+        "modules": [
+          "nvidia/cuda-11.8",
+          "nvidia/cuda-11.x_cudnn-8.6"
+        ],
+        "own_constraint": false,
+        "own_gres": false,
+        "partition": "gpu-a40",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "01:00:00"
+      },
+      "source": null
     }
   }
 }

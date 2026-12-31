@@ -46,6 +46,7 @@ import { createMeasureLayer, type MeasureLayer } from "./measureLayer";
 import { pickScene } from "./scenePick";
 import { MEASURE_IDLE, useMeasure, type MeasureHandlers } from "./useMeasure";
 import PayloadPanel from "./PayloadPanel";
+import AccuracyBytesPanel from "./AccuracyBytesPanel";
 import FailuresPanel from "./FailuresPanel";
 import LivePanel from "./LivePanel";
 import { growTimes, isLiveScene, LIVE_SCENE_ID, LIVE_SCENE_LABEL, livePredictions, summaryPath } from "./live";
@@ -140,9 +141,11 @@ import {
   isFeatureIndex,
   pickPlane,
   planeTexels,
+  shownChoice,
   type FeatureIndex,
   type PlaneChoice,
 } from "./featureMaps";
+import { missingPlaneNote } from "./fusionWeights";
 import { useFeatureMaps } from "./featureMapsSetting";
 import ContributionPanel from "./ContributionPanel";
 import { useContribution } from "./useContribution";
@@ -4490,7 +4493,7 @@ export default function Viewer({
   // maps (preview) is on, read when the user turns them on, for the run chosen in Predictions.
   const [featureSetting] = useFeatureMaps();
   const [featureOn, setFeatureOn] = useState(false);
-  const [featureChoice, setFeatureChoice] = useState<PlaneChoice>(FUSED);
+  const [featureWanted, setFeatureWanted] = useState<PlaneChoice>(FUSED);
   const [featureAnswer, setFeatureAnswer] = useState<{ key: string; index: FeatureIndex | null; note: string } | null>(null);
   const [featureBytes, setFeatureBytes] = useState<{ key: string; bytes: Uint8Array | null; note: string } | null>(null);
   const featureCache = useRef(createPlanesCache());
@@ -4521,6 +4524,7 @@ export default function Viewer({
   }, [featureKey, featureScene, featureRun, effectiveToken]);
   const liveFeature = featureAnswer && featureAnswer.key === featureKey ? featureAnswer : null;
   const featureIndex = liveFeature?.index ?? null;
+  const featureChoice = useMemo(() => shownChoice(featureIndex, featureWanted), [featureIndex, featureWanted]);
   const featureFrame =
     featureIndex && frameScene === featureIndex.scene_id && frameTime !== null
       ? (featureIndex.frames.find((frame) => frame.time_us === frameTime) ?? null)
@@ -4590,7 +4594,7 @@ export default function Viewer({
       liveBytes?.note ||
       (featureIndex && summary
         ? featureFrame && !featurePlane
-          ? "This sample's map has no plane for the chosen agent: the run saved none for it at this time. Choose another map."
+          ? missingPlaneNote(featureFrame, featureChoice)
           : featureNote(featureIndex, summary.times_us, frameTime)
         : "");
 
@@ -6080,7 +6084,7 @@ export default function Viewer({
               index={featureIndex}
               note={featurePanelNote}
               choice={featureChoice}
-              onChoice={setFeatureChoice}
+              onChoice={setFeatureWanted}
               plane={featureDrawn ? featurePlane : null}
               name={(agentId) => agentNames.get(agentId) ?? agentId}
             />
@@ -6629,6 +6633,7 @@ export default function Viewer({
                   setFrameIndex(index);
                 }}
               />
+              <AccuracyBytesPanel runs={runs} token={effectiveToken} onOpen={() => setPlaying(false)} />
               <FailuresPanel run={runs === null ? undefined : (run?.run_id ?? null)} runs={runs ?? []} token={effectiveToken} />
               </>
               )}

@@ -20,10 +20,12 @@ A second renderer in the app would have to copy each of these, and every copy is
 - **Two steps, each confirmed.** The command without `--submit` writes the files and submits nothing; the same command with `--submit` submits the array once and records its job id. Each runs only after the shared confirmation dialog showed that exact command, and only if the command built again from the request is the confirmed text.
 - **No listed differences.** The app's job array is the command line's job array byte for byte. `tests/fixtures/plan_parity/sweep_array_cases.json` holds the app's command for each case; the Rust test holds the renderer to it word for word, and `tests/test_sweep_array_app_parity.py` runs it and the same sweep as a user types it, and requires the same files and the same printed lines.
 
+- **Scoring is the same kind of step.** The app renders `coperceive robustness sweep ... --slurm --score-only --submit` from the same request, and the cluster's coperceive writes that job too. The app reads the scores back from `sweep.json` and trusts nothing in it: scores of other cells than the array's are refused as a whole.
+
 ## Consequences
 
 - The app needs coperceive 0.2.0 or later on the cluster to write a sweep's array; with an older one it says so and runs nothing more.
 - Writing the files runs coperceive on the login node for as long as planning takes (it reads the selected scenes), as the command line does.
-- A job array writes no job spec, so an array case has no rerun entry in `rerun_cases.json`; the note there says why.
+- The cluster's coperceive keeps a job spec for each task of the array, in one file beside the script (`<run id>.array.jobs.jsonl`), so the app writes none for an array. An array case has no rerun entry in `rerun_cases.json`, because a capsule describes one run; the note there says so.
 - The app reads each task's state itself, read only, with the questions `coperceive robustness status` asks (plus the job name and user, to check the array is the user's own); its reader and the command line's are held to one vector file (`tests/fixtures/slurm_array_task_states.json`), and a test holds its two commands to the command line's.
 - Model runs are unchanged: ADR 0021 still holds for them.

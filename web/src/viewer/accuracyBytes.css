@@ -1,0 +1,43 @@
+/* "Accuracy against bytes" (AccuracyBytesPanel.tsx): a wide window over the viewer, built from
+   the theme tokens. The plot is the command's own picture, which has a white ground. */
+
+.dialog.accuracy-dialog { width: min(1100px, 100%); max-height: 90vh; font-size: 13px; }
+.accuracy-runs { margin: 12px 0 0; padding: 0; border: 0; max-height: 14rem; overflow: auto; }
+.accuracy-runs legend { padding: 0; color: var(--muted); }
+.accuracy-runs > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 3px 0; }
+/* .dialog label is a small upper-case caption; a run id must read as it is written. */
+.accuracy-dialog .accuracy-runs label {
+  flex: 1 1 16rem;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.accuracy-dialog .accuracy-runs input { min-width: 0; padding: 0; }
+.accuracy-dialog select {
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sunken);
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.accuracy-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 12px; }
+.accuracy-state:empty, .accuracy-saved:empty { margin: 0; }
+.accuracy-note { margin: 12px 0 0; padding-left: 8px; border-left: 2px solid var(--text); overflow-wrap: anywhere; }
+.accuracy-note p { margin: 0 0 4px; }
+.accuracy-report img { display: block; width: min(860px, 100%); margin: 12px auto 0; border: 1px solid var(--line); }
+.accuracy-caption, .accuracy-joined { overflow-wrap: anywhere; }
+.accuracy-remarks { margin: 8px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.accuracy-table-wrap { margin-top: 12px; overflow: auto; border: 1px solid var(--line); }
+.accuracy-table-wrap table { width: 100%; border-collapse: collapse; }
+.accuracy-table-wrap th, .accuracy-table-wrap td { padding: 3px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.accuracy-table-wrap td { min-width: 2rem; }
+.accuracy-table-wrap .accuracy-number { text-align: right; font-variant-numeric: tabular-nums; }
