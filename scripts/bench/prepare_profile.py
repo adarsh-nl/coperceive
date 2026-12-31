@@ -5,7 +5,7 @@
     python scripts/bench/prepare_profile.py [--agents 2] [--frames 40] [--points 60000]
         [--images originals previews] [--top 25]
 
-The scene is sized like a real OPV2V one (ASCII ``x y z intensity`` PCD sweeps,
+The scene is sized like a real OPV2V one (ASCII ``x y z rgb`` PCD sweeps,
 four 800x600 PNG cameras per agent and frame, numpy-tagged YAML records); no
 dataset bytes. Prints one JSON line per phase (wall and CPU seconds) and the
 heaviest functions from cProfile, grouped into: lidar read/convert, records,
@@ -58,7 +58,7 @@ def build(raw: Path, agents: int, frames: int, points: int) -> None:
         '{"world": {"fixed_delta_seconds": 0.05, "sync_mode": true}}'
     )
     header = (
-        "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z intensity\n"
+        "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z rgb\n"
         "SIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\nWIDTH {n}\nHEIGHT 1\n"
         "VIEWPOINT 0 0 0 1 0 0 0\nPOINTS {n}\nDATA ascii\n"
     )
@@ -97,10 +97,12 @@ def build(raw: Path, agents: int, frames: int, points: int) -> None:
             text = json.dumps(record).replace(", 90.0, 0.0]", ", " + NUMPY_YAW + ", 0.0]", 1)
             (agent / f"{stem}.yaml").write_text(text)
             xyz = rng.uniform(-80, 80, size=(points, 4)).astype(np.float32)
-            xyz[:, 3] = rng.random(points, dtype=np.float32)
+            # The intensity is the red channel of the packed colour, as in the release.
+            red = rng.integers(158, 254, size=points, dtype=np.uint32)
+            xyz[:, 3] = (red << 16).view(np.float32)
             with open(agent / f"{stem}.pcd", "w", encoding="ascii") as handle:
                 handle.write(header.format(n=points))
-                np.savetxt(handle, xyz, fmt="%.4f")
+                np.savetxt(handle, xyz, fmt=["%.4f", "%.4f", "%.4f", "%.9e"])
             for c in range(4):
                 os.link(png, agent / f"{stem}_camera{c}.png")
     png.unlink()

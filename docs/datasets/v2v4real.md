@@ -26,7 +26,7 @@ The catalog status is `local-import`.
 | | |
 | --- | --- |
 | Agents | `{split}/{scene}/{agent}/`, type `vehicle` |
-| LiDAR | `{frame:06d}.pcd`, fields `x y z`. Intensity is filled with `0.0` |
+| LiDAR | `{frame:06d}.pcd`, fields `x y z` and the intensity, which is the red channel of `rgb` scaled to 0 to 1, as the official loader reads it. A missing cloud is skipped; a cloud without `rgb` is refused. Which quantity the intensity is, and its scale, are **unverified** ([V4R-3](../geometry/conventions.md#v4r-3)) |
 | Cameras | No `images` stream. `camera*` records are optional. The manifest comment says the extracted release is LiDAR-only |
 | Boxes and classes | `vehicles` stored with `frame: world`. Category is filled as `vehicle` |
 | Maps | Not in the manifest. `world_frame` is `v2v4real-world`, marked unverified in the manifest |
@@ -62,6 +62,7 @@ coperceive eval run RUN_ID --root /data/v2v4real-scenes
 
 - World-frame handedness: **unverified**. The adapter mirrors on a CARLA assumption. See [V4R-1](../geometry/conventions.md#v4r-1).
 - LiDAR +y: **unverified**. See [V4R-2](../geometry/conventions.md#v4r-2).
+- Intensity: stored as `0.0` until v0.2.0, read from the red channel since. Its values are low on average, much lower than those of OPV2V and V2XSet, so a model trained on those datasets reads another range of intensity here. Which quantity it is, and its scale, are **unverified**. See [V4R-3](../geometry/conventions.md#v4r-3) and what to do with [scenes prepared before v0.2.0](opv2v.md#scenes-prepared-before-v020).
 - `lidar_pose` is a 4×4 LiDAR-to-world matrix. Every record of the real test split stores it as a numpy-tagged 4×4 array, with `true_ego_pos` an alias of it (checked 2026-12-02; prepare job 869055 failed on it before v0.1.2). Since v0.1.2 the adapter reads that matrix, as nested lists or in numpy YAML tags, and refuses one that is not rigid (last row `0 0 0 1`, rotation orthonormal with determinant +1, within 1e-4), naming the file. A flat six-value `[x, y, z, roll, yaw, pitch]` is refused: no released file or excerpt shows one. The train split's form is **unverified**. See [V4R-4](../geometry/conventions.md#v4r-4) and [V4R-5](../geometry/conventions.md#v4r-5).
 - Box pitch and roll would be stored with the wrong sign if they were non-zero. See [V4R-6](../geometry/conventions.md#v4r-6).
 - Boxes are annotated in the vehicle LiDAR frame. v0.1.1 stored them as world boxes; v0.1.2 reads them in the LiDAR frame. See [V4R-7](../geometry/conventions.md#v4r-7) (checked on real data (6 frames, 4 recordings)).

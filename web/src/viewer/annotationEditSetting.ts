@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * "Edit boxes (preview)" (Settings → Viewer, main window only): whether the viewer shows
- * Edit boxes, which writes annotation patches beside the scenes. Off by default while the
- * annotation work is a preview. Stored in state.json as `annotation_editing`; the viewer
+ * "Edit boxes" (Settings → Viewer, main window only): whether the viewer shows Edit boxes,
+ * which writes annotation patches beside the scenes. On by default; the card starts closed and
+ * asks the server for nothing until it is shown. A page in a browser cannot save the setting
+ * and always has the card. Stored in state.json as `annotation_editing`; the viewer
  * window reads it (the Rust state layer refuses a write from that window), applies a
  * change made in this window at once and reads the setting again when it gets focus.
  */
 import { useEffect, useState } from "react";
 import { getViewerPreferences, updatePersistentState } from "../desktop/local";
 
-export const DEFAULT_ANNOTATION_EDITING = false;
+export const DEFAULT_ANNOTATION_EDITING = true;
 
 /** Fired on window when the setting changes in this window; detail is the new value. */
 export const ANNOTATION_EDITING_EVENT = "coperceive-annotation-editing";
