@@ -2289,6 +2289,112 @@
         }
       }
     },
+    "/api/scenes/{scene_id}/patches/{patch_id}/label-export": {
+      "get": {
+        "summary": "Label Export",
+        "description": "What the scene's label format holds, and the last check or export of this server.",
+        "operationId": "label_export_api_scenes__scene_id__patches__patch_id__label_export_get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelExportView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Start Label Export",
+        "description": "Start ``coperceive patches export`` for the patch, or a check that writes nothing.\nThe answer comes at once with ``run`` running; ``GET`` says how it ended. 409 while\nanother one runs, or when the patch changed after it was read.",
+        "operationId": "start_label_export_api_scenes__scene_id__patches__patch_id__label_export_post",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "patch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Patch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelExportView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenes/{scene_id}/predictions/{run_id}/box-comparison": {
       "get": {
         "summary": "Scene Box Comparison",
@@ -7579,6 +7685,376 @@
           "name"
         ],
         "title": "JobRequest"
+      },
+      "LabelExportFormat": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "files": {
+            "type": "string",
+            "title": "Files"
+          },
+          "whose": {
+            "type": "string",
+            "title": "Whose"
+          },
+          "track_id": {
+            "type": "string",
+            "title": "Track Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "tilt": {
+            "type": "string",
+            "title": "Tilt"
+          },
+          "visibility": {
+            "type": "string",
+            "title": "Visibility"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset",
+          "files",
+          "whose",
+          "track_id",
+          "category",
+          "tilt",
+          "visibility"
+        ],
+        "title": "LabelExportFormat",
+        "description": "What the dataset's label files hold, in the words of the guide's table."
+      },
+      "LabelExportLeftOut": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "time_us": {
+            "type": "integer",
+            "title": "Time Us"
+          },
+          "box": {
+            "type": "string",
+            "title": "Box"
+          },
+          "what": {
+            "type": "string",
+            "title": "What"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "time_us",
+          "box",
+          "what",
+          "reason"
+        ],
+        "title": "LabelExportLeftOut"
+      },
+      "LabelExportOutcome": {
+        "properties": {
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "files_changed": {
+            "type": "integer",
+            "title": "Files Changed"
+          },
+          "kept": {
+            "type": "integer",
+            "title": "Kept"
+          },
+          "changed": {
+            "type": "integer",
+            "title": "Changed"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          },
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted"
+          },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/LabelExportLeftOut"
+            },
+            "type": "array",
+            "title": "Left Out"
+          },
+          "fields_kept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields Kept"
+          },
+          "fields_emptied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields Emptied"
+          },
+          "keyframe_marks_not_written": {
+            "type": "integer",
+            "title": "Keyframe Marks Not Written"
+          },
+          "holds_ids": {
+            "type": "boolean",
+            "title": "Holds Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files",
+          "files_changed",
+          "kept",
+          "changed",
+          "added",
+          "deleted",
+          "left_out",
+          "fields_kept",
+          "fields_emptied",
+          "keyframe_marks_not_written",
+          "holds_ids"
+        ],
+        "title": "LabelExportOutcome",
+        "description": "What was written, or after a check what would be, with ``left_out`` left out."
+      },
+      "LabelExportParam": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "recorded": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "recorded"
+        ],
+        "title": "LabelExportParam",
+        "description": "A parameter of the dataset's adapter; ``recorded`` is the scene's value, if it has one."
+      },
+      "LabelExportRequest": {
+        "properties": {
+          "expected_entries": {
+            "type": "integer",
+            "title": "Expected Entries"
+          },
+          "write": {
+            "type": "boolean",
+            "title": "Write"
+          },
+          "raw": {
+            "type": "string",
+            "title": "Raw"
+          },
+          "out": {
+            "type": "string",
+            "title": "Out"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "leave_out": {
+            "type": "boolean",
+            "title": "Leave Out",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_entries",
+          "write",
+          "raw",
+          "out",
+          "params"
+        ],
+        "title": "LabelExportRequest",
+        "description": "Check an export (``write`` false: nothing is written) or make it. ``raw`` is the raw\ndataset's folder and ``out`` the folder to create, both full paths on the server's\ncomputer. ``expected_entries`` is the number of log entries of the patch as the client\nlast read it (409 when it changed). With ``leave_out`` what the format cannot hold is\nleft out; without it such an export is refused."
+      },
+      "LabelExportRun": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "State"
+          },
+          "write": {
+            "type": "boolean",
+            "title": "Write"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "raw": {
+            "type": "string",
+            "title": "Raw"
+          },
+          "out": {
+            "type": "string",
+            "title": "Out"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelExportOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "write",
+          "scene_id",
+          "patch_id",
+          "entries",
+          "raw",
+          "out",
+          "params",
+          "folder",
+          "outcome",
+          "problem"
+        ],
+        "title": "LabelExportRun",
+        "description": "A check or an export for the patch with ``entries`` log entries. ``raw`` and ``out``\nare as they were given, ``folder`` is ``out`` as a full path. ``problem`` says why a\nfailed one was refused or stopped; no folder of that name was made."
+      },
+      "LabelExportView": {
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "patch_id": {
+            "type": "string",
+            "title": "Patch Id"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelExportFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/LabelExportParam"
+            },
+            "type": "array",
+            "title": "Params"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelExportRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene_id",
+          "patch_id",
+          "entries",
+          "unavailable",
+          "format",
+          "params",
+          "run"
+        ],
+        "title": "LabelExportView",
+        "description": "``unavailable`` says why the labels of this scene cannot be exported here. ``run`` is\nthe server's last check or export, which may be one of another patch."
       },
       "LibraryBasis": {
         "properties": {

@@ -82,7 +82,7 @@ function isLibraryScene(value: unknown): value is LibraryScene {
   return isBasis(body.basis) && typeof body.log_entries === "number" && (counted || typeof body.error === "string");
 }
 
-async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
+export async function ask<T>(path: string, init: RequestInit, valid: (value: unknown) => value is T): Promise<Answer<T>> {
   let response: Response;
   try {
     response = await fetch(`${apiBase()}${path}`, init);

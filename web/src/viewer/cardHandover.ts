@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * What the Edit boxes card of one scene leaves for the card of the next: the scene and patch
- * to open from the list of scenes, what was typed and not applied (kept per scene and patch),
- * and the failure of a change whose answer came after its scene was left. It lives while the
- * library is open. No React and no DOM.
+ * What the Edit boxes card of one scene leaves for the card of the next: whether it is shown,
+ * the scene and patch to open from the list of scenes, what was typed and not applied (kept per
+ * scene and patch), and the failure of a change whose answer came after its scene was left. It
+ * lives while the library is open. No React and no DOM.
  */
 import type { AddFields, BoxFields, FieldErrors } from "./annotationEdit";
 
@@ -85,6 +85,7 @@ export class CardHandover {
   private wanted: Wanted | null = null;
   private readonly typed = new Map<string, Typed>();
   private said: readonly string[] = [];
+  private shown = false;
   private readonly listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -95,9 +96,21 @@ export class CardHandover {
   /** The failures to show, oldest first. */
   readonly notices = (): readonly string[] => this.said;
 
+  /** Whether the person has the card open: false until Show, and as it was left after a change of scene. */
+  readonly isShown = (): boolean => this.shown;
+
+  show(shown: boolean): void {
+    this.shown = shown;
+    this.tell();
+  }
+
+  private tell(): void {
+    for (const listener of this.listeners) listener();
+  }
+
   private say(said: readonly string[]): void {
     this.said = said;
-    for (const listener of this.listeners) listener();
+    this.tell();
   }
 
   notice(text: string): void {
