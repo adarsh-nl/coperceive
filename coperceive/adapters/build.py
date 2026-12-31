@@ -962,7 +962,12 @@ class ManifestAdapter:
             if spec.reader == "ply":
                 return read_ply(path, fields=spec.fields, intensity_fill=spec.intensity_fill)
             if spec.reader == "pcd":
-                return read_pcd(path, fields=spec.fields, intensity_fill=spec.intensity_fill)
+                return read_pcd(
+                    path,
+                    fields=spec.fields,
+                    intensity_fill=spec.intensity_fill,
+                    intensity_channel=spec.intensity_channel,
+                )
             if spec.reader == "bin_f32":
                 assert spec.stride is not None
                 return read_bin_f32(

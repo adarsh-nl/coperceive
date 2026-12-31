@@ -137,6 +137,7 @@ def test_without_a_document_the_routes_say_how_to_write_one(root: Path) -> None:
         assert f"run {other!r} has no contribution document" in detail
         assert f"coperceive eval contribution report {other} RUN..." in detail
         assert f"--json PREDICTIONS/{other}/contribution.json" in detail
+        assert "for a cluster run: on the cluster, then choose Open predictions again" in detail
 
 
 def _not_json(path: Path) -> None:
@@ -147,8 +148,18 @@ def _not_a_document(path: Path) -> None:
     path.write_text(json.dumps({"format": "x"}), encoding="utf-8")
 
 
+def _too_deep(path: Path) -> None:
+    path.write_text("[" * 100_000, encoding="utf-8")
+
+
+def _too_large_a_number(path: Path) -> None:
+    path.write_text(json.dumps({"moved_m": 10**400}), encoding="utf-8")
+
+
 DAMAGE: list[tuple[str, Callable[[Path], None], str]] = [
     ("not json", _not_json, "cannot be read as JSON"),
+    ("too deep", _too_deep, "cannot be read as JSON"),
+    ("number", _too_large_a_number, "document (a number in it is too large)"),
     ("checker", _not_a_document, "document ($: missing format_version and 7 more)"),
 ]
 

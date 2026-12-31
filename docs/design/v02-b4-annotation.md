@@ -1,7 +1,7 @@
 # v0.2 B4: assisted cross-agent annotation
 
 Written on 2026-12-22 against `release/v0.2.0` at `d5ea9b5`; section 11 added on 2026-12-24 at `b874536`, section 12 on 2026-12-25 at `b1abe78`, section 13 on 2026-12-26 at `8322ead`, section 14 on 2026-12-26 at `5784e6e`,
-sections 15 and 16 on 2026-12-27 at `f731df1`, section 17 on 2026-12-28 at `399defe`, section 18 on 2026-12-28 at `f67f0b5`. B4 lands in about eight parts. This note is kept up to date by each part;
+sections 15 and 16 on 2026-12-27 at `f731df1`, section 17 on 2026-12-28 at `399defe`, sections 18 and 19 on 2026-12-28 at `f67f0b5`. B4 lands in about eight parts. This note is kept up to date by each part;
 part 1 (the data model and the geometry, no UI and no HTTP route) is described in full, the later parts as a plan.
 
 ## 1. What existed on the base
@@ -167,7 +167,7 @@ nothing in between; there the caller gives the times, for example another agent'
 | 6 (section 17) | the review queue of the open scene in the card, the `review` entry kind, `coperceive patches queue` for a scene or a library in scene order | `row_digest`, `BoxKey`; the agent-disagreement analysis; part 4's copy |
 | 6b (section 18) | the library's scene order in the viewer: a list of the scenes with their scores and progress, computed one scene at a time, and a way to open one with its patch. Split from 6 to keep one pull request within the size limit | 6's `library_queue`; part 3's card |
 | 7a (section 15) | exporters per dataset format with a "what the format can hold" table: `coperceive patches export`, `coperceive.patches.export`, `label_formats` | `apply_patch_with_keys`, `row_digest`; 2a's rule for where a copy may be written |
-| 7b | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
+| 7b (section 19) | an **Export labels…** button in the viewer's Edit boxes card, over 7a's `export_labels` through a route; turns the setting on | 7a; 2b's routes; part 3's card |
 
 The prepared-scene copy and the command that starts a patch (with the code that decides where a patch file is written) were planned for
 part 1 and moved to part 2 to keep part 1 within the size limit for one pull request, so part 1 writes no file at all. Part 2 is split in
@@ -320,9 +320,9 @@ the app's UI); a `--patches` folder for the server; caching row digests per scen
 `annotationApi.ts` (the requests), `annotationEditSetting.ts` (the setting) and a frame source in `cache.ts`. No change to the
 server, the patch format or the CLI: the card uses 2b's routes only.
 
-**The setting.** `annotation_editing` in the app's state, off by default, Settings → Viewer → **Edit boxes (preview)**, shown
+**The setting.** `annotation_editing` in the app's state, off by default until part 7b, Settings → Viewer → **Edit boxes (preview)**, shown
 and changed in the main window only (the viewer window reads it through its preferences and may not write it, like the
-streaming settings). While it is off the viewer shows no card and asks the server nothing about patches. Part 7 turns it on.
+streaming settings). While it is off the viewer shows no card and asks the server nothing about patches. Part 7b turned it on (section 19).
 Options were a hidden key (like the experiment builder before its screen) or a row now. Chosen: a row, because this part is the
 screen; the row says it is a preview and what is missing.
 
@@ -408,7 +408,7 @@ apply the patch again for the next frame request (2b caches one patched scene pe
 
 `coperceive/patches/plan.py` (what a copy or a fill would add; pure), `append_step` in `coperceive/patches/files.py`, the `group` key and
 `clear_keyframe` in `format.py` and `apply.py`, four routes, and in the viewer `AnnotationPropagatePanel.tsx` (a section of the Edit boxes
-card) with `annotationPropagate.ts` (wording and small choices; pure). The setting is part 3's `annotation_editing`, still off.
+card) with `annotationPropagate.ts` (wording and small choices; pure). The setting is part 3's `annotation_editing`, off until part 7b.
 
 **One implementation.** The browser computes no box. `copy_plan` calls `propagate_to_agent` and `fill_plan` calls `interpolate_track` on the
 patched scene, so a box is carried as the patch shows it, not as the dataset stores it. Both give a `Plan`: every place considered (an
@@ -486,8 +486,8 @@ agent in one action.
 
 `coperceive/patches/export.py` (reading, matching, refusals, writing, the check, the manifest), `coperceive/patches/label_formats.py` (one
 editor per format and the table of what each holds), a `labels` method on the three kinds of adapter, `check_new_folder` in `files.py`, and
-`coperceive patches export`. No route and no change in the page: the button comes with part 7b, which also turns the setting on. Until then
-`annotation_editing` stays off.
+`coperceive patches export`. No route and no change in the page: the button came with part 7b (section 19), which also
+turned the setting on.
 
 **Which formats.** All seven that have an adapter: OPV2V, V2XSet, V2V4Real, V2X-Real, DAIR-V2X-C, Griffin and the generic format. The four
 OpenCOOD-style ones share one editor. An adapter from an entry point or a manifest file has none: its reader can do things (a sensor frame,
@@ -557,7 +557,7 @@ neither does a YAML file whose `vehicles` holds a repeated or merged key, becaus
 
 `coperceive/patches/suggest.py` (which predicted boxes can be added, and the edits of the accepted ones; reads the run, writes nothing), the
 `prediction` key in `format.py`, two routes, and in the viewer `AnnotationSuggestPanel.tsx` (a section of the Edit boxes card) with
-`annotationSuggest.ts` (wording and the form; pure). The setting is part 3's `annotation_editing`, still off.
+`annotationSuggest.ts` (wording and the form; pure). The setting is part 3's `annotation_editing`, off until part 7b.
 
 **A prediction is not a label until a person accepts it.** As in section 14, `GET .../suggestions` answers a plan, `POST` to the same path
 makes it again and appends the accepted rows with `append_step`: one write, one step of undo. The plan lists every box of the asked output
@@ -688,7 +688,7 @@ only poses that change this entry.
 ## 18. Part 6b: the scenes to review
 
 **Where.** In the **Edit boxes** card, above the scene's own patches. The toolbar's scene menu, the alternative, also holds scenes that are not
-prepared, is shown with the preview off, and knows no patch. The card is only there with the setting on, so the list needs no setting.
+prepared, is shown with the setting off, and knows no patch. The card is only there with the setting on, so the list needs no setting.
 
 **One function for the numbers.** `folder_queue` reads one folder and makes its queue; `library_queue` (the command) and `library_scene` (the
 route) both call it, and both take the numbers from `queue_document`. A test compares every row with the command's JSON over a library that
@@ -714,8 +714,14 @@ confirmed, or refused because the patch had changed, the page asks for the rows 
 and place, with "Out of date" at the front of its line, because the narrow card cuts a long line off at its end: removing it would lose the order a person is working through. `images.parquet` is left out,
 because choosing other camera images rewrites it and moves no box.
 
+**A scene id that is no folder name.** The folder of a scene's patches is found by the id in the scene's manifest, which anyone can have written.
+With a patch id asked for, an id that is not one folder name (`..`, or one with a separator) makes the scene one that cannot be compared, in the
+route and in the command, and `review-basis` looks at no file for it. Before, such an id was refused only where the place it led to existed.
+Nor does `review-basis` follow a link in place of `annotation-patches`, of the scene's folder in it or of the patch file, which the queue does not read either.
+
 **What ends a run.** All scenes read; **Stop**; the server not reachable or refusing access; the card not offered any more (setting off, a live
 session on screen), because its **Stop** button is gone; another library, which also forgets the rows. Any other refusal is that scene's reason.
+Hiding the list or the whole card (section 19) ends no run: **Show** brings **Stop** back.
 
 **Leaving a scene with work in the card.** The card belongs to one scene, so a change of scene ends it. `cardHandover.ts` carries over what must not be
 lost: fields, note and new-box form that were not applied, per scene and patch, given back when that patch is opened again. A question
@@ -734,3 +740,75 @@ late from the old one reaches it. No late answer selects a box or changes a patc
 - **A scene folder that is a link to a place outside the scenes folder** is ranked by the command and not by the app, which reads nothing there. Its row says so.
 - **Patches in another folder** (`--patches`) are not counted: the app reads no such folder anywhere.
 - **Not saved.** After the viewer is closed the library is ranked anew. A saved list would need the same check for every row and a place to live.
+
+## 19. Part 7b: the labels exported from the viewer, and the setting on
+
+`coperceive/app/label_export.py` (two routes and the thread one export runs in), `check_labels`, `label_dataset` and `label_params` in
+`coperceive/patches/export.py`, and in the viewer `LabelExportPanel.tsx` (the button and its dialog) with `labelExport.ts` (what is shown
+when; pure) and `labelExportApi.ts`. The setting `annotation_editing` is on by default.
+
+**One exporter.** Everything `export_labels` does before its first write is now one function, `_prepare`; `check_labels` ends there and
+`export_labels` writes what it returns. So a check refuses and lists what the export would, in the same words, and the route and the
+command write the same folder, byte for byte, the manifest included (it names no folder). A test holds that for four formats. The options
+for the preview were a second reader of what the formats hold, which could differ, or an export into a temporary folder, which writes
+although the person was told that nothing is written.
+
+**Check, then write.** The dialog sends no export before a check of the same fields and the same log length has passed. The parts that
+cannot be held are listed, and the button waits for a tick, which every new check clears. The server does not trust the page for this:
+without `leave_out` it refuses such an export itself, and it makes every comparison again when it writes.
+
+**In a thread, one at a time.** An export reads and parses every label file of the scene twice. A request that stays open for that long
+can be cut off by the webview or a proxy, and the page would then not know the end. So a `POST` starts a thread and returns, and the page
+asks `GET` once a second while the dialog is open and one runs. A server keeps one check or export and refuses a second (409): two at once
+would double the load of the process that also serves frames, and nobody asked for a queue. There is no cancel: nothing half made is ever
+visible, and a cancel would need a check point in every step of 7a.
+
+**Leaving.** Closing the dialog, another scene of the same folder or a reload do not stop the thread; opening the dialog again shows its
+state, with the fields as they were sent. Stopping it on leaving was the alternative: the person would lose a long export by a wrong click.
+The thread ends with the server. With `coperceive serve` that is the end of the command, not a closed page. In the desktop app the viewer
+window owns the server: closing the window, opening another dataset or scenes folder, or quitting stops it, and the export with it. The
+dialog therefore asks the person, while one runs, to keep the viewer window open. What is then left is 7a's `.<name>.partial`, never the
+final name, and the next export under that name is refused with the reason until the folder is deleted. The run's state is gone with the
+server, so the dialog cannot tell of it. Keeping the server alive for an export, or asking before the window closes, was not done: both
+change how the app ends a session, for every way to leave it.
+
+**Who may name a folder.** These are the first routes that take folders outside the served root, and the page needs them there: the raw
+dataset is never inside. The options were a folder chooser of the desktop app (the viewer window has no permission for it, and a page in
+a browser has none), a list of allowed roots in the settings (one more thing to set before the first export), or a typed path with the
+protection of the other changing routes. Chosen: the last, with these limits.
+
+- The folders are read only from the body of a `POST`. The guard wants the token, or without one a `Host` that is this computer's own name
+  and port, and in both cases the header `X-Coperceive-Request`, which a page of another origin can send only after a preflight that the
+  server grants to no origin but `--allow-origin`. A page elsewhere can therefore not start a check, and a check is the only way to
+  learn whether a folder exists. `GET` takes no folder and touches none.
+- A server on an address that other computers can reach refuses both, also with the right token: a leaked token would otherwise reach the
+  whole disk of the account and not only the served folder. That includes a viewer job on a cluster node, which names the command instead.
+- Relative paths are refused, because they would mean a place under the folder the server was started in, which the page does not show.
+- The rules for the places are 7a's `check_new_folder`, unchanged; nothing in the route creates or removes a folder.
+
+**Beside the list of scenes.** The card's order is the order of the work: the scenes to review, the scene's patch with undo and redo, its
+review queue, the boxes, copy, fill and suggestions, the export, the history. The dialog belongs to one patch of one scene and is modal,
+so no scene and no patch can be chosen behind it, while a ranking that is on goes on. **Export labels…** waits, like the card's other buttons,
+while a change or a patch to open is on its way, because the patch that opens would take the dialog away. An export changes no file that the
+list's numbers depend on, so no row goes out of date by it.
+
+**What cannot be exported says so.** A scene of an adapter without a label format gets 7a's reason, which names `patches apply`. A cluster
+scene has no patch in the app, so there is no button; the card's reason now also names `patches export`. An empty patch can be exported,
+as with the command, and the dialog says that the files would be as recorded.
+
+**The setting, on.** A value saved before stays; a state file without the key, as every released version wrote it, reads as on. The app
+writes every setting whenever it saves, so a file last written by a v0.2 development build holds the old default as a saved `false`. That
+cannot be told from a choice, so it stays off there until it is turned on in Settings. With the card on for everybody it must cost
+nothing for somebody who does not edit, so it starts closed, like the cards beside it, and asks the server for nothing until **Show**.
+Before, it listed the patches of every scene opened. Shown or closed holds for the scenes that follow, and for another library in the same
+window: the card is a new one for each scene, and a card that closed at every step would take the list of section 18 and its **Stop** away from
+a person who works through it. So the choice is kept with what the cards of a library share (`cardHandover.ts`), not in the card. It is not
+saved: a new window starts closed. A closed card also leaves out the question whether the list's rows still hold; **Show** asks it. A page in a browser cannot save settings, so it always has the closed card. A live
+session has none. A cluster scene and an opened bundle have the card, and its reason once shown. The name lost "(preview)", which stood for the
+missing export.
+
+**Risks.** Python runs one thread at a time, so frames can come later while a long scene is parsed; the pull request measures it. Without a
+token every account of the computer can reach the server, and can now make it write one new folder of label files where the server's
+account may write, or ask whether a folder exists; the guide says to use a token on a shared computer. A raw folder on a drive that does
+not answer keeps the one place taken until the server is restarted. The digest covers the patch as it was when the export started; a raw
+file that is replaced between the check and the write is noticed only if its boxes change, as in 7a.

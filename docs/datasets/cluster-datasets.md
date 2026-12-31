@@ -271,7 +271,9 @@ dataset's current fingerprint is `stale` even if it was ready (`reason`:
 `raw dataset fingerprint changed`). So is a scene whose `COMPLETE.json` records
 another `manifest_sha256` than the adapter's current manifest (`reason`:
 `adapter manifest changed`): Coperceive's conversion rules for the dataset changed,
-as for scenes prepared with v0.1.1 before the v0.1.2 adapter fixes. A prepare
+as for scenes prepared with v0.1.1 before the v0.1.2 adapter fixes, and for OPV2V,
+V2XSet and V2V4Real scenes prepared before v0.2.0, which have LiDAR intensity 0
+([what to do](opv2v.md#scenes-prepared-before-v020)). A prepare
 builds a stale scene again; local `coperceive ingest` does the same instead of
 skipping it. `job_id` is the
 Slurm id that last prepared it; `null` otherwise.
@@ -463,12 +465,19 @@ server, with no Slurm job and no remote viewer session:
 - **What crosses the link.** The run is a prediction store at `<run output>/<plan>`
   (`model run --out <run output> --run-id <plan>`). One SSH command
   (`# coperceive-predictions-copy`, the paths as arguments) sends the files the
-  viewer reads, and nothing else: `run.json` and the run's `perturbation.json`, and
+  viewer reads, and nothing else: `run.json` and the run's `perturbation.json`,
+  `contribution.json` and `capsule.json` when it has them, and
   per scene `boxes.parquet`, `metrics.json`, `matches.parquet`, `outcomes.json` and
   `transmitted.json`.
   `outcomes.json` (each object's distance) and `perturbation.json` (the run's fault,
   when `run.json` records none) are what the viewer's Failures section needs to give
   the same failure groups as `coperceive eval failures --from-scores` on the cluster.
+  `contribution.json` (the [agent contribution](../guides/agent-contribution.md#a-run-on-a-cluster)
+  report) and `capsule.json` (the [capsule](../eval.md#capsule-in-the-viewer)) are there only when
+  you wrote them into the run's folder on the cluster. The viewer checks each before it shows it.
+  **Every Open predictions replaces both on this computer with the cluster's, or removes them when
+  the cluster has none**, so a report or a capsule written only on this computer is lost: write it
+  on the cluster, or keep it in another folder.
   `transmitted.json` (the bytes of features each agent sent, when the run measured them) is
   read by **What agents send** and **Accuracy against bytes**, and only when its hash is the
   one in `run.json`. A run copied before the app fetched it: choose **Open predictions** again.
