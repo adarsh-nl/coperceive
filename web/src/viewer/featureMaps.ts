@@ -35,11 +35,12 @@ export type FeatureFrame = {
 export type FeatureStatus = "complete" | "partial" | "unavailable" | "not_captured";
 /**
  * Why maps stop: the byte budget, another stop, a model that cannot be captured, a run made
- * without capture (`not_captured`), or a run that captured but lists nothing for this scene
- * (`not_in_capture`: the scene did not complete, or it was skipped or not selected).
+ * without capture (`not_captured`), a run that captured but lists nothing for this scene
+ * (`not_in_capture`: the scene did not complete, or it was skipped or not selected), or maps
+ * the run saved that this copy of it does not have (`not_here`).
  */
-export type FeatureStopKind = "budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture";
-const STOP_KINDS: readonly string[] = ["budget", "stopped", "unavailable", "not_captured", "not_in_capture"];
+export type FeatureStopKind = "budget" | "stopped" | "unavailable" | "not_captured" | "not_in_capture" | "not_here";
+const STOP_KINDS: readonly string[] = ["budget", "stopped", "unavailable", "not_captured", "not_in_capture", "not_here"];
 
 export type FeatureIndex = {
   format: "coperceive-feature-view";
@@ -49,6 +50,9 @@ export type FeatureIndex = {
   status: FeatureStatus;
   stop: FeatureStopKind | null;
   reason: string | null;
+  /** Samples the run saved maps for in this scene, and the size of their files. */
+  saved_frames: number;
+  saved_bytes: number;
   max_bytes: number | null;
   model_class: string | null;
   agent_layer: string | null;
@@ -106,6 +110,7 @@ export function isFeatureIndex(value: unknown): value is FeatureIndex {
     ["complete", "partial", "unavailable", "not_captured"].includes(index.status as string) &&
     (index.stop === null || STOP_KINDS.includes(index.stop as string)) &&
     textOrNull(index.reason) &&
+    [index.saved_frames, index.saved_bytes].every((n) => Number.isInteger(n) && (n as number) >= 0) &&
     Array.isArray(index.frames) &&
     index.frames.every(isFrame)
   );
@@ -141,6 +146,11 @@ export function featureRanges(samples: readonly number[]): { start: number; end:
   return ranges;
 }
 
+/** A size in MiB with one decimal, never "0.0 MiB". */
+export function sizeText(bytes: number): string {
+  return `${Math.max(0.1, bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 /** Why maps stop, in words, without the sample: what stopped capture and what to do. */
 export function stopText(index: FeatureIndex): string {
   const reason = (index.reason ?? "").trim().replace(/[.\s]*$/, "");
@@ -155,6 +165,8 @@ export function stopText(index: FeatureIndex): string {
       return "this run was made without --capture-features. To see maps, run this scene again with --capture-features and --force (without --force a scene that already has its boxes is skipped). Boxes that model run did not make, such as the detections of a ROS 2 recording, have no maps: run a model on the scene under another run id";
     case "not_in_capture":
       return "this run saved feature maps, but none for this scene: the scene did not complete, or it was skipped (it already had its boxes, or it was not selected) while the run saved them. To see maps, run this scene again with --capture-features and --force";
+    case "not_here":
+      return `the run saved maps for ${index.saved_frames} samples of this scene (${sizeText(index.saved_bytes)}), but they are not on this computer`;
     default:
       return "the run saved no map for this scene";
   }
@@ -177,6 +189,7 @@ export function featureStop(index: FeatureIndex, times: readonly number[]): { sa
 export function featureNote(index: FeatureIndex, times: readonly number[], timeUs: number | null): string {
   const samples = featureSamples(index, times);
   const count = `Maps for ${samples.length} of ${times.length} samples`;
+  if (index.stop === "not_here") return `T${stopText(index).slice(1)}.`;
   if (samples.length === 0) return `No feature maps in this scene: ${stopText(index)}.`;
   const stop = featureStop(index, times);
   const here = timeUs !== null && index.frames.some((frame) => frame.time_us === timeUs);

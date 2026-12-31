@@ -234,15 +234,37 @@ def test_a_model_that_cannot_be_captured_and_an_unknown_status(
 
 
 def test_a_copy_of_the_run_without_its_features_folders_says_so(
-    served: tuple[Path, list[int]],
+    served: tuple[Path, list[int]], tmp_path: Path
 ) -> None:
-    scenes, _ = served
-    shutil.rmtree(_folder(scenes))
-    response = _client(scenes).get(_index("full"))
-    assert response.status_code == 404
-    detail = response.json()["detail"]
-    assert "this copy of the run has no features folder" in detail
-    assert "Copy the run folder with its features folders" in detail
+    """The app's copy of a cluster run: ``run.json`` lists the maps and the folder is not
+    here. The index says so with their number and size; a frame's planes are a 404; and with
+    the folder in place the same index lists them."""
+    scenes, times = served
+    client = _client(scenes)
+    whole = client.get(_index("full")).json()
+    folder = _folder(scenes)
+    size = sum(path.stat().st_size for path in folder.iterdir())
+    assert (whole["saved_frames"], whole["saved_bytes"]) == (len(times), size)
+    shutil.move(folder, tmp_path / "features")
+    response = client.get(_index("full"))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    FeatureIndexView.model_validate(body)
+    assert (body["status"], body["stop"], body["frames"]) == ("complete", "not_here", [])
+    assert (body["saved_frames"], body["saved_bytes"]) == (len(times), size)
+    planes = client.get(f"{_index('full')}/{times[0]}")
+    assert planes.status_code == 404
+    assert "this copy of the run has no features folder" in planes.json()["detail"]
+    assert _no_path(planes.json()["detail"], scenes)
+    # A link to nowhere is a link, not a missing folder.
+    folder.symlink_to(tmp_path / "nowhere", target_is_directory=True)
+    assert client.get(_index("full")).status_code == 409
+    folder.unlink()
+    shutil.move(tmp_path / "features", folder)
+    assert client.get(_index("full")).json() == whole
+    # A run that saved nothing for the scene has nothing to bring here.
+    plain = client.get(_index("plain")).json()
+    assert (plain["saved_frames"], plain["saved_bytes"]) == (0, 0)
 
 
 def test_nothing_is_read_through_a_link(served: tuple[Path, list[int]], tmp_path: Path) -> None:

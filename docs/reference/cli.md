@@ -1246,7 +1246,7 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,train} ...
+usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,grid-scores,train} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
@@ -1255,7 +1255,7 @@ experiment with a train block is planned by 'train', as 'coperceive model train 
 plan it.
 
 positional arguments:
-  {plan,submit,status,fetch,grid,grid-status,train}
+  {plan,submit,status,fetch,grid,grid-status,grid-scores,train}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
@@ -1263,6 +1263,7 @@ positional arguments:
     grid                Write a grid of experiments as one Slurm job array; submit only with
                         --submit.
     grid-status         The scheduler state of each cell of a submitted grid.
+    grid-scores         Collect the scores of a grid's finished cells in one file.
     train               Write and print the training job of an experiment; submit it with
                         --submit.
 
@@ -1388,15 +1389,19 @@ options:
 usage: coperceive experiment grid [-h] [--bind NAME=PATH] [--run-id RUN_ID] [--option K=V]
        [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES] [--slurm-constraint
        SLURM_CONSTRAINT] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] [--checkpoint MODEL=PATH]
-       [--max-cells MAX_CELLS] [--slurm-array-limit N] [--submit] [--yes] FILE
+       [--max-cells MAX_CELLS] [--slurm-array-limit N] [--submit] [--yes] [--files-sha256 SHA256]
+       GRID
 
-A grid file names a base experiment and its axes: the model, the agent count (max_agents), fault
-fields and per-agent fault fields. Every cell is an experiment and one task of one job array; the
-task map beside the script holds what differs per cell. The limits are printed before anything is
-written. Writes <out>/<run-id>.grid.json, the grid's record.
+A grid names a base experiment and its axes: the model, the agent count (max_agents), fault fields
+and per-agent fault fields. It is a file, or JSON text that starts with {. Every cell is an
+experiment and one task of one job array; the task map beside the script holds what differs per
+cell. The limits are printed before anything is written. Writes <out>/<run-id>.grid.json, the
+grid's record.
 
 positional arguments:
-  FILE                  The grid file (YAML or JSON) that names the experiment.
+  GRID                  The grid file (YAML or JSON), or the grid itself as JSON text: an argument
+                        that starts with { is always the grid, and a file it names is relative to
+                        the current folder.
 
 options:
   -h, --help  show this help message and exit
@@ -1425,6 +1430,12 @@ options:
   --submit  Also submit the array after a confirmation (as experiment submit asks) and
                         record its job id. Every cell must be a new run under the out binding.
   --yes  With --submit: submit without asking, for places without a terminal.
+  --files-sha256 SHA256
+                        With --submit: submit only when the job script and the task map planned
+                        now are the ones you read. Give what 'cat <script> <task map> | sha256sum'
+                        prints for the two files an earlier run without --submit wrote. The list
+                        of staged scene files, what a checkpoint file holds and the coperceive
+                        code the tasks run are not checked.
 ```
 
 ## `coperceive experiment grid-status`
@@ -1434,6 +1445,22 @@ usage: coperceive experiment grid-status [-h] --out PATH --run-id RUN_ID
 
 Asks Slurm (squeue and sacct, read only) for every task of the grid's job array and prints each
 cell's state with its axis values.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the grid was written with (a leading ~ is expanded).
+  --run-id RUN_ID  The grid's run id.
+```
+
+## `coperceive experiment grid-scores`
+
+```text
+usage: coperceive experiment grid-scores [-h] --out PATH --run-id RUN_ID
+
+Every task of a grid scores its own run. This pools each cell's scenes as 'eval report' does,
+prints one line per cell and writes <out>/<run-id>.scores.json. A cell without a complete scored
+run is named with the reason. It runs no model and submits no job. Run it again when more cells
+have finished.
 
 options:
   -h, --help  show this help message and exit

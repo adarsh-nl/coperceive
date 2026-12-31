@@ -21,6 +21,7 @@ import {
   planeChoices,
   planeTexels,
   rampColour,
+  sizeText,
   type FeatureFrame,
   type FeatureIndex,
 } from "./featureMaps.ts";
@@ -55,6 +56,8 @@ function index(changes: Partial<FeatureIndex> = {}): FeatureIndex {
     status: "complete",
     stop: null,
     reason: null,
+    saved_frames: 3,
+    saved_bytes: 54,
     max_bytes: 268435456,
     model_class: "PointPillarCoBEVT",
     agent_layer: "backbone",
@@ -73,6 +76,8 @@ test("the answer is checked whole before anything is drawn", () => {
     { ...index(), format: "other" },
     { ...index(), status: "done" },
     { ...index(), stop: "later" },
+    { ...index(), saved_frames: -1 },
+    { ...index(), saved_bytes: null },
     { ...index(), frames: [{ ...frame(100), corners: [[0, 0, 0]] }] },
     { ...index(), frames: [{ ...frame(100), planes: [frame(100).planes[0]] }] },
     { ...index(), frames: [{ ...frame(100), bytes: 17 }] }, // a plane would end past the bytes
@@ -136,6 +141,13 @@ test("the panel says, for the sample on screen, whether it has a map and if not 
   assert.match(featureNote(none, TIMES, 100), /^No feature maps in this scene: this run was made without --capture-features\. /);
   const skipped = index({ status: "not_captured", stop: "not_in_capture", frames: [] });
   assert.match(featureNote(skipped, TIMES, 100), /^No feature maps in this scene: this run saved feature maps, but none for this scene: /);
+  // The run saved maps, and its copy on this computer lacks them: how many, and how large.
+  const away = index({ stop: "not_here", saved_frames: 72, saved_bytes: 2_202_010, frames: [] });
+  assert.ok(isFeatureIndex(away));
+  const said = "he run saved maps for 72 samples of this scene (2.1 MiB), but they are not on this computer.";
+  assert.equal(featureNote(away, TIMES, 100), `T${said}`);
+  assert.deepEqual(featureStop(away, TIMES), { sample: 0, text: `No feature maps: t${said}` });
+  assert.equal(sizeText(1), "0.1 MiB");
   // Complete, yet no frame was saved: said plainly, never an empty reason.
   assert.equal(featureNote(index({ frames: [] }), TIMES, 100), "No feature maps in this scene: the run saved no map for this scene.");
 });

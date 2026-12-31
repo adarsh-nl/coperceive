@@ -7322,7 +7322,8 @@
                   "stopped",
                   "unavailable",
                   "not_captured",
-                  "not_in_capture"
+                  "not_in_capture",
+                  "not_here"
                 ]
               },
               {
@@ -7341,6 +7342,14 @@
               }
             ],
             "title": "Reason"
+          },
+          "saved_frames": {
+            "type": "integer",
+            "title": "Saved Frames"
+          },
+          "saved_bytes": {
+            "type": "integer",
+            "title": "Saved Bytes"
           },
           "max_bytes": {
             "anyOf": [
@@ -7403,6 +7412,8 @@
           "status",
           "stop",
           "reason",
+          "saved_frames",
+          "saved_bytes",
           "max_bytes",
           "model_class",
           "agent_layer",

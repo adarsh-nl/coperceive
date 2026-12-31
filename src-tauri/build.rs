@@ -31,6 +31,8 @@ fn main() {
                     "viewer_get_dataset_scenes",
                     "viewer_set_title",
                     "viewer_prepare_scene",
+                    "viewer_request_feature_fetch",
+                    "viewer_feature_fetch_state",
                     "viewer_show_library",
                     "viewer_open_folder_dialog",
                     "viewer_pick_save_path",
