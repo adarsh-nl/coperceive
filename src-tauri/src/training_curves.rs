@@ -102,17 +102,15 @@ pub fn read_curve(
     let name_ok = |name: &str| !name.is_empty() && name.len() <= MAX_NAME && no_control(name);
     let steps = curve.train.iter();
     let names: BTreeSet<&String> = steps.flat_map(|step| step.values.keys()).collect();
-    let mut all_names = names
-        .iter()
-        .copied()
-        .chain(&curve.value)
-        .chain([&curve.metric]);
+    let names_ok = names.iter().all(|name| name_ok(name))
+        && curve.value.iter().all(|name| name_ok(name))
+        && name_ok(&curve.metric);
     if curve.run_id != request.run_id
         || curve.train.len() > CURVE_POINTS
         || curve.validation.len() > CURVE_POINTS
         || !matches!(curve.better.as_str(), "lower" | "higher")
         || names.len() > MAX_NAMES
-        || !all_names.all(|name| name_ok(name))
+        || !names_ok
     {
         return Err(unusable("it is not the curve of this training"));
     }

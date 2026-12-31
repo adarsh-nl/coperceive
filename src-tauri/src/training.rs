@@ -1199,7 +1199,8 @@ pub(crate) mod tests {
             let runner = Scheduler { queue, calls };
             let name = "train-faketrain-train-1";
             let error = job_state(&runner, &profile(), "train-1", "4242", name).unwrap_err();
-            (error, *runner.calls.lock().unwrap())
+            let calls = *runner.calls.lock().unwrap();
+            (error, calls)
         };
         let (error, calls) = state(Ok(true));
         assert!(error.contains("no record of job 4242"), "{error}");
