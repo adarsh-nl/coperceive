@@ -125,18 +125,19 @@ Either way, checkpoints without noise need neither, so the decision gates only #
 ## The second batch (2026-12-29)
 
 The plugin treats all of them alike: strict weights, the safe config reader, noise-free
-frames. Status is this plugin's own run of one prepared V2XSet scene, not the review above.
+frames. Status is this plugin's own run of 2026-12-31 on one V2XSet test scene, prepared with
+the intensity of the raw files, and not the review above. PIXOR's is a run of 2026-12-30.
 
 | # | Entry | Read from its archive | Status |
 |---|---|---|---|
-| 8 | `pointpillar-attentive-lidar-opv2v-compressed` | second model of #7's archive, `compression` 2 | @@STATUS_ATTENTIVE_COMPRESSED@@ |
-| 12 | `v2vnet-lidar-opv2v` | `config.yaml` and `eval.yaml`; the worker takes the first | @@STATUS_V2VNET@@ |
-| 17 | `voxelnet-attentive-lidar-opv2v` | shares its archive with #18 | @@STATUS_VOXELNET_ATTENTIVE@@ |
-| 18 | `voxelnet-attentive-lidar-opv2v-compressed` | `compression` 3 | @@STATUS_VOXELNET_ATTENTIVE_COMPRESSED@@ |
-| 19 | `voxelnet-early-lidar-opv2v` | early fusion | @@STATUS_VOXELNET_EARLY@@ |
-| 2 | `where2comm-lidar-v2xset` | `fully: true`: whole maps are shared, nothing is selected | @@STATUS_WHERE2COMM@@ |
-| 3 | `v2xvit-lidar-v2xset` | a folder, to be zipped by the user | @@STATUS_V2XVIT@@ |
-| 6 | none | PIXOR, early fusion, `BevPostprocessor` | not registered; @@STATUS_PIXOR@@ |
+| 8 | `pointpillar-attentive-lidar-opv2v-compressed` | second model of #7's archive, `compression` 2 | runs with its published checkpoint |
+| 12 | `v2vnet-lidar-opv2v` | `config.yaml` and `eval.yaml`; the worker takes the first | runs with its published checkpoint |
+| 17 | `voxelnet-attentive-lidar-opv2v` | shares its archive with #18 | runs with its published checkpoint |
+| 18 | `voxelnet-attentive-lidar-opv2v-compressed` | `compression` 3 | runs with its published checkpoint |
+| 19 | `voxelnet-early-lidar-opv2v` | early fusion | runs with its published checkpoint |
+| 2 | `where2comm-lidar-v2xset` | `fully: true`: whole maps are shared, nothing is selected | runs with its published checkpoint |
+| 3 | `v2xvit-lidar-v2xset` | a folder, to be zipped by the user | runs with its published checkpoint |
+| 6 | none | PIXOR, early fusion, `BevPostprocessor` | not registered; refused before its model is built, because its boxes have no height and no vertical position |
 
 - **#6 has no entry.** PIXOR's post-processor returns four `(x, y)` corners per object. A
   prediction in Coperceive is a 3D box, so its vertical position and height would have to be
@@ -157,9 +158,16 @@ frames. Status is this plugin's own run of one prepared V2XSet scene, not the re
 - **#2 and #3 say it in their titles:** "trained with simulated noise". A chooser shows titles
   and no noise record, and the choice is made before there is a run to label.
 - **Resources** are those of the first entry. VoxelNet with attentive fusion (#17, #18) builds
-  one dense grid per agent; with early fusion (#19) it builds one for the merged sweep. GPU
-  memory is measured in that run too (`docs/models/opencood.md`, "Archives of the second
-  batch").
+  one dense grid per agent; with early fusion (#19) it builds one for the merged sweep. The
+  shared values are estimates, and no GPU memory is given per model.
+- **LiDAR intensity.** Until v0.2.0 the adapters stored intensity 0 for every point of OPV2V and
+  V2XSet. On the same scene prepared that way every one of the seven scored lower, and #2 found
+  almost no object. That was the input and neither the checkpoint nor the missing training noise:
+  the same archive, also without noise, finds most objects once the scene is prepared again. A
+  completed run on such a scene therefore does not show that a model works. The runs of the first
+  batch on 2026-12-21 and 2026-12-22 had that input too; four of its six entries ran again on
+  2026-12-31 with the intensity of the raw files. What to do with such scenes is in
+  `docs/datasets/opv2v.md`, "Scenes prepared before v0.2.0".
 - **Still unverified:** AP on each model's own test split, frames with more than five agents
   for #12, and any run of #2 or #3 under a fault spec.
 

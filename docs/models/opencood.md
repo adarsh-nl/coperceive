@@ -37,13 +37,13 @@ the entries of a two-model archive, and a two-model archive is ambiguous for the
 | `fcooper-lidar-opv2v` | F-Cooper on PointPillar | OPV2V | intermediate | `point_pillar_fcooper` | no block | yes | yes, on V2XSet scenes |
 | `pointpillar-attentive-lidar-opv2v` | PointPillar with attentive fusion | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | yes, on V2XSet scenes |
 | `pointpillar-early-lidar-opv2v` | PointPillar with early fusion | OPV2V | early | `point_pillar` | no block | yes | yes, on V2XSet scenes |
-| `pointpillar-attentive-lidar-opv2v-compressed` | PointPillar with attentive fusion and feature compression | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | @@STATUS_ATTENTIVE_COMPRESSED@@ |
-| `v2vnet-lidar-opv2v` | V2VNet on PointPillar | OPV2V | intermediate | `point_pillar_v2vnet` | no block | yes | @@STATUS_V2VNET@@ |
-| `voxelnet-attentive-lidar-opv2v` | VoxelNet with attentive fusion | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | @@STATUS_VOXELNET_ATTENTIVE@@ |
-| `voxelnet-attentive-lidar-opv2v-compressed` | VoxelNet with attentive fusion and feature compression | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | @@STATUS_VOXELNET_ATTENTIVE_COMPRESSED@@ |
-| `voxelnet-early-lidar-opv2v` | VoxelNet with early fusion | OPV2V | early | `voxel_net` | no block | yes | @@STATUS_VOXELNET_EARLY@@ |
-| `where2comm-lidar-v2xset` | Where2comm on PointPillar | V2XSet | intermediate | `point_pillar_where2comm` | delay 100 ms and location noise | yes | @@STATUS_WHERE2COMM@@ |
-| `v2xvit-lidar-v2xset` | V2X-ViT on PointPillar | V2XSet | intermediate | `point_pillar_transformer` | delay 100 ms and location noise | yes | @@STATUS_V2XVIT@@ |
+| `pointpillar-attentive-lidar-opv2v-compressed` | PointPillar with attentive fusion and feature compression | OPV2V | intermediate | `point_pillar_intermediate` | no block | yes | yes, with its published checkpoint, on a V2XSet scene |
+| `v2vnet-lidar-opv2v` | V2VNet on PointPillar | OPV2V | intermediate | `point_pillar_v2vnet` | no block | yes | yes, with its published checkpoint, on a V2XSet scene |
+| `voxelnet-attentive-lidar-opv2v` | VoxelNet with attentive fusion | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | yes, with its published checkpoint, on a V2XSet scene |
+| `voxelnet-attentive-lidar-opv2v-compressed` | VoxelNet with attentive fusion and feature compression | OPV2V | intermediate | `voxel_net_intermediate` | no block | yes | yes, with its published checkpoint, on a V2XSet scene |
+| `voxelnet-early-lidar-opv2v` | VoxelNet with early fusion | OPV2V | early | `voxel_net` | no block | yes | yes, with its published checkpoint, on a V2XSet scene |
+| `where2comm-lidar-v2xset` | Where2comm on PointPillar | V2XSet | intermediate | `point_pillar_where2comm` | delay 100 ms and location noise | yes | yes, with its published checkpoint |
+| `v2xvit-lidar-v2xset` | V2X-ViT on PointPillar | V2XSet | intermediate | `point_pillar_transformer` | delay 100 ms and location noise | yes | yes, with its published checkpoint |
 
 - **Where the table comes from.** The zoo design note (`docs/design/opencood-zoo.md` in the
   repository) gives the order, the train set, the strict-load result and the training-noise
@@ -82,7 +82,10 @@ the entries of a two-model archive, and a two-model archive is ambiguous for the
   choice, strict load, a forward pass on real sweeps, box conversion, scoring) and give no
   benchmark number: **AP on OPV2V is unverified for every OPV2V row.** The plugin sends
   every frame with `time_delay` 0 and an identity correction; a run that completes does not
-  show that a model's output is independent of fields the plugin does not send.
+  show that a model's output is independent of fields the plugin does not send. The scenes of
+  these runs were prepared before v0.2.0, so every point had intensity 0. Four of the six
+  entries, all but the two OPV2V CoBEVT ones, also ran on a scene that holds the recorded
+  intensity (2026-12-31, the scene the second batch ran on).
 - **`model check` and these models.** The conformance check sends a small synthetic scene.
   Its points give an empty voxel set, and the forward pass of each of the first six entries
   then fails (rule 3), while the other rules pass. The check was not run for the second
@@ -137,22 +140,27 @@ the entries of a two-model archive, and a two-model archive is ambiguous for the
 
 Pass each file as its authors released it, except V2X-ViT's. Sizes are of the files that were
 read; compare yours before you trust a member path. MD5 is what `run.json` records as
-`environment.checkpoint_md5`. The peak GPU memory is the whole card's during one run of one
-scene, on the GPU named under the table.
+`environment.checkpoint_md5`, except in V2X-ViT's row, which names the weights file.
 
-| Key | Archive | Size in bytes | MD5 | Peak GPU memory |
-| --- | --- | --- | --- | --- |
-| `pointpillar-attentive-lidar-opv2v-compressed` | `pointpillar_attentive_fusion.zip` (two models) | 45,188,266 | @@MD5_ATTENTIVE@@ | @@MEM_ATTENTIVE_COMPRESSED@@ |
-| `v2vnet-lidar-opv2v` | `pointpillar_v2vnet.zip` | 38,809,216 | @@MD5_V2VNET@@ | @@MEM_V2VNET@@ |
-| `voxelnet-attentive-lidar-opv2v` | `voxelnet_attentive_fusion.zip` (two models) | 48,300,329 | @@MD5_VOXELNET_ATTENTIVE@@ | @@MEM_VOXELNET_ATTENTIVE@@ |
-| `voxelnet-attentive-lidar-opv2v-compressed` | the same file | 48,300,329 | the same | @@MEM_VOXELNET_ATTENTIVE_COMPRESSED@@ |
-| `voxelnet-early-lidar-opv2v` | `voxelnet_early_fusion.zip` | 23,727,242 | @@MD5_VOXELNET_EARLY@@ | @@MEM_VOXELNET_EARLY@@ |
-| `where2comm-lidar-v2xset` | `point_pillar_where2comm_v2xset.zip` | 31,003,642 | @@MD5_WHERE2COMM@@ | @@MEM_WHERE2COMM@@ |
-| `v2xvit-lidar-v2xset` | a folder, not an archive: `net_epoch60.pth` | 56,839,201 | @@MD5_V2XVIT_WEIGHTS@@ (the weights file) | @@MEM_V2XVIT@@ |
+| Key | Archive | Size in bytes | MD5 |
+| --- | --- | --- | --- |
+| `pointpillar-attentive-lidar-opv2v-compressed` | `pointpillar_attentive_fusion.zip` (two models) | 45,188,266 | `0aaffd85b7430967670f1465664e89bd` |
+| `v2vnet-lidar-opv2v` | `pointpillar_v2vnet.zip` | 38,809,216 | `b3defe0b836b9b46cf64ca4f231cbad6` |
+| `voxelnet-attentive-lidar-opv2v` | `voxelnet_attentive_fusion.zip` (two models) | 48,300,329 | `061ea04a373380a8b99a91b0186a8081` |
+| `voxelnet-attentive-lidar-opv2v-compressed` | the same file | 48,300,329 | the same |
+| `voxelnet-early-lidar-opv2v` | `voxelnet_early_fusion.zip` | 23,727,242 | `9dafa589e83cd5034abf690192d47d19` |
+| `where2comm-lidar-v2xset` | `point_pillar_where2comm_v2xset.zip` | 31,003,642 | `480186c44fc07efe7c1f57270d31a747` |
+| `v2xvit-lidar-v2xset` | a folder, not an archive: `net_epoch60.pth` | 56,839,201 | `f7635324275557c177935175b74dfd8e` (the weights file) |
 
-- **One run each.** @@RUN_SUMMARY@@ The OPV2V models ran on V2XSet scenes, which they were not
-  trained on, so their scores say nothing about the models. AP on each model's own test split
-  is **unverified**.
+- **What was run.** On 2026-12-31 each of the seven ran one V2XSet test scene through this
+  plugin with its published checkpoint, on one NVIDIA A40. The scene had been prepared with the
+  intensity of the raw files. The weights loaded strictly, every frame was answered, and the
+  boxes were scored. The five OPV2V models were not trained on V2XSet, so that run shows that
+  the pieces work together and gives no benchmark number. AP on each model's own test split is
+  **unverified**, for Where2comm and V2X-ViT too: one scene is not a split.
+- **Use scenes prepared by v0.2.0 or later.** On the same scene with intensity 0 all seven
+  scored lower, and Where2comm found almost no object
+  ([Point intensity](#how-the-input-is-built)).
 - **V2X-ViT comes as a folder**, and the plugin takes one `.zip`. Make it once:
 
     ```bash
@@ -513,6 +521,12 @@ not comparable with OpenCOOD's own evaluation or with runs on scenes prepared no
 scenes again and make the runs again under a new run id
 ([what to do](../datasets/opv2v.md#scenes-prepared-before-v020)). `model run` warns when it
 is given such scenes.
+
+What intensity 0 does to the detections was tried on 2026-12-31 on one V2XSet test scene,
+prepared both ways, with eleven of the thirteen models above (not the two CoBEVT models trained
+on OPV2V). Each of the eleven scored lower with intensity 0, and Where2comm found almost no
+object. So a low score on such a scene says little about the model. How much a model loses on
+other scenes is **unverified**.
 
 Per frame:
 
@@ -1015,6 +1029,9 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
     coperceive model run opencood --model fcooper-lidar-opv2v \
       --option checkpoint=/path/to/packaged/fcooper-a-net_epoch2.zip ...
     ```
+
+    Use scenes prepared by v0.2.0 or later for this: training reads the raw files with their
+    intensity, and scenes prepared earlier hold 0 ([Point intensity](#how-the-input-is-built)).
 
 ## What the maintainer must check on the cluster
 
