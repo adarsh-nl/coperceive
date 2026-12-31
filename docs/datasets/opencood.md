@@ -26,7 +26,7 @@ Upstream asset terms have not been checked.
 
 ## Licence: unknown
 
-Neither dataset publishes a licence. The OPV2V page states "Copyright © 2021 UCLA Mobility Lab. All Rights Reserved."; the OpenCOOD and v2x-vit code repositories are MIT and say nothing about the data; the V2X-ViT paper states no terms. Both manifests carry `licence: {status: unknown, ...}` with the links, and `coperceive adapters check` prints it. Rule in this project (2026-10-18): local viewing and evaluation on the HPC for research is fine; no frames, crops, screenshots or derived scene files from either dataset enter the public repository; test fixtures are synthetic (`tests/opencood_release.py`); Playwright screenshots stay under `~/results/`.
+Neither dataset publishes a licence. The OPV2V page states "Copyright © 2021 UCLA Mobility Lab. All Rights Reserved."; the OpenCOOD code repository has the UCLA Mobility Lab's Academic Software License (academic and nonprofit research only, no passing on), the v2x-vit one is MIT, and neither says anything about the data; the V2X-ViT paper states no terms. Both manifests carry `licence: {status: unknown, ...}` with the links, and `coperceive adapters check` prints it. Rule in this project (2026-10-18): local viewing and evaluation on the HPC for research is fine; no frames, crops, screenshots or derived scene files from either dataset enter the public repository; test fixtures are synthetic (`tests/opencood_release.py`); Playwright screenshots stay under `~/results/`.
 
 - OPV2V: <https://mobility-lab.seas.ucla.edu/opv2v/>, code <https://github.com/DerrickXuNu/OpenCOOD>, paper arXiv:2109.07644 (Xu et al., ICRA 2022).
 - V2XSet: code <https://github.com/DerrickXuNu/v2x-vit>, paper arXiv:2203.10638 (Xu et al., V2X-ViT, ECCV 2022).
