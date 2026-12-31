@@ -803,6 +803,8 @@ def test_the_apps_curve_command_works_on_a_training(
     train += [f"--train-root={paths['train_root']}", f"--validate-root={paths['validate_root']}"]
     main(train)
     capsys.readouterr()
+    # The file that says which coperceive trained lies beside the curve and is no part of it.
+    assert (out / app["curve"]["run_id"] / "coperceive-code.json").is_file()
 
     here = {
         f"--manifest={app['manifest']}": f"--manifest={FAKE}",

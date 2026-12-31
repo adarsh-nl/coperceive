@@ -212,10 +212,10 @@ line writes.
    one is marked) and the curve. While the job runs and the page is in front, the app reads
    them again every minute; behind another page it reads the job's state alone. When it sees
    that the job has ended it reads all of them once more, whichever page is in front, and then
-   nothing until you choose Refresh. `train.log` and `curves.jsonl` are in the run folder
-   the page names. A job that stopped before the training started has no such folder; its
-   messages are in the Slurm log, `~/logs/<job name>-<job id>.err` on the server (the script's
-   `#SBATCH --error` line), which the page names.
+   nothing until you choose Refresh. `train.log`, `curves.jsonl` and `coperceive-code.json`
+   are in the run folder the page names. A job that stopped before the training started has no
+   such folder; its messages are in the Slurm log, `~/logs/<job name>-<job id>.err` on the
+   server (the script's `#SBATCH --error` line), which the page names.
 5. **Resume** beside a checkpoint asks for the epochs in all, the time limit and the plugin
    options, then goes through steps 2 and 3 as a new run. The earlier run's options are filled
    in, except `trust_checkpoint_pickle=true`, which OpenCOOD needs: give it for each resume.
