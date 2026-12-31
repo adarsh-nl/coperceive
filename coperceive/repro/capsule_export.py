@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from coperceive.code_state import recorded_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.evaluate import METRICS_FILE, read_metrics
 from coperceive.evaluation.predictions import RunMeta, read_run_meta
@@ -291,7 +292,6 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             "experiment.dataset.adapter",
             "experiment.config.base_sha256",
             "experiment.seeds.model",
-            "run.code.coperceive_commit",
         ]
     )
     experiment = {"id": experiment_id(experiment), **experiment}
@@ -782,6 +782,8 @@ def _run(
     timings = cast(dict[str, object], timings) if isinstance(timings, dict) else {}
     completed = provenance.get("completed_scenes")
     commit = provenance.get("git_commit")
+    coperceive = recorded_code(provenance)
+    unknown.extend(coperceive.unknown())
     return {
         "run_id": run_id,
         "status": status,
@@ -794,7 +796,7 @@ def _run(
         },
         "hardware": {"gpu": _fitting(provenance.get("gpu"), "label", unknown, "run.hardware.gpu")},
         "code": {
-            "coperceive_commit": None,
+            **coperceive.run_code(),
             "plugin_commit": commit
             if isinstance(commit, str) and _HEX40.fullmatch(commit)
             else None,
