@@ -14,6 +14,7 @@ import {
   canScore,
   metricLabel,
   metricNote,
+  overModels,
   scoresLine,
   sweepScoreCommand,
   sweepScoreSubmit,
@@ -43,6 +44,7 @@ export function SweepScoresPanel({
   const id = useId();
   const { answer, metric } = scores;
   const offered = canScore(answer, entry.plan.cells, states);
+  const collects = overModels(entry.plan.cells);
   const found = answer?.scores ?? null;
 
   // After the render that removes the dialog and the button, so nothing takes the focus back.
@@ -63,7 +65,8 @@ export function SweepScoresPanel({
   // Called by the dialog with the command on screen; a failure is thrown so the dialog says it.
   const confirm = async (command: string) => {
     const job_id = await sweepScoreSubmit(entry.profileId, entry.request, command);
-    scores.submitted(job_id);
+    if (job_id) scores.submitted(job_id);
+    else await scores.read();
     moveFocus.current = true;
     setAsking(null);
   };
@@ -86,7 +89,7 @@ export function SweepScoresPanel({
       {offered ? (
         <div>
           <button type="button" className="c-secondary" disabled={busy} onClick={() => void ask()}>
-            Score the cells…
+            {collects ? "Collect the scores…" : "Score the cells…"}
           </button>
         </div>
       ) : null}
@@ -117,19 +120,28 @@ export function SweepScoresPanel({
       ) : null}
       {asking ? (
         <ConfirmCommandDialog
-          title="Score the cells of this sweep?"
+          title={collects ? "Collect the scores of the finished cells?" : "Score the cells of this sweep?"}
           serverName={entry.serverName}
-          effect="this runs the command below once over SSH; coperceive writes one job that scores every cell and submits it to the scheduler"
-          details={
+          effect={
+            collects
+              ? "this runs the command below once over SSH, on the server you log in to; it writes one file with the scores and submits no job"
+              : "this runs the command below once over SSH; coperceive writes one job that scores every cell and submits it to the scheduler"
+          }
+          details={collects ? (
+            <span>
+              Each task has scored its own run. The command reads those results and pools the scenes of each cell; no
+              model runs. A cell without a complete scored run is listed with the reason.
+            </span>
+          ) : (
             <span>
               One job on partition {asking.partition} with 1 CPU and no GPU, for at most {asking.time_limit}. No model
               runs: the job reads the finished runs and writes their scores.
             </span>
-          }
+          )}
           command={{ state: "ready", text: asking.command }}
           commandLabel="SSH command"
-          confirmLabel="Submit scoring job"
-          busyLabel="Submitting…"
+          confirmLabel={collects ? "Collect scores" : "Submit scoring job"}
+          busyLabel={collects ? "Collecting…" : "Submitting…"}
           onConfirm={confirm}
           onCancel={() => setAsking(null)}
         />

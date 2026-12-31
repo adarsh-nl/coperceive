@@ -664,11 +664,12 @@ test("a refused link neither brings the main window forward nor changes its page
   assert.match(body, /let forward = delivery\.brings_main_window_forward\(\);\n\s+let kind = delivery\.kind\(\);/);
   assert.match(
     body,
-    /\n {8}if forward \{\n {12}let _ = main\.unminimize\(\);\n {12}let _ = main\.show\(\);\n {12}let _ = main\.set_focus\(\);\n {8}\}\n {8}let _ = app\.emit_to\("main", "view-link", kind\);\n/,
+    /\n {8}if forward \{\n {12}let _ = main\.unminimize\(\);\n {12}show_main_window\(&main\);\n {12}let _ = main\.set_focus\(\);\n {8}\}\n {8}let _ = app\.emit_to\("main", "view-link", kind\);\n/,
   );
-  for (const call of ["unminimize()", "show()", "set_focus()"]) {
+  for (const call of ["unminimize()", "show_main_window(", "set_focus()"]) {
     assert.equal(body.split(call).length, 2, `${call} once, inside the check`);
   }
+  assert.ok(!body.includes("show()"), "shown through show_main_window, which keeps it shown, and not past it");
   // The top level goes to the Library for a link that was read, and for nothing else.
   assert.equal(linkNeedsLibrary("open"), true);
   for (const kind of ["refused", "Open", "", null, undefined, { kind: "open" }, ["open"], 1]) {

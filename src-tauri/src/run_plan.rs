@@ -79,6 +79,10 @@ pub struct BuiltinModel {
     /// The `--option` keys the model takes (`options:` of the manifest).
     #[serde(default)]
     pub options: Vec<String>,
+    /// The option that names the model's checkpoint file: `Some(None)` when the manifest
+    /// declares none, None from an older listing, which does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "stated")]
+    pub checkpoint_option: Option<Option<String>>,
     /// `resources.cpus` and `resources.memory_gb`: `plan_sbatch` writes them as
     /// `--cpus-per-task` and `--mem`. None from a listing that does not carry them.
     #[serde(default)]
@@ -116,6 +120,11 @@ pub struct BuiltinModel {
         deserialize_with = "zoo_or_none"
     )]
     pub zoo: Option<ZooFacts>,
+}
+
+/// A key that is in the listing, also when its value is null.
+fn stated<'de, D: serde::Deserializer<'de>>(given: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(given).map(Some)
 }
 
 /// A `zoo` block as [`ZooFacts`], or None when it is not one (a key of another type, a
@@ -5895,6 +5904,30 @@ mod tests {
         assert_eq!(listed.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["griffin"]);
         assert!(!root.join("pwned").exists(), "a word of the command ran as a command");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Which option names a model's checkpoint reaches the page as the cluster's listing says
+    /// it: its name, null for a model without one, and no key when an older listing has none.
+    #[test]
+    fn the_model_list_says_which_option_names_the_checkpoint() {
+        let listing = include_str!("../../tests/fixtures/plan_parity/model_list_no_raw.json");
+        let runner = FakeRunner::default().with("coperceive-check:model-list", listing);
+        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let named = Some(Some("checkpoint".to_string()));
+        assert!(plugins[0].models.values().all(|model| model.checkpoint_option == named));
+
+        let three = r#"{"format": "coperceive-model-list", "format_version": 1, "plugins": [
+            {"name": "p", "source": "entry-point", "location": "x", "manifest": "/m.yaml",
+             "error": null, "modules": [], "models": {
+               "named": {"gpu": false, "options": ["weights"], "checkpoint_option": "weights"},
+               "none": {"gpu": false, "options": ["checkpoint"], "checkpoint_option": null},
+               "older": {"gpu": false, "options": ["checkpoint"]}}}]}"#;
+        let runner = FakeRunner::default().with("coperceive-check:model-list", three);
+        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let page = serde_json::to_value(&plugins[0].models).unwrap();
+        assert_eq!(page["named"]["checkpoint_option"], "weights");
+        assert_eq!(page["none"].get("checkpoint_option"), Some(&serde_json::Value::Null));
+        assert_eq!(page["older"].get("checkpoint_option"), None);
     }
 
     /// The experiment builder lists models by their `zoo` block, which the app reads from

@@ -2507,6 +2507,9 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
 .c-sweep-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 4px 0; }
 .c-sweep-cell + .c-sweep-cell { border-top: 1px dashed var(--line-elevated); }
 .c-sweep-state { font-weight: 600; }
+.c-sweep-models { grid-column: 1 / -1; margin: 0; padding: 10px; border: 1px solid var(--line-elevated); border-radius: 6px; }
+.c-sweep-model { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.c-sweep-model + .c-sweep-model { border-top: 1px solid var(--line-elevated); }
 .c-sweep-score { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .c-sweep-state[data-state="failed"],
 .c-sweep-state[data-state="cancelled"] { color: var(--danger); }

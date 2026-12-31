@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -60,6 +61,7 @@ from coperceive.models.slurm import (
     ArrayJob,
     ArrayTask,
     SlurmPlan,
+    array_task_map,
     clock_seconds,
     model_closure,
     plan_scenes,
@@ -93,7 +95,10 @@ RECORD_FORMAT = "coperceive-experiment-grid-record"
 RECORD_VERSION = 1
 RECORD_SUFFIX = ".grid.json"
 _GRID_MAX_BYTES = 1024 * 1024
+#: What an error calls a grid that was given as text, in place of its file's path.
+_INLINE = Path("the grid on the command line")
 _JOB_ID = re.compile(r"[0-9]{1,18}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _GRID_KEYS = ("format", "format_version", "experiment", "axes")
 _AXIS_KEYS = ("name", "values", "agent", "sensor")
 
@@ -220,6 +225,24 @@ class GridCell:
 
 
 # --- the grid file ------------------------------------------------------------------------
+
+
+def read_grid(argument: str) -> Grid:
+    """The grid ``experiment grid`` was given: a file's path, or, when it starts with ``{``,
+    the grid itself as JSON, so the desktop app passes it in one word."""
+    if not argument.lstrip().startswith("{"):
+        return load_grid(Path(argument))
+    try:
+        size = len(argument.encode("utf-8"))
+        document: object = json.loads(argument)
+    except (ValueError, RecursionError) as exc:
+        raise ExperimentError(
+            f"The grid on the command line starts with {{ and is not JSON ({exc}). Correct it, "
+            "or give the path of a grid file."
+        ) from None
+    if size > _GRID_MAX_BYTES:
+        raise ExperimentError(f"{_INLINE} is larger than {_GRID_MAX_BYTES} bytes; write a file.")
+    return parse_grid(document, _INLINE)
 
 
 def load_grid(path: Path) -> Grid:
@@ -489,7 +512,7 @@ def _checkpoint_options(
 def plan_grid(args: argparse.Namespace) -> GridPlan:
     """Plan every cell as ``experiment plan`` would, check that one array can hold them, and
     plan that array. Nothing is written or submitted."""
-    grid = load_grid(Path(args.grid))
+    grid = read_grid(str(args.grid))
     # Before the checks of an evaluation, whose refusals would say how to evaluate it.
     if grid.experiment.train is not None:
         raise ExperimentError(TRAINING_REFUSED)
@@ -755,11 +778,26 @@ def read_grid_cells(out: Path, run_id: str) -> tuple[GridRecordCell, ...]:
 # --- the commands -------------------------------------------------------------------------
 
 
+def files_sha256(plan: SlurmPlan) -> str:
+    """SHA-256 of the array's script followed by its task map, as ``cat <script> <task map> |
+    sha256sum`` prints it: what a reader of the two files read. It covers what they say (paths,
+    resources, cells), not the list of staged scene files nor what a checkpoint file holds."""
+    assert plan.array is not None
+    return hashlib.sha256((plan.script + array_task_map(plan.array)).encode("utf-8")).hexdigest()
+
+
 def run_grid(args: argparse.Namespace) -> None:
     """``coperceive experiment grid``: plan, print the limits, write; with ``--submit`` ask,
     then submit once and record the job id."""
     if args.yes and not args.submit:
         raise ExperimentError("--yes needs --submit: without --submit nothing is submitted.")
+    wanted = args.files_sha256
+    if wanted is not None and (not args.submit or _SHA256.fullmatch(wanted) is None):
+        raise ExperimentError(
+            "--files-sha256 takes the 64 hexadecimal digits that 'cat <script> <task map> | "
+            "sha256sum' prints for the files you read, and only with --submit. Correct it, or "
+            "leave it out."
+        )
     planned = plan_grid(args)
     out, run_id = planned.out, planned.run_id
     if args.submit:
@@ -774,6 +812,13 @@ def run_grid(args: argparse.Namespace) -> None:
             raise ExperimentError(
                 f"{out / existing[0]} exists: a submitted grid always starts new runs and never "
                 "writes over one. Choose another --run-id, or leave it out for a new one."
+            )
+        if wanted is not None and wanted != files_sha256(planned.plan):
+            raise ExperimentError(
+                "Nothing was submitted: the job script or the task map planned now is not the "
+                "one you read. Something they are planned from changed since then, for example "
+                "the plugin's manifest or the prepared scenes. Run the command without "
+                "--submit, read the new files, then submit those."
             )
         if not args.yes and not sys.stdin.isatty():
             raise ExperimentError(
@@ -895,12 +940,14 @@ __all__ = [
     "GridRecordCell",
     "cell_experiment",
     "expand",
+    "files_sha256",
     "grid_array_status",
     "grid_document",
     "grid_status",
     "load_grid",
     "parse_grid",
     "plan_grid",
+    "read_grid",
     "read_grid_cells",
     "run_grid",
 ]

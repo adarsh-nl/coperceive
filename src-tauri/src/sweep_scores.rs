@@ -8,6 +8,10 @@
 //! ones on the page are refused as a whole. [`submit_scoring`] runs only the command the user
 //! confirmed: `coperceive robustness sweep ... --slurm --score-only --submit`, whose job runs
 //! no model and asks for no GPU. The cluster's coperceive writes the job, as for the array.
+//!
+//! The tasks of a sweep over models score their own runs, so there `coperceive experiment
+//! grid-scores` collects the finished cells' scores in `<run id>.scores.json`, without a job:
+//! a file of the form of `sweep.json`, with the reason for each cell that is not scored.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -17,17 +21,20 @@ use serde::{Deserialize, Serialize};
 use crate::hpc::{JobState, ServerProfile};
 use crate::job_watch::watch_named;
 use crate::slurm_adapter::RemoteRunner;
-use crate::ssh::quote_remote_argv;
+use crate::ssh::{quote_remote_argv, CommandResult};
 use crate::sweep_array::{
-    job_id_in, last_error_line, no_control, pattern, sentence, sweep_argv, sweep_out,
+    is_grid_id, job_id_in, last_error_line, no_control, pattern, sentence, sweep_argv, sweep_out,
     SweepArrayRequest,
 };
+use crate::sweep_grid::{grid_scores_argv, too_old};
 
 /// The most bytes of `sweep.json` the app reads: a sweep of 64 cells is far below it.
 pub const MAX_SCORES_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 /// The most metrics the page lists, over all evaluation configs of a file.
 const MAX_METRICS: usize = 64;
+/// The most characters of a cell's reason the page shows.
+const MAX_REASON: usize = 400;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 /// The scoring job's time limit when the server's settings have none, as on the command line
@@ -82,6 +89,10 @@ pub struct SweepScores {
     /// Per cell in task order, the exact number of each metric; none where no class had
     /// ground truth.
     pub cells: Vec<Vec<Option<f64>>>,
+    /// For a sweep over models, per cell why it has no score yet, none for a scored one.
+    /// Empty for every other sweep, whose cells are scored together.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unscored: Vec<Option<String>>,
 }
 
 /// The scoring job last submitted for the sweep and what the scheduler says of it.
@@ -143,6 +154,8 @@ struct FileCell {
     index: usize,
     run_id: String,
     eval: BTreeMap<String, FileCellEval>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -227,32 +240,56 @@ fn metrics_of(eval: &FileEval) -> Option<Vec<ScoreMetric>> {
     known.then(|| config.thresholds.iter().map(metric).collect())
 }
 
-/// Reads the text of a `sweep.json` for the cells `run_ids` (in task order). Every refusal
-/// says why no score is shown and what to do.
-pub fn parse_scores(text: &str, run_ids: &[String]) -> Result<SweepScores, String> {
+/// The file of a sweep's scores in its `--out`.
+fn scores_file(run_id: &str) -> String {
+    if is_grid_id(run_id) {
+        format!("{run_id}.scores.json")
+    } else {
+        "sweep.json".to_string()
+    }
+}
+
+/// Reads the text of the scores file of the sweep `run_id` for its cells `run_ids` (in task
+/// order). Every refusal says why no score is shown and what to do.
+pub fn parse_scores(text: &str, run_id: &str, run_ids: &[String]) -> Result<SweepScores, String> {
+    let grid = is_grid_id(run_id);
+    let name = scores_file(run_id);
+    let anew = if grid {
+        "Collect the scores"
+    } else {
+        "Score the sweep"
+    };
     let damaged = |why: &str| {
         format!(
-            "The sweep's scores (sweep.json on the server) are not shown: {why}. Score the \
-             sweep again to write the file anew."
+            "The sweep's scores ({name} on the server) are not shown: {why}. {anew} again to \
+             write the file anew."
         )
     };
     let document: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-        if error.is_eof() {
-            "The sweep's scores (sweep.json on the server) are not complete: the file ends in \
-             the middle. The scoring may still be writing it; refresh again in a moment."
-                .to_string()
+        if error.is_eof() && grid {
+            damaged("the file ends in the middle")
+        } else if error.is_eof() {
+            format!(
+                "The sweep's scores ({name} on the server) are not complete: the file ends in \
+                 the middle. The scoring may still be writing it; refresh again in a moment."
+            )
         } else {
             damaged("the file is not JSON")
         }
     })?;
-    if document["format"] != "coperceive-robustness-sweep" {
+    let (format, known, versions) = if grid {
+        ("coperceive-experiment-grid-scores", 1..=1u64, "version 1")
+    } else {
+        ("coperceive-robustness-sweep", 1..=2u64, "versions 1 and 2")
+    };
+    if document["format"] != format {
         return Err(damaged("the file is not a coperceive sweep"));
     }
     let version = document["format_version"].as_u64();
-    if !matches!(version, Some(1 | 2)) {
+    if !version.is_some_and(|version| known.contains(&version)) {
         return Err(format!(
-            "The sweep's scores (sweep.json on the server) have format version {}, and this app \
-             reads versions 1 and 2. Update the app to see them.",
+            "The sweep's scores ({name} on the server) have format version {}, and this app \
+             reads {versions}. Update the app to see them.",
             version.map_or("unknown".to_string(), |v| v.to_string())
         ));
     }
@@ -284,9 +321,9 @@ pub fn parse_scores(text: &str, run_ids: &[String]) -> Result<SweepScores, Strin
         // Before any number is looked at: the page lists every metric for every cell.
         if metrics.len() + eval.config.thresholds.len() > MAX_METRICS {
             return Err(format!(
-                "The sweep's scores (sweep.json on the server) are not shown: the file has more \
-                 than {MAX_METRICS} metrics, the most this page lists. Score the sweep again \
-                 with fewer evaluation configs or thresholds, or read the file on the server."
+                "The sweep's scores ({name} on the server) are not shown: the file has more \
+                 than {MAX_METRICS} metrics, the most this page lists. Use fewer \
+                 evaluation configs or thresholds, or read the file on the server."
             ));
         }
         metrics.extend(
@@ -307,7 +344,18 @@ pub fn parse_scores(text: &str, run_ids: &[String]) -> Result<SweepScores, Strin
         (fits && scored.criterion == metric.criterion).then_some(*value)
     };
     let mut cells = Vec::new();
+    let mut unscored = Vec::new();
     for cell in &file.cells {
+        // Only a grid's cell may have no scores, and it says why.
+        if let Some(reason) = cell.reason.as_ref().filter(|_| grid) {
+            if !cell.eval.is_empty() || reason.is_empty() || !plain(reason) {
+                return Err(damaged("a cell without scores is not in coperceive's form"));
+            }
+            cells.push(vec![None; metrics.len()]);
+            unscored.push(Some(reason.chars().take(MAX_REASON).collect()));
+            continue;
+        }
+        unscored.extend(grid.then_some(None));
         let row: Option<Vec<Option<f64>>> =
             metrics.iter().map(|metric| number(cell, metric)).collect();
         cells.push(row.ok_or_else(|| {
@@ -318,6 +366,7 @@ pub fn parse_scores(text: &str, run_ids: &[String]) -> Result<SweepScores, Strin
         metrics,
         preset: file.preset,
         cells,
+        unscored,
     })
 }
 
@@ -383,15 +432,17 @@ pub fn read_sweep_scores(
 ) -> Result<SweepScoresAnswer, String> {
     let out = sweep_out(profile, run_id)?;
     let read = || {
-        let text = read_file(runner, &format!("{out}/sweep.json"), MAX_SCORES_BYTES)?;
-        text.map(|text| parse_scores(&text, cells)).transpose()
+        let path = format!("{out}/{}", scores_file(run_id));
+        let text = read_file(runner, &path, MAX_SCORES_BYTES)?;
+        text.map(|text| parse_scores(&text, run_id, cells)).transpose()
     };
     let answered = |found: Result<Option<SweepScores>, String>, job| {
         let problem = found.as_ref().err().cloned();
         SweepScoresAnswer { scores: found.ok().flatten(), problem, job }
     };
     let found = read();
-    if matches!(found, Ok(Some(_))) {
+    // The scores of a grid are collected by a command, so there is no scoring job to look for.
+    if matches!(found, Ok(Some(_))) || is_grid_id(run_id) {
         return Ok(answered(found, None));
     }
     let record = format!("{out}/.slurm/{run_id}.score.json");
@@ -411,7 +462,8 @@ pub fn read_sweep_scores(
     Ok(answered(found, job))
 }
 
-/// The command that scores the sweep, and the job it asks for.
+/// The command that scores the sweep, and the job it asks for. Partition and time limit are
+/// empty when it submits no job, as for a sweep over models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScoreCommand {
     pub command: String,
@@ -446,6 +498,13 @@ pub fn score_command(
     profile: &ServerProfile,
     request: &SweepArrayRequest,
 ) -> Result<ScoreCommand, String> {
+    if request.is_grid() {
+        return Ok(ScoreCommand {
+            command: quote_remote_argv(&grid_scores_argv(profile, request)?),
+            partition: String::new(),
+            time_limit: String::new(),
+        });
+    }
     let argv = score_argv(profile, request)?;
     Ok(ScoreCommand {
         command: quote_remote_argv(&argv),
@@ -454,7 +513,8 @@ pub fn score_command(
     })
 }
 
-/// Runs the confirmed scoring command once; returns the id of the job it submitted.
+/// Runs the confirmed scoring command once; returns the id of the job it submitted, or an
+/// empty text for a sweep over models, whose command has then written the scores itself.
 pub fn submit_scoring(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
@@ -471,11 +531,24 @@ pub fn submit_scoring(
     let result = runner
         .run(confirmed, COMMAND_TIMEOUT, None)
         .map_err(|error| {
+            let next = if request.is_grid() {
+                "collect the scores again; the command changes no run and submits no job."
+            } else {
+                "refresh the task states: the page says so when a scoring job was submitted."
+            };
             format!(
                 "Could not run coperceive on the cluster: {error}. Check the connection, then \
-                 refresh the task states: the page says so when a scoring job was submitted."
+                 {next}"
             )
         })?;
+    if request.is_grid() {
+        if result.success {
+            return Ok(String::new());
+        }
+        let why = sentence(&last_error_line(&result));
+        let failed = format!("The scores were not collected: {why}");
+        return Err(too_old(&result).unwrap_or(failed));
+    }
     let job_id = job_id_in(&result.stdout, "job ");
     if !result.success {
         if result.stderr.contains("unrecognized arguments") {
@@ -625,7 +698,7 @@ mod tests {
             "/../tests/fixtures/sweep_scores/vectors.json"
         ));
         assert!(source.contains("0.7123456789012345") && source.contains("0.30000000000000004"));
-        let scores = parse_scores(&document().to_string(), &run_ids()).expect("the document");
+        let scores = parse_scores(&document().to_string(), RUN, &run_ids()).expect("the document");
         assert_eq!(
             scores.cells,
             vec![
@@ -681,14 +754,14 @@ mod tests {
     #[test]
     fn a_file_that_is_not_this_sweeps_scores_shows_no_number_and_says_why() {
         let whole = document().to_string();
-        let half = parse_scores(&whole[..whole.len() / 2], &run_ids()).unwrap_err();
+        let half = parse_scores(&whole[..whole.len() / 2], RUN, &run_ids()).unwrap_err();
         assert!(half.contains("ends in the middle") && half.contains("refresh again"), "{half}");
-        assert!(parse_scores("", &run_ids()).unwrap_err().contains("not complete"));
+        assert!(parse_scores("", RUN, &run_ids()).unwrap_err().contains("not complete"));
         let refused = |change: &dyn Fn(&mut Value), needle: &str| {
             let mut changed = document();
             change(&mut changed);
             assert_ne!(changed, document(), "{needle}");
-            let error = parse_scores(&changed.to_string(), &run_ids()).unwrap_err();
+            let error = parse_scores(&changed.to_string(), RUN, &run_ids()).unwrap_err();
             assert!(error.contains(needle), "{needle:?} not in {error:?}");
             assert!(error.ends_with('.'), "{error}");
         };
@@ -749,7 +822,7 @@ mod tests {
         refused(&|d| d["preset"] = json!({"id": "opv2v-paper-v1", "sha256": sha256}), preset);
         let mut named = document();
         under(&mut named, "opv2v-paper-v1", &sha256);
-        let read = parse_scores(&named.to_string(), &run_ids()).unwrap();
+        let read = parse_scores(&named.to_string(), RUN, &run_ids()).unwrap();
         assert_eq!((read.preset.unwrap().id.as_str(), read.metrics.len()), ("opv2v-paper-v1", 2));
     }
 

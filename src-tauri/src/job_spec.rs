@@ -763,8 +763,9 @@ fn matches_any(text: &str, patterns: &[&str]) -> bool {
         .any(|pattern| Regex::new(pattern).expect("a fixed pattern").is_match(text))
 }
 
-/// SHA-256 of `data` in lower-case hex (FIPS 180-4), for `script_sha256`. The app has no
-/// crate for it of its own and the script is hashed here, before anything is sent.
+/// SHA-256 of `data` in lower-case hex (FIPS 180-4), for `script_sha256` and for the files of
+/// a copied feature map. The app has no crate for it of its own and the script is hashed here,
+/// before anything is sent.
 pub fn sha256_hex(data: &[u8]) -> String {
     #[rustfmt::skip]
     const K: [u32; 64] = [
@@ -847,6 +848,7 @@ mod tests {
     /// The example messages of FIPS 180-4, and lengths around the padding's block edge.
     #[test]
     fn sha256_gives_the_published_digests() {
+        let million = "a".repeat(1_000_000);
         for (text, digest) in [
             ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
             ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
@@ -854,8 +856,9 @@ mod tests {
                 "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
                 "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
             ),
+            (million.as_str(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"),
         ] {
-            assert_eq!(sha256_hex(text.as_bytes()), digest, "{text:?}");
+            assert_eq!(sha256_hex(text.as_bytes()), digest, "{} bytes", text.len());
         }
     }
 
