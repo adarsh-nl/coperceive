@@ -589,6 +589,8 @@ PROVENANCE_KEYS = [
     "environment",
     "git_commit",
     "coperceive_version",
+    "coperceive_commit",
+    "coperceive_changed",
     "host",
     "gpu",
     "started_utc",

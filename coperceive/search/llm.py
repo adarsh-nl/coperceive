@@ -58,8 +58,15 @@ MEANINGS = {
     "id": "the scene id",
     "dataset": "the adapter that prepared the scene, for example opv2v, v2xset or griffin",
     "town": "the last part of the map name, for example Town03",
-    "weather": "the weather, when the scene states it",
-    "time_of_day": "the time of day, when the scene states it",
+    "weather": (
+        "the weather in the dataset's own words, when the scene states it; for griffin one "
+        "text such as Noon+softrain+clear+nowind, so use contains with a whole word: norain, "
+        "softrain, clear or foggy (norain contains rain too)"
+    ),
+    "time_of_day": (
+        "the time of day in the dataset's own word, when the scene states it; for griffin "
+        "Noon, Sunset or Night"
+    ),
     "samples": "the number of samples (distinct pose times)",
     "duration": "the time from the first to the last sample",
     "agents": "agents; per sample, the agents with a pose at that sample",
@@ -87,6 +94,10 @@ EXAMPLES = (
     ("Griffin scenes with a drone", "dataset = griffin and agents[uav] >= 1"),
     ("scenes longer than 10 seconds without trucks", "duration > 10s and not classes has truck"),
     ("moments when two agents are more than 80 m apart", "sample.agent_distance.max > 80m"),
+    (
+        "Griffin scenes at night with soft rain",
+        "dataset = griffin and time_of_day = Night and weather contains softrain",
+    ),
 )
 _KINDS = {
     "count": "a number",

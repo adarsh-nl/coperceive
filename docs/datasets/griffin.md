@@ -32,6 +32,7 @@ The catalog status is `ready` and `requires_terms` is true. The download command
 | Cameras | `{agent}/camera/{sensor}/{frame:06d}.png`. A missing file is allowed. The dev tier has no image bytes (`image_size` reason in the manifest) |
 | Boxes and classes | Label text in the body frame. 12-, 11-, and 9-field lines. The category token is kept as written |
 | Maps | `info.map_name` is copied onto the platform record. The map file itself is not in this adapter |
+| Weather and time of day | `info.weather` is copied as it is onto the platform record as `weather`, for example `Noon+norain+clear+softwind`. When it is four words joined by `+`, the first one (`Noon`, `Sunset` or `Night`) is also `time_of_day`. A scene whose field is missing, null, empty or not a text or number is prepared without both. [Scene search](../guides/search-scenes.md#weather-and-time-of-day) finds scenes by them |
 | Timestamps | Pose `timestamp` is the frame id. `time_us = frame_id × 100000`. The scale note says the files have no wall clock |
 
 ## Expected folder layout
@@ -80,6 +81,7 @@ The same tree can be ingested with `coperceive adapters ingest griffin --raw-roo
 - The preparation note says `.bin`; the adapter reads `.ply` and requires a property `I`. Record layout: **unverified**. See [GRF-8](../geometry/conventions.md#grf-8).
 - Category letter case: **unverified**. See [GRF-13](../geometry/conventions.md#grf-13).
 - `info.map_name`, `info.cruise_altitude`, and an identical drone-side `scene_infos.json` are required by the adapter and are not in the sources the conventions page read. See [GRF-14](../geometry/conventions.md#grf-14).
+- The form of `info.weather` is not documented. In the vehicle-side `scene_infos.json` of all four subsets (255 scenes, read on 2026-12-29) every value is four words joined by `+`: a time of day, `norain` or `softrain`, `clear` or `foggy`, and `nowind`, `softwind` or `hardwind`.
 
 ## Citation
 

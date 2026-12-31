@@ -22,6 +22,8 @@
         {
           "card_id": "card-897a88b97534",
           "checkpoint_sha256": "1a5743b22739a60318ae6e7815fc43851944df3a1fad04862026ffabd157a74e",
+          "coperceive_changed": null,
+          "coperceive_commit": null,
           "coperceive_version": "0.1.4",
           "created_utc": "2026-12-27T14:42:17Z",
           "experiment_id": "exp-175e0bb58a11",
@@ -45,6 +47,8 @@
         {
           "card_id": "card-fbb88b57b08b",
           "checkpoint_sha256": "dc1b92896c0cb93afacc7f9ea9e38f1747ad6903bede966bf9ef38ccfe22d35a",
+          "coperceive_changed": null,
+          "coperceive_commit": null,
           "coperceive_version": "0.1.4",
           "created_utc": "2026-12-27T14:12:49Z",
           "experiment_id": "exp-bd6653dddf38",
@@ -68,6 +72,8 @@
         {
           "card_id": "card-5012b915e107",
           "checkpoint_sha256": "5ad20982df8766062a5fa8fb46aa3494b067faa19dd2e6ab634c357e4db9283b",
+          "coperceive_changed": null,
+          "coperceive_commit": null,
           "coperceive_version": "0.1.4",
           "created_utc": "2026-12-27T15:34:07Z",
           "experiment_id": "exp-4065df050f71",
