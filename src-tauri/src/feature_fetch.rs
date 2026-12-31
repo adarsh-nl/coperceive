@@ -406,7 +406,14 @@ pub fn remember_store(local_root: &Path, run_id: &str, store: &str) -> Result<()
 
 /// The store [`remember_store`] noted; the caller checks it against the server's folders.
 pub fn recalled_store(local_root: &Path, run_id: &str) -> Result<String, String> {
-    fs::read(origin_file(local_root, run_id)?)
+    // A run the user copied beside the app's by hand: Open predictions cannot open it.
+    let noted = origin_file(local_root, run_id).map_err(|_| {
+        format!(
+            "Open predictions did not copy run {run_id}, so the app does not know where it is on the cluster. \
+             To see its maps, copy the scene's features folder from the cluster into this copy of the run."
+        )
+    })?;
+    fs::read(noted)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|noted| noted["store"].as_str().map(str::to_string))
@@ -915,6 +922,21 @@ mod tests {
         let run_json = fs::read(local.join(RUN).join(RUN_FILE)).unwrap();
         write_run(&local, RUN, &opened(SCENE, &run_json)).unwrap();
         assert_eq!(tree(&maps), before);
+        // The report and the capsule can change while run.json stays the same: each copy has the
+        // cluster's, or none, and the maps stay.
+        let documents = ["contribution.json", "capsule.json"];
+        for written in [Some("first"), Some("second"), None] {
+            let mut files = opened(SCENE, &run_json);
+            for name in documents.iter().filter(|_| written.is_some()) {
+                files.push(CopiedFile { path: name.to_string(), bytes: written.unwrap_or_default().into() });
+            }
+            write_run(&local, RUN, &files).unwrap();
+            for name in documents {
+                let here = fs::read_to_string(local.join(RUN).join(name)).ok();
+                assert_eq!(here.as_deref(), written, "{name}");
+            }
+            assert_eq!(tree(&maps), before, "{written:?}");
+        }
         write_run(&local, RUN, &opened(SCENE, b"{}")).unwrap();
         assert!(!maps.exists());
         // The predictions copy itself still takes no feature file.
@@ -932,6 +954,9 @@ mod tests {
         assert_eq!(recalled_store(&local, RUN).unwrap(), "/data/results/runs/x");
         assert!(!local.exists(), "nothing among the runs the viewer lists");
         assert!(remember_store(&local, "../x", "/s").is_err());
+        // Not a run the app opens: no advice to open it, and nothing about plan ids.
+        let by_hand = recalled_store(&local, &format!("{RUN}-without-car-2")).unwrap_err();
+        assert!(by_hand.contains("copy the scene's features folder"), "{by_hand}");
         let _ = fs::remove_dir_all(&base);
     }
 
