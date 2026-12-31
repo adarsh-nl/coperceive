@@ -197,6 +197,31 @@ coperceive validate scenes
 coperceive serve --host 127.0.0.1 --root scenes
 ```
 
+A `platform` block under `scenes.index` stores text about each scene from the
+fields of its index row, as Griffin's manifest does:
+
+```yaml
+    platform:
+      map_name: {field: info.map_name}
+      weather: {field: info.weather, optional: true}
+      time_of_day:
+        field: info.weather
+        optional: true
+        part: {separator: "+", index: 0, count: 4}
+```
+
+- A value is a `field` of the row, a `param` or a `const`. A field that is
+  missing is an error, unless it says `optional: true`: then the scene has no
+  such value. The same goes for a field that is null or an empty text, and,
+  without `number: true`, for a list, an object and true/false.
+- Under `scenes.glob` there is no index row, so a value there is a `param` or a
+  `const`; a `field` is refused when the manifest is loaded.
+- `part` takes one part of a text: here the first (`index` counts from 0) of
+  exactly four parts joined by `+`. A text that does not have that many
+  non-empty parts gives no value. There is no other text processing.
+- [Scene search](../guides/search-scenes.md#weather-and-time-of-day) reads the
+  keys `weather` and `time_of_day`, and `map_name` as the town.
+
 `ingest` is the same driver Griffin uses: scenes in parallel (up to 8), a
 `.partial/` directory per scene while it is written, and a `COMPLETE.json`
 marker that lets a second run skip finished scenes. The marker also records

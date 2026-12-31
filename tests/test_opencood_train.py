@@ -501,7 +501,8 @@ def test_a_refused_start_does_not_use_up_the_run_id(
     assert caught.value.code == 3
     assert "names a key the config does not have" in capsys.readouterr().err
     run_dir = site["out"] / "r1"
-    assert sorted(item.name for item in run_dir.iterdir()) == ["curves.jsonl", "train.log"]
+    names = ["coperceive-code.json", "curves.jsonl", "train.log"]
+    assert sorted(item.name for item in run_dir.iterdir()) == names
     assert _keys(run_dir) == []
     main(_cli(site, "--epochs", "1", "--override", "train_params.batch_size=4"))
     assert "training exit 0: 3 curve points, 1 checkpoint\n" in capsys.readouterr().out
@@ -540,7 +541,8 @@ def test_the_code_options_of_model_run_are_refused_by_training(
     assert named in err
     run_dir = site["out"] / "r1"
     # The follower writes the curve file's header when the run starts, as for any refused start.
-    assert sorted(item.name for item in run_dir.iterdir()) == ["curves.jsonl", "train.log"]
+    names = ["coperceive-code.json", "curves.jsonl", "train.log"]
+    assert sorted(item.name for item in run_dir.iterdir()) == names
     # Empty values are the defaults every run passes, and train as before.
     main(_cli(site, "--epochs", "1", "--option", "code_dir=", "--option", "code_package="))
     assert "training exit 0: 3 curve points, 1 checkpoint\n" in capsys.readouterr().out

@@ -106,7 +106,8 @@ def search_document(result: SearchResult, stale: Stale | None) -> dict[str, obje
 
 
 def note_lines(result: SearchResult) -> list[str]:
-    """The "no value" and "unknown class" lines of a result, as the command prints them.
+    """The "no value", "no weather stored" and "unknown class" lines of a result, as the
+    command prints them.
 
     Names are made printable, so a line never sends a control sequence to a terminal.
     """
@@ -115,6 +116,11 @@ def note_lines(result: SearchResult) -> list[str]:
     lines = [
         f"no value: {printable(name)} in {count} of {total} scenes {note}"
         for name, count in result.no_value.items()
+    ]
+    lines += [
+        f"no weather stored: {name} in {count} of {total} scenes (probably prepared by an "
+        "earlier version; prepare them again from the same raw files, then update the index)"
+        for name, count in result.without_weather.items()
     ]
     lines += [
         f'unknown class: "{printable(name)}" is in no indexed scene'

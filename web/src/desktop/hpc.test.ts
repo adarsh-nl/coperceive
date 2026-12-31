@@ -4,6 +4,8 @@ import assert from "node:assert";
 import { readFileSync } from "node:fs";
 import {
   applyDiscovery,
+  checksPassing,
+  connectionWords,
   discoveredWalltime,
   emptyEntry,
   environmentLabel,
@@ -225,6 +227,29 @@ test("summaries are truthful and explain missing things in plain words", () => {
 
   const filesOnly = report({ scheduler: "none", partitions: [], scheduler_note: "No scheduler was found on this server." });
   assert.ok(missingExplanations(filesOnly).some((note) => note.includes("No scheduler")));
+
+  // A scratch folder the login node does not have is no folder "Coperceive could not write to".
+  const scratch = { path: "/local/$SLURM_JOB_ID", writable: false, free_bytes: null, quota: null, detail: "" };
+  const refused = (note: string) => note.includes("could not write to the scratch folder");
+  assert.ok(missingExplanations(report({ scratch })).some(refused));
+  const absent = report({ scratch: { ...scratch, not_checked: true } });
+  assert.ok(!missingExplanations(absent).some(refused));
+  assert.ok(reportSummary(absent).includes("scratch not checked"));
+  // Nor is its row a failure of the connection test: the server's card and the lab import.
+  const row = (name: string, ok: boolean, not_checked = false) => ({
+    name, label: `Label ${name}`, ok, not_checked, duration_ms: 1, detail: `Detail ${name}.`, hint: null,
+  });
+  const signedIn = row("sign-in", true);
+  const unlooked = row("scratch", true, true);
+  const said = [[signedIn], [signedIn, unlooked], [signedIn, unlooked, row("a", false)]].map((checks) => [
+    connectionWords({ checks }),
+    checksPassing({ checks }),
+  ]);
+  assert.deepStrictEqual(said, [
+    ["Connection works.", "1 of 1 checks passing"],
+    ["Connection works. Not checked: Label scratch.", "1 of 2 checks passing, 1 not checked"],
+    ["Detail a.", "1 of 3 checks passing, 1 not checked"],
+  ]);
 
   assert.strictEqual(schedulerLabel("none"), "No scheduler (files only)");
   assert.strictEqual(environmentLabel("container"), "Container (Apptainer/Singularity)");

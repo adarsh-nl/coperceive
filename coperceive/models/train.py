@@ -24,6 +24,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 
+from coperceive.code_state import (
+    code_of_training,
+    put_statement,
+    stored_statement,
+    training_statement,
+)
 from coperceive.errors import CoperceiveError
 from coperceive.models.curve import (
     CURVE_FILE,
@@ -298,6 +304,10 @@ def run_training(
             f"The run folder's curve file cannot be continued: {exc.fact} Move it away or "
             "choose another --run-id. Nothing was started."
         ) from None
+    held = _checkpoint_stamps(run_dir, train.checkpoints)
+    continued = bool(held) or follower.continues
+    stated = stored_statement(run_dir)
+    code_now = code_of_training(run_dir, continued=continued, resume_from=request.resume_from)
     following = True
 
     def follow() -> int:
@@ -341,6 +351,7 @@ def run_training(
                 start_new_session=True,
             )
             try:
+                put_statement(run_dir, training_statement(code_now))
                 while process.poll() is None and not asked:
                     points += follow()
                     time.sleep(poll_s)
@@ -356,6 +367,11 @@ def run_training(
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     points += follow()
+    # A resume that was refused, or failed at its start, made nothing in the folder: what the
+    # folder said about the code of its checkpoints still holds.
+    idle = continued and following and not points
+    if idle and _checkpoint_stamps(run_dir, train.checkpoints) == held:
+        put_statement(run_dir, stated)
     return TrainReport(
         run_dir=run_dir,
         exit_code=code,
@@ -376,6 +392,20 @@ def held_checkpoints(run_dir: Path, template: str) -> list[str]:
         if match is not None:
             found.append((int(match.group(1)), name))
     return [name for _epoch, name in sorted(found)]
+
+
+def _checkpoint_stamps(run_dir: Path, template: str) -> dict[str, tuple[int, int] | None]:
+    """Size and time of each checkpoint file the folder holds, to see whether one was added
+    or written again; ``None`` for a link that leads nowhere."""
+    stamps: dict[str, tuple[int, int] | None] = {}
+    for name in held_checkpoints(run_dir, template):
+        try:
+            status = (run_dir / name).stat()
+        except OSError:
+            stamps[name] = None
+        else:
+            stamps[name] = (status.st_size, status.st_mtime_ns)
+    return stamps
 
 
 def _stop(process: subprocess.Popen[bytes], grace_s: float = 10.0) -> None:

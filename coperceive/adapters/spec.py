@@ -129,12 +129,33 @@ class ClockSpec:
 
 
 @dataclass(frozen=True)
+class PartSpec:
+    """One part of a text that joins a fixed number of parts with a separator."""
+
+    separator: str
+    index: int
+    count: int
+
+    def of(self, text: str) -> str | None:
+        """The part as it is written, or None when ``text`` does not have this form."""
+        parts = text.split(self.separator)
+        filled = all(part.strip() for part in parts)
+        return parts[self.index] if len(parts) == self.count and filled else None
+
+
+@dataclass(frozen=True)
 class PlatformValue:
+    """``optional``: a record without the field, or with null or an empty text there, gives no
+    value, not an error; so does a list, an object or a boolean where a text is stored.
+    ``part``: the value is one part of the field's text; a text of another form gives none."""
+
     field: str | None = None
     param: str | None = None
     const: str | None = None
     number: bool = False
     format: str | None = None
+    optional: bool = False
+    part: PartSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -574,7 +595,20 @@ def _clock(node: _Node | None) -> ClockSpec:
     return ClockSpec(source, field_path, unit, scale_us, offset, rounding, note.strip())
 
 
-def _platform(node: _Node | None) -> dict[str, PlatformValue]:
+def _part(node: _Node | None) -> PartSpec | None:
+    if node is None:
+        return None
+    part = PartSpec(node.str("separator"), node.int("index"), node.int("count"))
+    if part.count < 2:
+        raise SpecError(f"{node.at('count')}: must be at least 2")
+    if not 0 <= part.index < part.count:
+        raise SpecError(f"{node.at('index')}: must be from 0 to {part.count - 1}")
+    node.done()
+    return part
+
+
+def _platform(node: _Node | None, *, has_row: bool) -> dict[str, PlatformValue]:
+    """``has_row``: scenes come from the rows of an index file, so a value can name a field."""
     if node is None:
         return {}
     out: dict[str, PlatformValue] = {}
@@ -587,12 +621,22 @@ def _platform(node: _Node | None) -> dict[str, PlatformValue]:
             const=sub.opt_str("const"),
             number=sub.bool("number", False),
             format=sub.opt_str("format"),
+            optional=sub.bool("optional", False),
+            part=_part(sub.sub("part", optional=True)),
         )
         sources = [v for v in (value.field, value.param, value.const) if v is not None]
         if len(sources) != 1:
             raise SpecError(f"{sub.path}: exactly one of field, param, const")
+        if value.field is not None and not has_row:
+            raise SpecError(
+                f"{sub.at('field')}: scenes.glob has no index row to read; use param or const"
+            )
         if value.format is not None and not value.number:
             raise SpecError(f"{sub.path}: format needs number: true")
+        if value.field is None and (value.optional or value.part is not None):
+            raise SpecError(f"{sub.path}: optional and part need field")
+        if value.number and value.part is not None:
+            raise SpecError(f"{sub.path}: part is for text; leave out number")
         sub.done()
         out[key] = value
     node.done()
@@ -616,7 +660,7 @@ def _scenes(node: _Node | None, extra: frozenset[str]) -> ScenesSpec:
             scene_id=index.str("scene_id"),
             samples=index.str("samples"),
             sample_kind=index.opt_str("sample_kind", choices=("frame", "sample")) or "frame",
-            platform=_platform(index.sub("platform", optional=True)),
+            platform=_platform(index.sub("platform", optional=True), has_row=True),
         )
         index.done()
     if glob is not None:
@@ -627,7 +671,7 @@ def _scenes(node: _Node | None, extra: frozenset[str]) -> ScenesSpec:
         glob_spec = GlobSpec(
             path=path,
             sample_source=glob.str("sample_source", choices=("poses", "boxes", "lidar", "images")),
-            platform=_platform(glob.sub("platform", optional=True)),
+            platform=_platform(glob.sub("platform", optional=True), has_row=False),
         )
         glob.done()
     node.done()

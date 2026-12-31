@@ -1029,13 +1029,28 @@ class ManifestAdapter:
                 out[key] = value.const
             else:
                 assert value.field is not None
-                raw = _field(row, value.field or "", scene_id)
-                if value.number:
+                try:
+                    raw = _field(row, value.field, scene_id)
+                except BuildError:
+                    if not value.optional:
+                        raise
+                    raw = None
+                if value.optional and (raw is None or (isinstance(raw, str) and not raw.strip())):
+                    continue  # nothing is stated
+                if value.part is not None:
+                    found = value.part.of(raw) if isinstance(raw, str) else None
+                    if found is not None:
+                        out[key] = found
+                elif value.number:
                     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
                         raise BuildError(f"{scene_id}: platform {key} is not a number")
                     out[key] = (
                         format(float(raw), value.format) if value.format else repr(float(raw))
                     )
+                elif value.optional and (
+                    isinstance(raw, bool) or not isinstance(raw, (str, int, float))
+                ):
+                    continue  # str() of a list, an object or a boolean is Python's text
                 else:
                     out[key] = str(raw)
         return tuple(sorted(out.items()))
