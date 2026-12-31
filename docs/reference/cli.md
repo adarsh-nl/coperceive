@@ -965,7 +965,8 @@ options:
                         perturbed/<scene>/repair.json in the run.
   --repair-option K=V  An option of the repair method; repeatable. Needs --repair.
   --capture-features  Also save feature maps: per frame, one reduced bird's-eye-view map per
-                        agent before fusion and one of the fused features, under
+                        agent before fusion and one of the fused features, and for models whose
+                        fusion has one, each agent's share in the fusion, under
                         <run>/<scene>/features/. Off by default; only for a plugin and model that
                         support it (OpenCOOD intermediate fusion). The run's boxes do not change,
                         and the result cache is not read. With --slurm the job's run line gets the
@@ -1825,14 +1826,15 @@ options:
                         With --capsule: a copy of the checkpoint file the run loaded, when it is
                         not at the path the run recorded (a cluster job loads a copy in its
                         scratch folder). Its md5 must equal the one the run recorded.
-  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script (a run
-                        the desktop app submitted, or one planned before job specs existed), write
-                        the capsule with job set to null instead of refusing. Such a capsule
-                        describes the run and cannot be run again. The same holds for a task of a
-                        job array whose files cannot be shown to be the ones that ran: the array
-                        kept no job specs, was planned again since, or its record is gone or holds
-                        no job number. --time-limit, --gpus and --memory then record the scheduler
-                        request; a job spec that is there is still used and its request wins.
+  --allow-no-job-spec  With --capsule: when the run has no job spec beside its job script
+                        (planned before job specs existed, or with a value a job spec cannot
+                        hold), write the capsule with job set to null instead of refusing. Such a
+                        capsule describes the run and cannot be run again. The same holds for a
+                        task of a job array whose files cannot be shown to be the ones that ran:
+                        the array kept no job specs, was planned again since, or its record is
+                        gone or holds no job number. --time-limit, --gpus and --memory then record
+                        the scheduler request; a job spec that is there is still used and its
+                        request wins.
 ```
 
 ## `coperceive repro check`
@@ -1983,11 +1985,12 @@ usage: coperceive robustness sweep [-h] [--manifest MANIFEST] [--model MODEL] --
        [--scene-ids SCENE_IDS] --out OUT [--run-id RUN_ID] [--agents AGENTS] [--source SOURCE]
        [--raw-root RAW_ROOT] [--media-root MEDIA_ROOT] [--option K=V] [--plugin-python PATH]
        [--frame-timeout FRAME_TIMEOUT] [--run-timeout RUN_TIMEOUT] [--no-cache] [--hash-inputs]
-       [--work WORK] [--force] [--config [NAME=]FILE] [--preset ID] [--repair NAME] [--repair-option
-       K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit N] [--submit]
-       [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres SLURM_GRES]
-       [--slurm-constraint SLURM_CONSTRAINT] [--slurm-logs SLURM_LOGS] [--slurm-results
-       SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE] definition [plugin]
+       [--work WORK] [--force] [--score-only] [--config [NAME=]FILE] [--preset ID] [--repair NAME]
+       [--repair-option K=V] [--max-cells MAX_CELLS] [--slurm] [--slurm-array] [--slurm-array-limit
+       N] [--submit] [--slurm-python SLURM_PYTHON] [--slurm-partition SLURM_PARTITION] [--slurm-gres
+       SLURM_GRES] [--slurm-constraint SLURM_CONSTRAINT] [--slurm-time HH:MM:SS] [--slurm-logs
+       SLURM_LOGS] [--slurm-results SLURM_RESULTS] [--slurm-scratch-template SLURM_SCRATCH_TEMPLATE]
+       definition [plugin]
 
 positional arguments:
   definition            Sweep definition: a YAML or JSON file path, or the YAML itself when it is
@@ -2026,6 +2029,10 @@ options:
   --force  Re-emit every cell even when its run exists, reusing the per-scene cache;
                         the model runs for every scene the cache cannot answer. Leave it out to
                         only score.
+  --score-only  Score the finished cells and write sweep.json; never run the model.
+                        Refused while a cell has no complete run under --out, and with --force.
+                        With --slurm: write one short job without a GPU that does this on the
+                        cluster.
   --config [NAME=]FILE  Evaluation config YAML; repeatable. Without a name the file stem is used;
                         default: the eval spec's default config, recorded as 'default'.
   --preset ID  Score every cell under a built-in evaluation preset (as eval run --preset)
@@ -2050,7 +2057,8 @@ options:
                         the capsules of their runs (coperceive repro export --capsule).
   --slurm-array-limit N
                         With --slurm-array: how many cells run at once; default 1, at most 8.
-  --submit  With --slurm-array: also sbatch the array and record its job id.
+  --submit  With --slurm-array: also sbatch the array and record its job id. With
+                        --slurm --score-only: also sbatch the scoring job.
   --slurm-python SLURM_PYTHON
                         Interpreter on the node; default this one.
   --slurm-partition SLURM_PARTITION
@@ -2062,6 +2070,9 @@ options:
                         Node features for --slurm, written as #SBATCH --constraint: feature names
                         joined by '&' or by '|'. Default: the manifest's
                         resources.slurm_constraint.
+  --slurm-time HH:MM:SS
+                        With --slurm --score-only: the scoring job's time limit (also D-HH:MM:SS);
+                        default 04:00:00. It is a limit, not an estimate.
   --slurm-logs SLURM_LOGS
                         Slurm log directory; default ~/logs.
   --slurm-results SLURM_RESULTS

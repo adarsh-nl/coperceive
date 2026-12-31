@@ -184,9 +184,18 @@ function whichCode(card: Doc, experiment: Doc, run: Doc, job: Doc | null): strin
   if (owner && name && at) lines.push(`Model code ${owner}/${name} on ${text(code?.forge) ?? "a forge"}, commit ${short(at)}.`);
   const renderer = object(job?.renderer);
   if (renderer) {
-    const side = renderer.name === "app" ? "the desktop app" : "the command line";
     const rendered = text(renderer.coperceive_commit);
-    lines.push(`The job script was written by ${side}${rendered ? ` at commit ${short(rendered)}` : ""}.`);
+    const at = rendered ? ` at commit ${short(rendered)}` : "";
+    if (renderer.name !== "app") lines.push(`The job script was written by the command line${at}.`);
+    else {
+      // For the app the commit is the cluster's checkout; the app's own version is not recorded.
+      lines.push(
+        "The job script was written by the desktop app.",
+        at
+          ? `The cluster's coperceive was${at} when the run was planned.`
+          : "The commit of the cluster's coperceive was not recorded.",
+      );
+    }
   }
   return lines;
 }
@@ -265,7 +274,7 @@ export function capsuleSummary(card: Doc): CapsuleSummary {
       ? "It records the job of this one run, so it can be run again as a single job. The array's script is not written again, and its other tasks are not run."
       : job
       ? "It records the planned job, so the same job script can be written again from it."
-      : "It records no job, so it describes the run but cannot run it again (runs submitted from the desktop app have no job spec).",
+      : "It records no job, so it describes the run but cannot run it again (a run an earlier version of the desktop app submitted has no job spec).",
     unknown: unknownLines(card),
   };
 }

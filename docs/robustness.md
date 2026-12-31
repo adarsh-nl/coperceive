@@ -568,6 +568,28 @@ be scored as one sweep.
 Do not update coperceive while tasks are waiting either: a task runs the coperceive folder
 that wrote the job, as that folder is when the task starts. Nothing checks this.
 
+#### Scoring as a job
+
+`--score-only` makes the scoring run refuse to start the model: when a cell has no complete run
+under `--out`, the command names the first one and scores nothing. It cannot be combined with
+`--force`. With `--slurm` it does not score here but writes one job that does:
+
+```bash
+coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \
+  --out /data/sweeps --run-id noise --score-only --slurm --slurm-partition <partition> --submit
+```
+
+The job asks for 1 CPU, no GPU and the memory the model's manifest gives for a cell. Its time
+limit is 4 hours unless you give `--slurm-time`; this is a limit, not an estimate. It runs the
+same command without the Slurm flags, so `sweep.json` is the same file as when you score by
+hand, and each cell's `run.json` keeps the job that made its boxes. The script is
+`<out>/.slurm/<run-id>.score.sbatch`. Without `--submit` it is only written and printed. With
+it, `<run-id>.score.json` beside the script records the job id, and another `--submit` is
+refused while that job is waiting or running, or while the scheduler does not say. When a
+submission was cut off before its job id was recorded, `<run-id>.score.submitting` stays there
+and the next `--submit` says what to look for before you delete it. The flags of the cells' own jobs
+(`--slurm-array`, `--slurm-gres` and so on) are refused with `--score-only`.
+
 ## Limitations
 
 - The sweep evaluates one scene split with one eval config set; it does not compare models.

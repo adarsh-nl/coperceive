@@ -2,6 +2,8 @@
 
 What does each cooperating agent add to the ego's result? Coperceive answers it by leaving one agent out at a time: the same model runs again on the same scenes with that agent removed from its frames, and the two evaluated runs are compared box by box. The ego is never left out.
 
+This is not the same as an agent's [share in the fusion](../spec/feature-capture.md#fusion-weights), which a run with `--capture-features` can save for the viewer: a share describes one step inside the model, not whether the boxes got better.
+
 Two commands do it. Neither runs a model:
 
 - `coperceive eval contribution plan` prints the runs to make, with the exact `model run` commands.

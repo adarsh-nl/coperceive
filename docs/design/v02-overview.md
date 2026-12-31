@@ -94,7 +94,7 @@ checks the versions it knows strictly and treats a higher one as an envelope. Ad
 |---|---|---|---|
 | Experiment | block of the capsule schema (`schema_version` 2), one schema file with `$defs` (D-14) | planned: user's machine; beside the job spec | new, A1 |
 | Run | `run.json`: `coperceive-predictions`, `format_version` 1 (`coperceive/evaluation/predictions.py:29`) | cluster results area; predictions root | exists |
-| Job spec | JSON: resolved bindings, a pinned time limit (D-15) | CLI: beside the script in `<out>/.slurm/`; app: planned (stores no script today) | new, A1 |
+| Job spec | JSON: resolved bindings, a pinned time limit (D-15) | CLI: beside the script in `<out>/.slurm/`; app: in the run's output folder, `<results>/runs/<plan id>/.slurm/`, written as the job is submitted (B6) | new, A1 |
 | Capsule | `coperceive-repro-card`, `schema_version` 2; the v1 file stays frozen (D-14) | a user-kept file; a bundle; planned: the run folder | new, A1 |
 | Predictions | `boxes.parquet` (Arrow schema, no version field) inside a run | run folder under the predictions root | exists |
 | Metrics, scene | `metrics.json`: `coperceive-eval`, `format_version` 1 (`coperceive/evaluation/evaluate.py:78`) | run folder, per scene | exists |

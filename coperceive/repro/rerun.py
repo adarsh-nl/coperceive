@@ -315,10 +315,10 @@ def _read_capsule(path: Path) -> dict[str, object]:
     if document["job"] is None:
         raise ReproError(
             f"The capsule {path} records no job, so there is no job script to write again. "
-            "The common cause is a run submitted from the desktop app, which writes no job "
-            "spec; a run made on one machine, or planned before job specs were written (or, for "
-            "a task of a job array, before arrays kept them), has none either. To run it "
-            "again, plan it with coperceive model run --slurm."
+            "The common cause is a run an earlier version of the desktop app submitted; a run "
+            "made on one machine, or planned before job specs were written (or, for a task of a "
+            "job array, before arrays kept them), has none either. To run it again, plan it with "
+            "coperceive model run --slurm."
         )
     return document
 

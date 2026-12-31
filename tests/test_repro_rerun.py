@@ -771,7 +771,7 @@ def test_a_capsule_without_a_job_or_a_version_1_card_is_refused(
         _rerun(finished, capsule=_write_capsule(finished, document))
     message = capsys.readouterr().err
     assert "records no job" in message
-    assert "a run submitted from the desktop app" in message
+    assert "a run an earlier version of the desktop app submitted" in message
 
     card = finished / "card.json"
     _main_ok(

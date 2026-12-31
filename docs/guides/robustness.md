@@ -44,6 +44,12 @@ manifest file as it was is not noticed: the cells are scored with the coperceive
 installed now. The task map, the upper-bound formula and the status words are in
 [the longer note](../robustness.md#one-job-array).
 
+Scoring matches every box of every frame of every cell, so do not do it on a login node for a
+large sweep. Add `--score-only` and keep `--slurm --slurm-partition <partition> --submit`: the
+command then submits one short job without a GPU that scores the cells. With `--score-only`
+the model never runs; a cell without a complete run is named and nothing is scored
+([Scoring as a job](../robustness.md#scoring-as-a-job)).
+
 ## From the desktop app
 
 **HPC Workspace → Sweeps** writes and submits the same job array from the app. The app
@@ -93,7 +99,19 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    columns, and any other varied value and the seed are written in the cell. Each cell
    says its task number, its state in words and its run id. A fault text in another form
    (the JSON of [faults for one agent](#faults-for-one-agent)) is not laid out: the page
-   says so, and the task table gives each task its **Open run** instead.
+   says so, and the task table gives each task its score and its **Open run** instead.
+   **Refresh task states** also reads the sweep's scores (`sweep.json` on the server, read
+   only). Every cell then says its number with the metric, for example "mAP@0.5 0.712", or why
+   it has none: "Not scored yet", "No score: its task failed" (or was cancelled), "No mAP@0.5:
+   no class has ground truth", or "Score not shown, see above" when the file is damaged or
+   belongs to other cells. **Metric in the cells** chooses among the metrics the file holds,
+   and the line below it says what the number is: the threshold, the classes, a limit on range
+   or visibility when the config sets one, the evaluation preset or config with its file, and
+   the protocol. Under a preset it also says to quote a cell with a fault as a robustness
+   result, not under the preset's name: the fault may contradict what the preset assumes
+   ([Evaluation preset](../robustness.md#evaluation-preset)). Numbers have three decimals, or
+   more when two different ones would look equal; **Show every digit** gives them as
+   coperceive wrote them. The page ranks nothing: compare numbers of one metric only.
 7. **Open run** on a completed cell copies that cell's run from the server into the app's
    own predictions folder and opens it in the viewer on the sweep's scenes, as **Open
    predictions** does for a run in Run history. Only a completed cell can be opened, and
@@ -103,10 +121,24 @@ default account and QOS are not passed: `robustness sweep` has no option for the
    which case you have: "Its failure groups are in the viewer's Failures section", or
    "This run is not scored yet". The copy brings the scores and each object's outcome, so
    the groups are the ones `coperceive eval failures --from-scores` gives for that run on
-   the server. To score the cells, run the sweep command once more
-   without the Slurm flags on the cluster (below), then press **Open run** again to copy
-   the scored run. If the server's coperceive was updated since the array was written, that
-   command may refuse and say what changed, instead of running the model on the server.
+   the server. Once the sweep is scored (next step), press **Open run** again to copy the
+   scored run: from a cell with a low number, **Open run**, then the viewer's **Failures**.
+8. **Score the cells…** is offered once every task has completed and the sweep has no scores.
+   It shows the exact command, `coperceive robustness sweep ... --slurm --score-only --submit`,
+   with the focus on Cancel. **Submit scoring job** runs it once: coperceive checks that every
+   cell has a complete run and submits one job with 1 CPU and no GPU, on the server's
+   partition and with its time limit (4 hours when it has none). A site that refuses a job
+   without a GPU on that partition needs the command in a terminal, with another
+   `--slurm-partition`. No model runs. Refresh again when the job has ended to see the scores;
+   until then the page says that the job is pending or running, and when it failed it names
+   its log. If the server's coperceive or the plugin
+   was updated since the array was written, the command may refuse and say what changed. The
+   app scores with coperceive's default evaluation config; for a preset or another config, run
+   the command in a terminal with `--preset` or `--config`, and the page shows those numbers.
+   When a task failed or was cancelled, the sweep cannot be scored from the app, because the
+   app cannot run a cell again. Run the sweep command without the Slurm flags inside a job on
+   the cluster: it runs the model for the missing cells there and then scores the sweep. Or
+   submit a new sweep.
 
 Each row of the page's task table is one task: its fault as coperceive wrote it, its run
 and its state. The app puts a sweep under `<results folder>/sweeps/<run id>` on the server
@@ -117,9 +149,7 @@ app also keeps the last 20 submitted sweeps on this computer, one per server and
 and lists them under **Submitted sweeps on this computer**; **Show** puts one back on the
 page to refresh its states and open its cells. The kept copy holds what the page showed
 (the command, the limits, the script, the task map and the job id), never a task's state,
-which is always asked again. To score the cells and write `sweep.json`, run the sweep
-command once more without the Slurm flags on the cluster, as above, once every cell is
-completed.
+or a score, which are always asked again.
 
 ## Faults for one agent
 

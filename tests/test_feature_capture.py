@@ -161,7 +161,8 @@ FUSED = _plane(kind="fused", agent_id=None)
         (b"[" * 60000, "not JSON"),
         (b"x" * (MAX_INDEX_BYTES + 1), "at most"),
         (_changed(extra=1), "exactly the keys"),
-        (_changed(format_version=2), "version 1"),
+        (_changed(format_version=3), "version 1 or 2, which this coperceive reads"),
+        (_changed(format_version=2), "model must be an object"),  # version 2 says its weights
         (_changed(format_version=True), "version 1"),
         (_changed(reduction="max"), "mean_abs"),
         (_changed(dtype="uint16"), "uint8"),

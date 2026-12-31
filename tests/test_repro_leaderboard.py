@@ -166,6 +166,28 @@ def test_the_leaderboard_form_names_no_site_and_no_scene_and_passes_every_rule()
         assert name not in text, name
 
 
+def test_the_capsule_of_a_run_that_had_a_job_of_its_own_takes_the_same_form() -> None:
+    """:func:`exported` was one task of a job array. This run was a single Slurm job: its
+    capsule has no ``job.array``, no array task and the SHA-256 of its own job script. The
+    form clears the job all the same, and says nothing of an array task there never was."""
+    card = exported()
+    del card["job"]["array"]
+    card["job"]["script_sha256"] = "cd" * 32
+    card["run"]["scheduler"]["array_task_id"] = None
+    assert capsule_problems(restamp(card), form=False) == []
+    form = prepare(card)
+    assert capsule_problems(form) == [] and check_card(form) == []
+    for field, value in CLEARED:
+        assert _field(form, field) == value, field
+    of_an_array_task = set(cast(list[str], submitted()["unknown"]))
+    alone = set(cast(list[str], form["unknown"]))
+    assert of_an_array_task - alone == {"run.scheduler.array_task_id"}
+    # Which kind of job it was changes neither the experiment nor its scores.
+    assert form["experiment"] == submitted()["experiment"]
+    assert form["results"] == submitted()["results"]
+    assert "cd" * 32 not in card_text(form)
+
+
 def test_the_leaderboard_form_is_stable_and_preparing_it_again_changes_nothing() -> None:
     form = submitted()
     assert card_text(submitted()) == card_text(form)

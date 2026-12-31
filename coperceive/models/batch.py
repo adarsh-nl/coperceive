@@ -172,6 +172,8 @@ class BatchReport:
     repair_missing: tuple[str, ...] = ()
     # One line about feature capture, only for a run that asked for it.
     features: str | None = None
+    # One line about missing fusion weights, only when this invocation stored maps without them.
+    weights_missing: str | None = None
     # One line about transmitted-feature sizes, only when this invocation wrote some.
     transmitted: str | None = None
     # Finished scenes were skipped, and run.json does not say with which agents they were made.
@@ -1270,6 +1272,7 @@ def run_batch(
             if block is not None and features is not None
             else None
         ),
+        weights_missing=features.describe_weights() if features is not None else None,
         transmitted=transmitted.describe(),
         agents_unknown=bool(skipped) and not same_agents,
         source_unknown=bool(skipped) and not same_source,
