@@ -3,7 +3,8 @@
 
 Layout, as the real releases: ``<split>/<scene>/<agent>/NNNNNN.yaml`` with the lidar
 pose, four cameras and the boxes that agent sees, ``NNNNNN.pcd`` (ASCII, fields
-``x y z rgb``), ``NNNNNN_cameraK.png``, and ``<split>/<scene>/data_protocol.yaml``.
+``x y z rgb``, the intensity in the red channel), ``NNNNNN_cameraK.png``, and
+``<split>/<scene>/data_protocol.yaml``.
 
 Everything is written in the source convention: a left-handed CARLA world (x forward,
 y right, z up), angles in degrees, rotations composed as ``Rz(yaw) Ry(pitch) Rx(roll)``
@@ -17,7 +18,8 @@ from __future__ import annotations
 
 import base64
 import math
-from collections.abc import Mapping, Sequence
+import struct
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -153,14 +155,28 @@ def _camera_block(name: str, pose: tuple[Vec3, Vec3]) -> dict[str, object]:
     }
 
 
-def _pcd(points: Sequence[Vec3]) -> str:
+def point_red(index: int) -> int:
+    """The red value, 158 to 253, of the point ``index`` of a cloud, unless a test gives its
+    own. Green and blue are 0."""
+    return 158 + 37 * index % 96
+
+
+def packed_rgb(red: int, green: int, blue: int) -> float:
+    """The float whose four bytes are the colour ``0x00RRGGBB``, as a PCD of TYPE F has it."""
+    return struct.unpack("<f", struct.pack("<I", red << 16 | green << 8 | blue))[0]
+
+
+def _pcd(points: Sequence[Vec3], red: Callable[[int], int]) -> str:
     head = (
         "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z rgb\n"
         "SIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\n"
         f"WIDTH {len(points)}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
         f"POINTS {len(points)}\nDATA ascii\n"
     )
-    body = "".join(f"{x:.6f} {y:.6f} {z:.6f} 0\n" for x, y, z in points)
+    body = "".join(
+        f"{x:.6f} {y:.6f} {z:.6f} {packed_rgb(red(index), 0, 0):.10g}\n"
+        for index, (x, y, z) in enumerate(points)
+    )
     return head + body
 
 
@@ -177,10 +193,16 @@ def pose_matrix(pose: tuple[Vec3, Vec3]) -> list[list[float]]:
 
 
 def write_release(
-    root: Path, split: str, scenes: Sequence[SceneSpec], *, pose_form: str = "six"
+    root: Path,
+    split: str,
+    scenes: Sequence[SceneSpec],
+    *,
+    pose_form: str = "six",
+    red: Callable[[int], int] = point_red,
 ) -> None:
     """``pose_form``: ``six`` writes ``lidar_pose`` as OPV2V's ``[x, y, z, roll, yaw,
-    pitch]``; ``matrix`` as V2V4Real's nested 4×4 (``true_ego_pos`` the same matrix)."""
+    pitch]``; ``matrix`` as V2V4Real's nested 4×4 (``true_ego_pos`` the same matrix).
+    ``red``: the red value, 0 to 255, of a point by its index in the cloud."""
     if pose_form not in ("six", "matrix"):
         raise ValueError(f"pose_form must be six or matrix, got {pose_form!r}")
     for scene in scenes:
@@ -225,7 +247,7 @@ def write_release(
                     world_to_lidar(pose, p) for box in agent.boxes for p in box_points_world(box)
                 ]
                 points.append((0.0, 0.0, -1.9))  # the ground under the sensor
-                (folder / f"{stem:06d}.pcd").write_text(_pcd(points), encoding="utf-8")
+                (folder / f"{stem:06d}.pcd").write_text(_pcd(points, red), encoding="utf-8")
                 if agent.cameras:
                     for name in CAMERAS:
                         (folder / f"{stem:06d}_{name}.png").write_bytes(PNG_1X1)

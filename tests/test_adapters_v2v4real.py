@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,13 @@ from tests.opencood_release import (
 )
 
 SCENE = "testoutput_CAV_data_2022-06-01-10-00-00_1"
+# Red values of the clouds. As in real files, most are low and some are 0: packed, a red
+# below 128 is a subnormal float.
+REDS = (0, 4, 10, 15, 22, 59, 127, 128, 255)
+
+
+def _red(index: int) -> int:
+    return REDS[index % len(REDS)]
 
 
 def _scene() -> SceneSpec:
@@ -40,7 +48,7 @@ def _scene() -> SceneSpec:
 
 
 def _write(root: Path, split: str = "train") -> Path:
-    write_release(root, split, [_scene()], pose_form="matrix")
+    write_release(root, split, [_scene()], pose_form="matrix", red=_red)
     import yaml
 
     for path in (root / split / SCENE).rglob("*.yaml"):
@@ -135,6 +143,17 @@ def test_hand_computed_v2v4real_pose_box_and_point_transforms(tmp_path: Path) ->
     expected = (16.0, -30.0, 0.75)
     assert min(math.dist(point, expected) for point in points) < 1e-4
     assert min(math.dist(point, (16.0, 30.0, 0.75)) for point in points) > 1.0
+
+
+def test_the_intensity_is_the_red_channel_of_each_point(tmp_path: Path) -> None:
+    """As the official loader reads it (conventions V4R-3): red / 255 as a 32-bit float."""
+    loaded = _load(_write(tmp_path))
+    assert len(loaded.point_clouds) == 6  # two vehicles, three samples
+    for cloud in loaded.point_clouds:
+        stored = [value for (*_, value) in struct.iter_unpack("<4f", cloud.xyz_i_f32)]
+        expected = [_red(index) / 255.0 for index in range(cloud.count)]
+        assert stored == np.asarray(expected, dtype=np.float32).tolist()
+        assert cloud.count > len(REDS)
 
 
 def _points(scene: object, agent_id: str, time_us: int) -> list[tuple[float, float, float]]:
