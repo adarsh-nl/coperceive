@@ -486,7 +486,7 @@ export function DesktopPreferences() {
             <SettingRow
               checked={faultStudio}
               title="Fault studio (preview)"
-              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. A preview: recomputing detections under the faults is not in the viewer yet. ${defaultNote(onOff(D.viewer.fault_studio))}`}
+              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment (needs Experiment builder). ${defaultNote(onOff(D.viewer.fault_studio))}`}
               onChange={setFaultStudio}
             />
           </div>

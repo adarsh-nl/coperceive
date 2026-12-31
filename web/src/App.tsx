@@ -204,9 +204,14 @@ export default function App() {
       const stopLink = await listen("view-link", (event) => {
         routeForViewLinkEvent(event.payload, window.location);
       });
+      // A job the viewer's fault studio asks for: the Library shell takes it (useStudioAsks).
+      const stopStudio = await listen("studio-job", () => {
+        window.location.hash = "#/connect";
+      });
       const stop = () => {
         stopLibrary();
         stopLink();
+        stopStudio();
       };
       if (cancelled) stop();
       else unlisten = stop;

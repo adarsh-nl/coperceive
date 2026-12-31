@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     /// A unit test has no windows, so this reads how the shell calls the desk: whatever else
-    /// shows the main window (the menu, the Library, a shared link, a notification) keeps it.
+    /// shows the main window (the menu, the Library, a Fault studio job, a shared link, a notification) keeps it.
     #[test]
     fn a_main_window_shown_for_another_reason_is_not_hidden_by_the_answer() {
         let part = |source: &str, start: &str| {

@@ -487,7 +487,9 @@ Written on `7c45615`, which contains a3e2 and a3f.
 - **When the named config stays.** On an edit of a row: the overrides still come from that
   file, and an override that changes one value is still written for that config. On another
   model, checkpoint or server: that is the case the hash is for. It goes with the last row,
-  with another file, and with "Allow any config". The step states this beside the hash.
+  with another file, and with "Allow any config". The step states this beside the hash. A
+  request of the fault studio lets it go too, and its banner says so
+  ([the fault studio's section 12](v02-b1-fault-studio.md)).
 - **When the check is stale.** Its words are the command's, which the hash is no part of, so
   a passed check stays one of the same config; the shell compares the hash at every plan.
   The page says at once when the check found another config, but does not block: the refusal

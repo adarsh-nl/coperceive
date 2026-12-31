@@ -6132,7 +6132,7 @@ export default function Viewer({
               pointsOn={appearance.points}
               pointSize={appearance.pointSize}
               inks={agentInks}
-              runs={summary ? runs : null}
+              runs={studioSummary ? runs : null}
               onCompare={(cleanRunId, faultedRunId) => {
                 setRunId(cleanRunId);
                 setCompareId(faultedRunId);

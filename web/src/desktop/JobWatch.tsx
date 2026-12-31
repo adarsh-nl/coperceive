@@ -34,6 +34,7 @@ import {
 } from "./runPlan";
 import { errorText } from "./errors";
 import { observeJob } from "./jobNotifications";
+import { recordStudioJob, type NotedJob } from "./studioJob";
 import CapsulePanel from "./CapsulePanel";
 
 const panel = {
@@ -82,6 +83,7 @@ export default function JobWatch({
   evaluate = false,
   serverName = "",
   timeLimit = null,
+  studio = null,
 }: {
   profileId: string;
   planId: string;
@@ -99,6 +101,8 @@ export default function JobWatch({
   /** The walltime the job was submitted with, as typed; the app writes it in sacct's form for
    * the capsule and for a custom pipeline's card, so Run history gives the same document. */
   timeLimit?: string | null;
+  /** A job set up from the viewer's fault studio: its panel shows every state this watch reads. */
+  studio?: NotedJob | null;
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);
   const [error, setError] = useState("");
@@ -120,6 +124,9 @@ export default function JobWatch({
   const panelRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const shouldPollRef = useRef(true);
+  // When the state was last read and whether the last read worked, and the last note of it.
+  const [lastRead, setLastRead] = useState({ at: studio?.read_at ?? 0, ok: true });
+  const noted = useRef<NotedJob | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -133,9 +140,15 @@ export default function JobWatch({
     const refresh = async () => {
       try {
         const next = await jobWatchStatus(profileId, planId, initialOutcome.job_id);
-        if (!stopped && alive.current) setStatus(next);
+        if (!stopped && alive.current) {
+          setStatus(next);
+          setLastRead({ at: Date.now(), ok: true });
+        }
       } catch (e) {
-        if (!stopped && alive.current) setError(errorText(e));
+        if (!stopped && alive.current) {
+          setError(errorText(e));
+          setLastRead((last) => ({ ...last, ok: false }));
+        }
       }
     };
     void refresh();
@@ -175,6 +188,24 @@ export default function JobWatch({
       watchedState,
     );
   }, [profileId, initialOutcome.job_id, watchedState]);
+  const read = status && status.job_id === initialOutcome.job_id ? status : null;
+  const queueReason = read ? read.queue_reason : initialOutcome.queue_reason;
+  const exitCode = read?.exit_code ?? null;
+  useEffect(() => {
+    if (!studio) return;
+    const read = { read_at: lastRead.at, followed: lastRead.ok };
+    const note = { ...studio, state: watchedState, queue_reason: queueReason, exit_code: exitCode, ...read };
+    noted.current = note;
+    void recordStudioJob(note).catch((e) => setError(`The fault studio was not told about this job: ${errorText(e)}`));
+  }, [studio, watchedState, queueReason, exitCode, lastRead]);
+  // Closed: the note says that nothing follows the job any more, and its page is gone.
+  useEffect(
+    () => () => {
+      const last = noted.current;
+      if (last) void recordStudioJob({ ...last, followed: false }).catch(() => undefined);
+    },
+    [],
+  );
 
   // Live predictions: one bounded read every 10 s while the job can still write.
   // metrics.json is written once at the end by contract, so only progress and
@@ -257,8 +288,10 @@ export default function JobWatch({
     setError("");
     try {
       setStatus(await jobWatchStatus(profileId, planId, initialOutcome.job_id));
+      setLastRead({ at: Date.now(), ok: true });
     } catch (e) {
       setError(errorText(e));
+      setLastRead((last) => ({ ...last, ok: false }));
     } finally {
       setBusy(null);
     }
@@ -293,6 +326,7 @@ export default function JobWatch({
         time_left: current?.time_left ?? null,
         node: current?.node ?? null,
       }));
+      setLastRead({ at: Date.now(), ok: true });
       setConfirmCancel(false);
     } catch (e) {
       setError(errorText(e));
