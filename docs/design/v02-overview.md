@@ -141,7 +141,8 @@ mismatches refuse unless explicitly overridden, and the override is recorded (D-
 - No code from the three is copied into this repository, tests and fixtures included; OpenCOOD and v2x-vit are called in the user's own installation.
 - Checkpoint archives, OPV2V and V2XSet: licence unknown (`docs/design/opencood-zoo.md:125`). No checkpoint bytes, configs, frames,
   feature dumps or figures from them enter the repository or a PR.
-- `THIRD_PARTY_NOTICES.md` has no entry for these projects, because nothing of them is distributed here.
+- `THIRD_PARTY_NOTICES.md` has an entry for OpenCOOD, which the plugin calls, and none for CoSDH and v2x-vit. Nothing of the three
+  is distributed here.
 
 **Checkpoints:**
 
