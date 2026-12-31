@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! From the viewer's fault studio to New experiment, and the way back.
+//! From the viewer's fault studio to New experiment or Sweeps, and the way back.
 //!
 //! The viewer window can plan and submit nothing. It may hand over a small request: which
 //! scene, which model, which fault spec and which repair method the panel holds. This module
@@ -7,9 +7,11 @@
 //! window fills New experiment in from it. The user completes, checks and confirms the job
 //! there, as every experiment. The main window then records what its job watch reads
 //! ([`StudioJobs::record`]), and the viewer reads those notes ([`StudioJobs::listed`]).
+//! A request for a sweep fills in Sweeps instead, the same way; that page follows its jobs,
+//! so no note of a sweep is kept here.
 //!
-//! Every value of a request is data: it fills a field of New experiment, whose own checks
-//! and quoting apply again before anything runs. The notes live as long as the app does.
+//! Every value of a request is data: it fills a field of that page, whose own checks and
+//! quoting apply again before anything runs. The notes live as long as the app does.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -32,9 +34,9 @@ const STATES: [&str; 6] = [
     "unknown",
 ];
 
-/// What the panel shows, for one job: `spec` is coperceive's own text for the faults, None for
-/// the clean run beside them. Without `plugin` and `model` the user chooses the model in New
-/// experiment.
+/// What the panel shows, for one job or one sweep: `spec` is coperceive's own text for the
+/// faults, None for the clean run beside them. Without `plugin` and `model` the user chooses
+/// the model in the main window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudioRequest {
@@ -43,6 +45,9 @@ pub struct StudioRequest {
     pub model: Option<String>,
     pub spec: Option<String>,
     pub repair: Option<String>,
+    /// For the Sweeps page: a sweep that starts from these faults, not one job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sweep: bool,
 }
 
 impl StudioRequest {
@@ -63,7 +68,14 @@ impl StudioRequest {
         if !named {
             return Err(
                 "No job was set up: the model's name could not be read. Choose the model again, \
-                 or choose No model and pick it in New experiment."
+                 or choose No model and pick it in the main window."
+                    .to_string(),
+            );
+        }
+        if self.sweep && self.spec.is_none() {
+            return Err(
+                "No job was set up: a sweep needs a fault. Set at least one, wait for its \
+                 preview, then try again."
                     .to_string(),
             );
         }
@@ -99,8 +111,9 @@ fn is_method_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 255 && !name.chars().any(char::is_control)
 }
 
-/// Whether the settings let the fault studio hand a job over.
-pub fn allowed(fault_studio: bool, experiment_builder: bool) -> Result<(), String> {
+/// Whether the settings let the fault studio hand a job over, or a sweep. The experiment
+/// builder plans a job; Sweeps does not need it.
+pub fn allowed(fault_studio: bool, experiment_builder: bool, sweep: bool) -> Result<(), String> {
     if !fault_studio {
         return Err(
             "No job was set up: the fault studio is turned off. Turn on Settings → Viewer → \
@@ -108,7 +121,7 @@ pub fn allowed(fault_studio: bool, experiment_builder: bool) -> Result<(), Strin
                 .to_string(),
         );
     }
-    if !experiment_builder {
+    if !experiment_builder && !sweep {
         return Err(
             "No job was set up: the experiment builder, which plans it, is turned off. Turn on \
              Settings → General → Experiment builder (preview) in the main window, then try \
@@ -177,6 +190,7 @@ impl StudioJobs {
 
     /// Keep a request for the main window, made while the viewer read the dataset `open`; None
     /// asks only for its New experiment screen, and never replaces a request that still waits.
+    /// A sweep is never listed as planned: no job that this module hears of comes from it.
     pub fn ask(
         &self,
         request: Option<StudioRequest>,
@@ -184,13 +198,19 @@ impl StudioJobs {
     ) -> Result<(), String> {
         let request = request.map(StudioRequest::checked).transpose()?;
         let mut notes = self.notes();
-        if request.is_some() {
-            notes.listed.planned = request.clone();
+        let Some(request) = request else {
+            notes.waiting.get_or_insert(None);
+            return Ok(());
+        };
+        if !request.sweep {
+            notes.listed.planned = Some(request.clone());
             notes.planned_in = open;
-            notes.waiting = Some(request);
-        } else if notes.waiting.is_none() {
-            notes.waiting = Some(None);
+        } else if matches!(&notes.waiting, Some(Some(waiting)) if !waiting.sweep) {
+            // The job that waited was not taken, and now never will be.
+            notes.listed.planned = None;
+            notes.planned_in = None;
         }
+        notes.waiting = Some(Some(request));
         Ok(())
     }
 
@@ -261,6 +281,7 @@ mod tests {
             model: Some("cobevt-lidar-v2xset".to_string()),
             spec: Some(V2.to_string()),
             repair: Some("bev-grid-search".to_string()),
+            sweep: false,
         }
     }
 
@@ -300,9 +321,30 @@ mod tests {
             (asked.plugin, asked.model, asked.repair) = (None, None, None);
             asked.spec = Some("latency_ms=100,seed=3".to_string());
         });
-        for asked in [request(), clean, bare] {
+        let sweep = with(|asked| asked.sweep = true);
+        for asked in [request(), clean, bare, sweep] {
             assert_eq!(asked.clone().checked(), Ok(asked));
         }
+    }
+
+    #[test]
+    fn only_a_request_for_a_sweep_carries_the_word_and_it_needs_a_fault() {
+        let written = serde_json::json!({"scene_id": "s", "plugin": null, "model": null,
+            "spec": "latency_ms=100,seed=3", "repair": null});
+        let read: StudioRequest = serde_json::from_value(written.clone()).unwrap();
+        assert!(!read.sweep);
+        assert_eq!(serde_json::to_value(&read).unwrap(), written);
+        let mut sweep = written;
+        sweep["sweep"] = true.into();
+        let read: StudioRequest = serde_json::from_value(sweep.clone()).unwrap();
+        assert!(read.sweep);
+        assert_eq!(serde_json::to_value(&read).unwrap(), sweep);
+        let faultless = StudioRequest { spec: None, ..read };
+        let refused = faultless.checked().unwrap_err();
+        assert!(
+            refused.starts_with("No job was set up: a sweep needs a fault."),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -352,10 +394,14 @@ mod tests {
 
     #[test]
     fn both_settings_are_needed_and_each_refusal_names_its_own() {
-        assert_eq!(allowed(true, true), Ok(()));
-        let studio = allowed(false, true).unwrap_err();
-        assert!(studio.contains("Fault studio (preview)"), "{studio}");
-        let builder = allowed(true, false).unwrap_err();
+        assert_eq!(allowed(true, true, false), Ok(()));
+        // A sweep is not planned by the experiment builder.
+        assert_eq!(allowed(true, false, true), Ok(()));
+        for sweep in [false, true] {
+            let studio = allowed(false, true, sweep).unwrap_err();
+            assert!(studio.contains("Fault studio (preview)"), "{studio}");
+        }
+        let builder = allowed(true, false, false).unwrap_err();
         assert!(
             builder.contains("Experiment builder (preview)"),
             "{builder}"
@@ -374,6 +420,28 @@ mod tests {
         assert_eq!(jobs.take(), None);
         // Taken by the main window, it is still planned for the viewer until a job is submitted.
         assert_eq!(jobs.listed(None).planned, Some(request()));
+    }
+
+    #[test]
+    fn a_sweep_is_handed_over_and_never_planned() {
+        let jobs = StudioJobs::default();
+        let planned = || jobs.listed(None).planned;
+        let sweep = with(|asked| asked.sweep = true);
+        jobs.ask(Some(sweep.clone()), Some(dataset("test")))
+            .unwrap();
+        assert_eq!(planned(), None);
+        jobs.ask(None, None).unwrap();
+        assert_eq!(jobs.take(), Some(Some(sweep.clone())));
+        // A job in New experiment stays planned while a sweep is set up beside it.
+        jobs.ask(Some(request()), None).unwrap();
+        jobs.take();
+        jobs.ask(Some(sweep.clone()), None).unwrap();
+        assert_eq!(planned(), Some(request()));
+        // One that was never taken is not: the sweep took its place.
+        jobs.ask(Some(request()), None).unwrap();
+        jobs.ask(Some(sweep.clone()), None).unwrap();
+        assert_eq!(planned(), None);
+        assert_eq!(jobs.take(), Some(Some(sweep)));
     }
 
     #[test]
@@ -458,6 +526,7 @@ mod tests {
         assert!(!bridge.contains("take_studio_request") && !bridge.contains("record_studio_job"));
         let ask = part("fn studio_job_in_main_window(", "\n}\n");
         assert!(ask.contains("studio_job::allowed("));
+        assert!(ask.contains("request.as_ref().is_some_and(|asked| asked.sweep)"));
         // A request is kept, and so planned, only once the main window is on screen.
         let at = |part: &str| ask.find(part).unwrap_or_else(|| panic!("{part}"));
         assert!(at("StudioRequest::checked") < at("present_main_window("));

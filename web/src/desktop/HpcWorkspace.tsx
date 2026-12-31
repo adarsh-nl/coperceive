@@ -153,7 +153,7 @@ export default function HpcWorkspace() {
       <div className="c-hpc-tab" hidden={tab !== "evaluation"}>{visited.has("evaluation") ? <NewEvaluation /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "experiment"}>{visited.has("experiment") ? <NewExperiment /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "history"}>{visited.has("history") ? <RunHistory /> : null}</div>
-      <div className="c-hpc-tab" hidden={tab !== "sweeps"}>{visited.has("sweeps") ? <SweepArray /> : null}</div>
+      <div className="c-hpc-tab" hidden={tab !== "sweeps"}>{visited.has("sweeps") ? <SweepArray shown={tab === "sweeps"} /> : null}</div>
       <div className="c-hpc-tab" hidden={tab !== "training"}>{visited.has("training") ? <Training /> : null}</div>
     </div>
   );

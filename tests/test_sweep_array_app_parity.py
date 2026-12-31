@@ -23,7 +23,6 @@ import re
 import shlex
 import shutil
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,10 +30,9 @@ import pytest
 from coperceive.cli import build_parser, main
 from coperceive.models.slurm import read_array_task_map
 from coperceive.robustness.sweep import load_grid
-from coperceive.store import write_scene
 
-from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
+from tests.sweep_array_support import write_request_scene
 from tests.test_sweep_array import FakeScheduler
 
 REPO = Path(__file__).resolve().parents[1]
@@ -85,8 +83,7 @@ def _typed_words(case: dict[str, Any], sweep_file: Path) -> list[str]:
 def _setup(case: dict[str, Any], root: Path) -> Path:
     """The case's folders under ``root`` with the synthetic scene; returns the sweep's out."""
     request = case["request"]
-    scenes = root / request["scenes"].lstrip("/")
-    write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
+    write_request_scene(request, root / request["scenes"].lstrip("/"))
     if request.get("raw_root"):
         (root / request["raw_root"].lstrip("/")).mkdir(parents=True)
     if request.get("plugin_python"):
@@ -275,6 +272,52 @@ def test_the_hostile_case_reaches_the_script_quoted_and_the_task_map_unchanged(
     tasks = (out / ".slurm" / "sweep-1790000001.array.tasks.txt").read_text(encoding="utf-8")
     assert tasks.startswith("coperceive-array-tasks 1\n")
     assert option not in tasks  # shared arguments stay in the script; the map holds the faults
+
+
+def test_a_hostile_agent_id_reaches_each_task_as_it_is_and_the_repair_every_task(
+    tmp_path: Path,
+) -> None:
+    """The agent id's quotes, ``$HOME``, backticks, space and non-ASCII letter are data: the
+    app's command has them inside one quoted word, the array's script does not hold them at
+    all, and each task's fault spec names the agent and its sensor as the scene does. The
+    repair is an argument that all tasks share, so it stands in the script once."""
+    case = _case("agents_and_a_repair")
+    root = (tmp_path / "root").resolve()
+    out = _setup(case, root)
+    app = _mapped(_app_words(case), root)
+    agent = next(axis["agent"] for axis in case["request"]["agents"] if "q" in axis["agent"])
+    assert all(part in agent for part in ("'", '"', "$HOME", "`id`", " ", "\u00fc"))
+    line = shlex.join(app)
+    (quoted,) = re.findall(r"'\{(?:[^']|'\"'\"')*\}'", line)
+    assert "$HOME" in quoted and "`id`" in quoted
+    assert "$HOME" not in line.replace(quoted, "") and "`" not in line.replace(quoted, "")
+    assert shlex.split(line) == app
+
+    _emit(app)
+    script = (out / ".slurm" / "sweep-1790000003.array.sbatch").read_text(encoding="utf-8")
+    bash = shutil.which("bash", path="/usr/bin:/bin")
+    if bash is not None:
+        for text in (script, line):
+            done = subprocess.run(
+                [bash, "-n", "-c", text], capture_output=True, text=True, check=False
+            )
+            assert done.returncode == 0, done.stderr
+    assert "`id`" not in script and "li dar" not in script
+    assert script.count(" --repair=bev-grid-search --repair-option=cell_m=0.5") == 1
+    tasks = (out / ".slurm" / "sweep-1790000003.array.tasks.txt").read_text(encoding="utf-8")
+    assert "--repair" not in tasks
+    offsets: list[tuple[float, float | None]] = []
+    for task in read_array_task_map(tasks):
+        (perturb,) = task.argv
+        spec = json.loads(perturb.removeprefix("--perturb="))
+        assert set(spec["agents"]) == {agent, "uav"}
+        faults = spec["agents"][agent]
+        assert faults["sensor_dropout"] == {"li dar's": 0.5}
+        assert faults["lidar_calibration"]["li dar's"]["drift_per_s"]["yaw"] == 0.1
+        assert spec["agents"]["uav"] == {"time_offset_ms": 100.0}
+        offsets.append((spec["pose_noise_xy"], faults.get("pose_offset_x")))
+    # An offset of 0 is no fault of that agent, so the spec leaves it out.
+    assert offsets == [(0.0, None), (0.0, 1.5), (0.2, None), (0.2, 1.5)]
 
 
 def test_one_case_passes_a_definition_longer_than_a_file_name() -> None:

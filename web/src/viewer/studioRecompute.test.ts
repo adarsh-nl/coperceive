@@ -30,6 +30,7 @@ import {
   setsFaults,
   shownResults,
   studioRequest,
+  studioSweep,
   type PanelState,
 } from "./studioRecompute.ts";
 
@@ -80,6 +81,10 @@ test("the request is what the panel shows, field by field, names unchanged", () 
     repair: null,
   });
   assert.deepEqual(studioRequest(panel({ model: null })), { scene_id: "val00", plugin: null, model: null, spec: SPEC, repair: null });
+  // A sweep is the same request with one word more; a job never has the word.
+  const shown = panel({ sceneId: scene, model: picked, repair: REPAIR });
+  assert.deepEqual(studioSweep(shown), { ...studioRequest(shown), sweep: true });
+  assert.ok(!("sweep" in studioRequest(shown)));
   assert.deepEqual(["seed=0", "seed=12", "latency_ms=100,seed=0", SPEC].map(setsFaults), [false, false, true, true]);
 });
 

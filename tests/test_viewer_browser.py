@@ -9568,7 +9568,8 @@ def test_the_fault_studio_keeps_faults_with_the_scene_they_were_set_on(
 
 
 # The app's viewer window: the bridge commands are answered here and kept on record. The shell's
-# own checks and the main window are not played (studio_job.rs, newExperimentScreen.test.ts).
+# own checks and the main window are not played (studio_job.rs, newExperimentScreen.test.ts and
+# newSweepScreen.test.ts). As in the shell, a sweep is never noted as a planned job.
 STUDIO_DESKTOP_JS = """
 (() => {
   window.__COPERCEIVE_VIEWER_WINDOW__ = true;
@@ -9586,7 +9587,8 @@ STUDIO_DESKTOP_JS = """
       if (name === "viewer_studio_jobs") return test.notes;
       if (name === "viewer_studio_job") {
         if (test.refuse) throw test.refuse;
-        if (args.request) test.notes = { ...test.notes, planned: args.request };
+        const job = args.request && !args.request.sweep;
+        if (job) test.notes = { ...test.notes, planned: args.request };
         return true;
       }
       return null;
@@ -9761,6 +9763,77 @@ def test_the_fault_studio_hands_a_job_over_and_shows_its_run_beside_the_clean_on
         page.close()
 
 
+def test_the_fault_studio_hands_a_sweep_over_and_says_which_faults_cannot_be_one(
+    browser: Browser, studio_url: str
+) -> None:
+    """In the app's viewer window, from the keyboard: the faults on screen go to Sweeps as they
+    are, in a request that says it is a sweep and never becomes a planned job; faults that no
+    sweep can hold disable the button, and the note says what to change."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.add_init_script(f"sessionStorage.setItem('coperceive-token', {json.dumps(STUDIO_TOKEN)});")
+    page.add_init_script(STUDIO_DESKTOP_JS)
+    session = _Session(page, studio_url)
+    try:
+        page.goto(f"{studio_url}/#/viewer", wait_until="networkidle")
+        session.wait_status(f"{SCENE_STUDIO} at 0 µs")
+        toggle = page.get_by_role("switch", name="Show fault studio")
+        toggle.wait_for()
+        _preview_after(session, toggle.click, "")
+        block = page.get_by_role("group", name="Detections of these faults")
+        button = page.get_by_role("button", name="Make this a sweep…", exact=True)
+        assert button.is_disabled()
+        assert "wait for its preview, to make a sweep." in block.inner_text()
+
+        page.get_by_label("Agent to fault", exact=True).select_option("car-2")
+        offset = page.get_by_label("Pose offset x (m, world x)")
+        answer = _preview_after(session, lambda: offset.fill("1"), '"pose_offset_x":1')
+        session.wait_for(button.is_enabled, "the sweep button")
+        note = "with this scene, no model yet, the faults as one value each filled in."
+        assert f"Opens Sweeps in the main window {note}" in block.inner_text()
+        page.get_by_role("button", name="Set up a job for these faults…").focus()
+        page.keyboard.press("Tab")
+        assert button.evaluate("node => node === document.activeElement")
+        page.keyboard.press("Enter")
+        opened = "Sweeps is open in the main window."
+        session.wait_for(lambda: opened in block.inner_text(), "the answer")
+        request = {
+            "scene_id": SCENE_STUDIO,
+            "plugin": None,
+            "model": None,
+            "spec": answer["spec"],
+            "repair": None,
+            "sweep": True,
+        }
+        assert _studio_calls(page, "viewer_studio_job") == [{"request": request}]
+        assert "Planned:" not in block.inner_text()
+        serious = cast(list[dict[str, Any]], _serious_axe(page, ".fault-body"))
+        assert serious == [], [(v["id"], [n["target"] for n in v["nodes"]]) for v in serious]
+
+        _preview_after(session, lambda: offset.fill("0.0000000001"), '"pose_offset_x":1e-10')
+        small = "car-2: Pose offset x (m, world x) is 1e-10: a sweep takes at most 9 digits"
+        session.wait_for(lambda: small in block.inner_text(), "the number no sweep can hold")
+        assert button.is_disabled()
+        seed = page.get_by_label("Seed (a whole number ≥ 0)")
+        _preview_after(session, lambda: offset.fill("1"), '"pose_offset_x":1')
+        _preview_after(session, lambda: seed.fill("1000000000"), '"seed":1000000000')
+        large = "The seed is 1000000000: a sweep takes a whole number of at most 9 digits."
+        session.wait_for(lambda: large in block.inner_text(), "the seed no sweep can hold")
+        assert button.is_disabled()
+        _preview_after(session, lambda: seed.fill("0"), '"seed":0')
+        session.wait_for(button.is_enabled, "the sweep button again")
+        drop = page.get_by_label("Leave the agent out of every frame")
+        _preview_after(session, drop.click, '"drop":true')
+        left_out = "so it cannot leave an agent out: clear Leave the agent out for car-2"
+        session.wait_for(lambda: left_out in block.inner_text(), "the agent left out")
+        assert button.is_disabled()
+        # A job can leave an agent out: only the sweep is refused.
+        assert page.get_by_role("button", name="Set up a job for these faults…").is_enabled()
+        assert len(_studio_calls(page, "viewer_studio_job")) == 1
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 def test_a_run_and_a_job_of_one_scene_are_never_shown_for_the_same_faults_on_another(
     browser: Browser, studio_url: str
 ) -> None:
@@ -9859,8 +9932,9 @@ def test_the_fault_studio_without_the_app_shows_the_command_and_no_job_button(
             f"--perturb={answer['spec']}",
             "--evaluate",
         ]
-        assert "This page cannot set up a job" in block.inner_text()
+        assert "This page cannot set up a job or a sweep" in block.inner_text()
         assert block.get_by_role("button", name="Set up").count() == 0
+        assert block.get_by_role("button", name="Make this a sweep").count() == 0
         # The run is in the served library, so the compare works here too.
         assert block.get_by_role("button", name="Show the faulted run beside").is_enabled()
         assert session.errors == [], session.errors

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * A job the viewer's fault studio asks New experiment for (docs/viewer.md, "Fault studio"),
- * and the notes the viewer reads of the jobs submitted from such a request. The desktop shell
- * checks a request, keeps it until this window takes it, and keeps the notes
- * (src-tauri/src/studio_job.rs). A request only fills New experiment in: the plan, the
- * confirmation, the submission and the job watch are that screen's own.
+ * A job the viewer's fault studio asks New experiment for, or a sweep it asks Sweeps for
+ * (docs/viewer.md, "Fault studio"), and the notes the viewer reads of the jobs submitted from
+ * such a request. The desktop shell checks a request, keeps it until this window takes it, and
+ * keeps the notes (src-tauri/src/studio_job.rs). A request only fills the screen in: the
+ * commands, their confirmation, the submission and the states are that screen's own. A sweep
+ * has no note: Sweeps follows it.
  */
 import { useEffect } from "react";
 import type { BuilderChoices } from "./experimentBuilder.ts";
@@ -19,6 +20,8 @@ export interface StudioRequest {
   model: string | null;
   spec: string | null;
   repair: string | null;
+  /** True for a sweep that starts from these faults; absent for one job. */
+  sweep?: boolean;
 }
 
 /** A submitted job: what was submitted, and the state its job watch last read. */
@@ -54,35 +57,42 @@ export interface OpenDataset {
 /** What the shell hands over: without a request, only the screen is to be shown. */
 export type StudioAsk = { request: StudioRequest | null; dataset: OpenDataset | null };
 
-// The newest request, kept here so that New experiment finds it when it opens, and whether the
-// steps still show it: `finish` once its job is submitted or the user has gone another way.
-let asked: (StudioAsk & { request: StudioRequest }) | null = null;
-let shown = false;
-const listeners = new Set<() => void>();
-const tell = () => {
-  for (const listener of listeners) listener();
-};
-export const studioAsk = {
-  current: () => asked,
-  isOpen: () => shown,
-  subscribe: (listener: () => void) => {
-    listeners.add(listener);
-    return () => void listeners.delete(listener);
-  },
-  put: (ask: StudioAsk) => {
-    if (ask.request === null) return;
-    asked = { ...ask, request: ask.request };
-    shown = true;
-    tell();
-  },
-  finish: () => {
-    shown = false;
-    tell();
-  },
-};
+// The newest request of one screen, kept here so that the screen finds it when it opens, and
+// whether the screen still shows it: `finish` once its job or sweep is submitted or the user has
+// gone another way.
+function askStore() {
+  let asked: (StudioAsk & { request: StudioRequest }) | null = null;
+  let shown = false;
+  const listeners = new Set<() => void>();
+  const tell = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    current: () => asked,
+    isOpen: () => shown,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    put: (ask: StudioAsk) => {
+      if (ask.request === null) return;
+      asked = { ...ask, request: ask.request };
+      shown = true;
+      tell();
+    },
+    finish: () => {
+      shown = false;
+      tell();
+    },
+  };
+}
+/** What New experiment is asked for. */
+export const studioAsk = askStore();
+/** What Sweeps is asked for. */
+export const sweepAsk = askStore();
 
-/** Main window: take what the fault studio asks for, now and on every event, and show New experiment. */
-export function useStudioAsks(showExperiment: () => void): void {
+/** Main window: take what the fault studio asks for, now and on every event, and show its screen. */
+export function useStudioAsks(show: (screen: "experiment" | "sweeps") => void): void {
   useEffect(() => {
     if (!isTauriEnvironment()) return;
     let stop: (() => void) | undefined;
@@ -91,8 +101,9 @@ export function useStudioAsks(showExperiment: () => void): void {
       const { invoke } = await import("@tauri-apps/api/core");
       const ask = await invoke<StudioAsk | null>("take_studio_request");
       if (!ask) return;
-      studioAsk.put(ask);
-      showExperiment();
+      const sweep = ask.request?.sweep === true;
+      (sweep ? sweepAsk : studioAsk).put(ask);
+      show(sweep ? "sweeps" : "experiment");
     };
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
@@ -106,7 +117,7 @@ export function useStudioAsks(showExperiment: () => void): void {
       disposed = true;
       stop?.();
     };
-    // Set up once: showExperiment only sets state of the shell around this page.
+    // Set up once: show only sets state of the shell around this page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
@@ -132,12 +143,14 @@ const bare = (path: string) => path.replace(/^\/+|\/+$/g, "");
  * only that one counts: another dataset can have a scene of the same id. Its folder of prepared
  * scenes names it (the folder is made for one adapter, raw root and split); its raw root is
  * empty after Open predictions of a model that reads no raw files. When the viewer reads none,
- * a scene id found once is taken, and one found twice is left to the user, never guessed.
+ * a scene id found once is taken, and one found twice is left to the user, never guessed:
+ * `choose` says what to choose on the screen that asks.
  */
 export function findScene(
   servers: readonly { id: string; datasets: readonly IndexedDataset[] }[],
   sceneId: string,
   open: OpenDataset | null,
+  choose = "Choose the server, the dataset, the split and the scene below.",
 ): ScenePlace | { error: string } {
   const found: ScenePlace[] = [];
   for (const { id, datasets } of servers) {
@@ -160,23 +173,29 @@ export function findScene(
     return {
       error:
         "The dataset the viewer shows is not indexed in this app with this scene, and a scene of another dataset is " +
-        "not taken for it. Open its folder under Servers, so that the app indexes it, then set the job up again from " +
-        "the fault studio.",
+        "not taken for it. Open its folder under Servers, so that the app indexes it, then start again from the fault " +
+        "studio.",
     };
   }
   if (found.length === 1) return found[0];
   return {
     error:
       found.length === 0
-        ? "No dataset indexed in this app has this scene. A job needs the scene prepared on the cluster: open its " +
-          "dataset's folder under Servers, prepare the scene, then set the job up again from the fault studio."
-        : `${found.length} indexed dataset splits have a scene with this id. Choose the server, the dataset, the split and the scene below.`,
+        ? "No dataset indexed in this app has this scene. The scene has to be prepared on the cluster: open its " +
+          "dataset's folder under Servers, prepare the scene, then start again from the fault studio."
+        : `${found.length} indexed dataset splits have a scene with this id. ${choose}`,
   };
 }
 
 /** `findScene` over the scene indexes this window keeps for each server. */
-export function findIndexedScene(profileIds: readonly string[], sceneId: string, open: OpenDataset | null) {
-  return findScene(profileIds.map((id) => ({ id, datasets: indexedDatasets(cachedIndexesOf(id)) })), sceneId, open);
+export function findIndexedScene(
+  profileIds: readonly string[],
+  sceneId: string,
+  open: OpenDataset | null,
+  choose?: string,
+) {
+  const servers = profileIds.map((id) => ({ id, datasets: indexedDatasets(cachedIndexesOf(id)) }));
+  return findScene(servers, sceneId, open, choose);
 }
 
 /**

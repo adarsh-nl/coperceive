@@ -10,6 +10,10 @@
 //! with it; each runs only the command the user confirmed. The tasks' states are read by
 //! the job watcher (`crate::job_watch::watch_array_tasks`), as `coperceive robustness
 //! status` reads them; [`cell_paths`] says where a finished cell's run is, for the viewer.
+//!
+//! A request can also vary the faults of single agents (`agents`, the block of that name in
+//! the definition), and have every cell's poses corrected first (`repair`, passed as
+//! `--repair` and `--repair-option`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -22,7 +26,10 @@ use crate::hpc::{
     ServerProfile,
 };
 use crate::job_spec::sha256_hex;
-use crate::run_plan::{validate_path_in_roots, validate_plugin_python, PLUGIN_PYTHON_FLAG};
+use crate::run_plan::{
+    repair_words, requested_repair, validate_path_in_roots, validate_plugin_python, RepairChoice,
+    PLUGIN_PYTHON_FLAG,
+};
 use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::{quote_remote_argv, shell_quote, CommandResult};
 
@@ -37,6 +44,20 @@ pub const AXES: [&str; 7] = [
     "max_agents",
     "agent_dropout",
 ];
+/// The faults of one agent that are one number, in coperceive's own order (`AGENT_FIELDS`
+/// there). After them come `sensor_dropout`, by sensor, and `lidar_calibration`, by sensor,
+/// part and axis.
+pub const AGENT_FIELDS: [&str; 5] = [
+    "pose_offset_x",
+    "pose_offset_y",
+    "pose_offset_z",
+    "pose_offset_yaw",
+    "time_offset_ms",
+];
+const SENSOR_DROPOUT: &str = "sensor_dropout";
+pub(crate) const LIDAR_CALIBRATION: &str = "lidar_calibration";
+const CALIBRATION_PARTS: [&str; 2] = ["offset", "drift_per_s"];
+const CALIBRATION_AXES: [&str; 6] = ["x", "y", "z", "roll", "pitch", "yaw"];
 /// At most this many tasks run at once (`ARRAY_LIMIT_MAX` in coperceive/models/slurm.py).
 pub const ARRAY_LIMIT_MAX: u32 = 8;
 /// Where the app puts a sweep: `<results_root>/sweeps/<run id>` is its `--out`.
@@ -105,6 +126,13 @@ pub struct SweepArrayRequest {
     /// Only in the submission of a grid: `files_sha256` of the written plan.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub files_sha256: String,
+    /// The varied faults of single agents; empty for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentAxis>,
+    /// The method that corrects the faulted poses of every cell; None: no repair. A sweep over
+    /// models cannot have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<RepairChoice>,
 }
 
 impl SweepArrayRequest {
@@ -112,6 +140,19 @@ impl SweepArrayRequest {
     pub fn is_grid(&self) -> bool {
         !self.models.is_empty()
     }
+}
+
+/// One varied fault of one agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAxis {
+    /// The agent's id, as the scenes have it.
+    pub agent: String,
+    /// The keys inside the agent's block: a field of [`AGENT_FIELDS`]; `sensor_dropout` and a
+    /// sensor id; or `lidar_calibration`, a sensor id, a part and an axis.
+    pub path: Vec<String>,
+    /// Its values, each the number as typed.
+    pub values: Vec<String>,
 }
 
 /// One model of a sweep over models.
@@ -196,6 +237,28 @@ pub(crate) fn cluster_folder(
     Ok(path.to_string())
 }
 
+/// The prepared scenes folder, as typed. The results folder is allowed here too, because the
+/// app itself prepares scenes there and the viewer streams them from there.
+pub(crate) fn scenes_folder(profile: &ServerProfile, path: &str) -> Result<String, String> {
+    if crate::run_predictions::check_stream_root(profile, path, "scenes").is_ok() {
+        return Ok(path.to_string());
+    }
+    // The narrower rule names what is wrong with the path. Only its list of folders would be
+    // too short.
+    cluster_folder(profile, path, "scenes folder").map_err(|error| {
+        if !error.contains("is outside this server's data and code folders.") {
+            return error;
+        }
+        let mut roots = profile.data_roots.clone();
+        roots.extend(profile.code_roots.iter().cloned());
+        roots.push(profile.results_root.clone());
+        format!(
+            "The scenes folder path {path:?} is outside this server's data, code and results \
+             folders. Pick a path under {roots:?}."
+        )
+    })
+}
+
 /// A number of the definition as typed: digits with at most one point and an optional
 /// leading minus, which YAML and JSON read as the same number.
 fn number_text(axis: &str, text: &str) -> Result<String, String> {
@@ -207,6 +270,21 @@ fn number_text(axis: &str, text: &str) -> Result<String, String> {
         ));
     }
     Ok(text.to_string())
+}
+
+/// A field's values as a JSON list, the numbers as typed.
+fn value_list(name: &str, values: &[String]) -> Result<String, String> {
+    let mut seen: Vec<String> = Vec::new();
+    for value in values {
+        let number = number_text(name, value)?;
+        if seen.contains(&number) {
+            return Err(format!(
+                "{name} lists {number} twice. Give each value once."
+            ));
+        }
+        seen.push(number);
+    }
+    Ok(format!("[{}]", seen.join(",")))
 }
 
 /// The varied fault fields in coperceive's order, each with its values as a JSON list. The
@@ -229,22 +307,108 @@ pub(crate) fn axis_lists(
         let Some(values) = request.axes.get(axis) else {
             continue;
         };
-        if values.is_empty() {
-            continue;
+        if !values.is_empty() {
+            lists.push((axis, value_list(axis, values)?));
         }
-        let mut seen: Vec<String> = Vec::new();
-        for value in values {
-            let number = number_text(axis, value)?;
-            if seen.contains(&number) {
-                return Err(format!(
-                    "{axis} lists {number} twice. Give each value once."
-                ));
-            }
-            seen.push(number);
-        }
-        lists.push((axis, format!("[{}]", seen.join(","))));
     }
     Ok(lists)
+}
+
+/// `text` as a JSON string.
+pub(crate) fn json_text(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+/// The place of a fault in coperceive's order of one agent's faults: its field, its sensor,
+/// its part and its axis.
+type FaultRank<'a> = (usize, &'a str, usize, usize);
+
+/// The place of the fault at `path`; None for a path that is no fault of one agent.
+fn path_rank(path: &[String]) -> Option<FaultRank<'_>> {
+    let at = |list: &[&str], word: &str| list.iter().position(|known| *known == word);
+    let words: Vec<&str> = path.iter().map(String::as_str).collect();
+    Some(match words[..] {
+        [SENSOR_DROPOUT, sensor] => (AGENT_FIELDS.len(), sensor, 0, 0),
+        [LIDAR_CALIBRATION, sensor, part, axis] => (
+            AGENT_FIELDS.len() + 1,
+            sensor,
+            at(&CALIBRATION_PARTS, part)?,
+            at(&CALIBRATION_AXES, axis)?,
+        ),
+        [name] => (at(&AGENT_FIELDS, name)?, "", 0, 0),
+        _ => return None,
+    })
+}
+
+/// Refuses an agent or sensor id that would not arrive as it is. The definition is read as
+/// YAML, where U+2028 and U+2029 are line breaks, also inside quotes, and U+FEFF, U+FFFE and
+/// U+FFFF are not allowed.
+fn check_id(what: &str, id: &str) -> Result<(), String> {
+    let changed = "\u{2028}\u{2029}\u{feff}\u{fffe}\u{ffff}";
+    let arrives = no_control(id) && !id.chars().any(|letter| changed.contains(letter));
+    if id.is_empty() || id.len() > 255 || !arrives {
+        return Err(format!(
+            "The {what} id {id:?} cannot be passed: it is empty, longer than 255 bytes, or holds a \
+             control character or line separator. Remove this field; run it with a sweep file on \
+             the cluster if the scene really has such an id."
+        ));
+    }
+    Ok(())
+}
+
+/// The varied faults of single agents in coperceive's order (agents by id), each with its
+/// values as a JSON list.
+pub(crate) fn agent_axes(request: &SweepArrayRequest) -> Result<Vec<(&AgentAxis, String)>, String> {
+    let mut axes: Vec<((&str, FaultRank<'_>), &AgentAxis, String)> = Vec::new();
+    for axis in &request.agents {
+        let label = format!("{} of agent {:?}", axis.path.join("."), axis.agent);
+        check_id("agent", &axis.agent)?;
+        let Some(rank) = path_rank(&axis.path) else {
+            return Err(format!(
+                "{label} is not a fault of one agent that a sweep can vary. Set it in the Fault \
+                 studio again and choose Make this a sweep\u{2026}."
+            ));
+        };
+        if let Some(sensor) = axis.path.get(1) {
+            check_id("sensor", sensor)?;
+        }
+        if axis.values.is_empty() {
+            return Err(format!(
+                "{label} has no value. Give at least one, or remove the field."
+            ));
+        }
+        let place = (axis.agent.as_str(), rank);
+        if axes.iter().any(|(known, _, _)| *known == place) {
+            return Err(format!("{label} is given twice. Give each field once."));
+        }
+        axes.push((place, axis, value_list(&label, &axis.values)?));
+    }
+    axes.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(axes
+        .into_iter()
+        .map(|(_, axis, values)| (axis, values))
+        .collect())
+}
+
+/// Lists under their keys as nested JSON, for example `{"uav":{"pose_offset_x":[0,1]}}`. Rows
+/// with the same first key must follow one another.
+fn nested_json(rows: &[(Vec<&str>, &str)]) -> String {
+    if let [(keys, values)] = rows {
+        if keys.is_empty() {
+            return values.to_string();
+        }
+    }
+    let blocks: Vec<String> = rows
+        .chunk_by(|a, b| a.0[0] == b.0[0])
+        .map(|block| {
+            let inner: Vec<(Vec<&str>, &str)> = block
+                .iter()
+                .map(|(keys, values)| (keys[1..].to_vec(), *values))
+                .collect();
+            format!("{}:{}", json_text(block[0].0[0]), nested_json(&inner))
+        })
+        .collect();
+    format!("{{{}}}", blocks.join(","))
 }
 
 /// The fault seeds as a JSON list.
@@ -271,11 +435,13 @@ pub(crate) fn seed_list(request: &SweepArrayRequest) -> Result<String, String> {
 }
 
 /// The sweep definition the command takes in place of a file: a JSON mapping of each
-/// varied field to its values, then `seeds`, the fields in coperceive's order. coperceive
-/// parses the numbers and writes each cell's fault spec itself.
+/// varied field to its values, then `agents` when faults of single agents are varied, then
+/// `seeds`, all in coperceive's order. coperceive parses the numbers and writes each cell's
+/// fault spec itself.
 pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
     let lists = axis_lists(request)?;
-    if lists.is_empty() {
+    let agents = agent_axes(request)?;
+    if lists.is_empty() && agents.is_empty() {
         return Err(format!(
             "The sweep varies no field. Give values for at least one of {}.",
             AXES.join(", ")
@@ -283,7 +449,18 @@ pub fn definition_text(request: &SweepArrayRequest) -> Result<String, String> {
     }
     let seeds = seed_list(request)?;
     let field = |(name, values): &(&str, String)| format!("\"{name}\":{values},");
-    let fields: String = lists.iter().map(field).collect();
+    let mut fields: String = lists.iter().map(field).collect();
+    if !agents.is_empty() {
+        let rows: Vec<(Vec<&str>, &str)> = agents
+            .iter()
+            .map(|(axis, values)| {
+                let path = axis.path.iter().map(String::as_str);
+                let keys = std::iter::once(axis.agent.as_str()).chain(path).collect();
+                (keys, values.as_str())
+            })
+            .collect();
+        fields.push_str(&format!("\"agents\":{},", nested_json(&rows)));
+    }
     Ok(format!("{{{fields}\"seeds\":{seeds}}}"))
 }
 
@@ -488,7 +665,9 @@ pub fn sweep_argv(
     let definition = definition_text(request)?;
     let manifest = manifest_file(request)?;
     check_model(&request.model)?;
-    let scenes = cluster_folder(profile, request.scenes.trim(), "scenes folder")?;
+    let scenes = scenes_folder(profile, request.scenes.trim())?;
+    // The definition names at least one fault, which is all the second argument says.
+    let repair = requested_repair(request.repair.as_ref(), &definition)?;
     let mut args: Vec<String> = vec![
         "robustness".into(),
         "sweep".into(),
@@ -522,6 +701,7 @@ pub fn sweep_argv(
         args.push(PLUGIN_PYTHON_FLAG.into());
         args.push(python.to_string());
     }
+    args.extend(repair_words(repair.as_ref()));
     let slurm = slurm_words(profile, request)?;
     let results = normalise_path(&profile.results_root, "results_root")?;
     args.extend(
@@ -1110,6 +1290,149 @@ mod tests {
         );
     }
 
+    fn agent_axis(agent: &str, path: &[&str], values: &[&str]) -> AgentAxis {
+        let text = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+        AgentAxis {
+            agent: agent.to_string(),
+            path: text(path),
+            values: text(values),
+        }
+    }
+
+    #[test]
+    fn faults_of_single_agents_are_nested_in_coperceives_order_whatever_the_requests() {
+        let mut request = request("two_axes_one_seed");
+        request.axes = BTreeMap::new();
+        let calibration = |sensor, part, axis| ["lidar_calibration", sensor, part, axis];
+        request.agents = vec![
+            agent_axis("car-2", &["time_offset_ms"], &["100", " 0"]),
+            agent_axis("-1", &calibration("top", "drift_per_s", "x"), &["0.10"]),
+            agent_axis("-1", &calibration("top", "offset", "yaw"), &["-1"]),
+            agent_axis("-1", &calibration("top", "offset", "roll"), &["2"]),
+            agent_axis("-1", &calibration("rear", "offset", "yaw"), &["3"]),
+            agent_axis("-1", &["sensor_dropout", "top"], &["0.5"]),
+            agent_axis("-1", &["pose_offset_yaw"], &["5"]),
+            agent_axis("-1", &["pose_offset_x"], &["1.0"]),
+        ];
+        assert_eq!(
+            definition_text(&request).unwrap(),
+            concat!(
+                r#"{"agents":{"-1":{"pose_offset_x":[1.0],"pose_offset_yaw":[5],"#,
+                r#""sensor_dropout":{"top":[0.5]},"#,
+                r#""lidar_calibration":{"rear":{"offset":{"yaw":[3]}},"#,
+                r#""top":{"offset":{"roll":[2],"yaw":[-1]},"drift_per_s":{"x":[0.10]}}}},"#,
+                r#""car-2":{"time_offset_ms":[100,0]}},"seeds":[0]}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn a_fault_of_one_agent_or_a_repair_the_command_cannot_carry_is_refused() {
+        let profile = profile();
+        let base = request("agents_and_a_repair");
+        let refused = |change: &dyn Fn(&mut SweepArrayRequest), needle: &str| {
+            let mut request = base.clone();
+            change(&mut request);
+            let error = sweep_argv(&profile, &request, false).unwrap_err();
+            assert!(error.contains(needle), "{needle:?} not in {error:?}");
+            assert!(error.ends_with('.'), "{error}");
+        };
+        for path in [
+            &["drop"][..],
+            &[],
+            &["pose_noise_xy"],
+            &["pose_offset_x", "lidar"],
+            &["sensor_dropout"],
+            &["lidar_calibration", "lidar", "offset"],
+            &["lidar_calibration", "lidar", "offset", "w"],
+            &["lidar_calibration", "lidar", "drift", "yaw"],
+        ] {
+            refused(
+                &|r| r.agents = vec![agent_axis("uav", path, &["1"])],
+                "is not a fault of one agent that a sweep can vary",
+            );
+        }
+        let long = "\u{e9}".repeat(128);
+        for id in [
+            "",
+            "a\nb",
+            "a\u{85}b",
+            "a\u{2028}b",
+            "\u{feff}a",
+            long.as_str(),
+        ] {
+            refused(&|r| r.agents[0].agent = id.to_string(), "The agent id");
+            refused(
+                &|r| r.agents = vec![agent_axis("uav", &["sensor_dropout", id], &["1"])],
+                "The sensor id",
+            );
+        }
+        let offset = |values: &[&str]| agent_axis("uav", &["pose_offset_x"], values);
+        refused(
+            &|r| r.agents = vec![offset(&[])],
+            "pose_offset_x of agent \"uav\" has no value",
+        );
+        refused(
+            &|r| r.agents = vec![offset(&["1e-3"])],
+            "of pose_offset_x of agent \"uav\" is not a plain number",
+        );
+        refused(
+            &|r| r.agents = vec![offset(&["1", "1"])],
+            "pose_offset_x of agent \"uav\" lists 1 twice",
+        );
+        refused(
+            &|r| r.agents = vec![offset(&["1"]), offset(&["2"])],
+            "is given twice",
+        );
+        refused(
+            &|r| (r.axes, r.agents) = (BTreeMap::new(), Vec::new()),
+            "varies no field",
+        );
+        let repair = |name: &str, options: &[&str]| {
+            Some(RepairChoice {
+                name: name.to_string(),
+                options: options.iter().map(|option| option.to_string()).collect(),
+            })
+        };
+        refused(&|r| r.repair = repair(" ", &["k=1"]), "names no method");
+        refused(&|r| r.repair = repair("x", &["cell_m"]), "Write it as K=V");
+        refused(&|r| r.repair = repair("x", &["k=\n"]), "control character");
+        refused(&|r| r.repair = repair("x", &["k=1", "k=2"]), "given twice");
+        // An id of 255 bytes, and one that starts with a dash, are passed.
+        let mut odd = base.clone();
+        odd.agents[0].agent = format!("-{}", "\u{e9}".repeat(127));
+        assert!(sweep_argv(&profile, &odd, false).is_ok());
+    }
+
+    #[test]
+    fn a_request_without_the_new_fields_is_saved_as_it_was() {
+        for case in cases()["cases"].as_array().unwrap() {
+            let request: SweepArrayRequest =
+                serde_json::from_value(case["request"].clone()).unwrap();
+            let saved = serde_json::to_value(&request).unwrap();
+            for key in ["agents", "repair"] {
+                assert_eq!(saved.get(key), case["request"].get(key), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_scenes_may_be_in_the_results_folder_and_the_raw_data_may_not() {
+        let profile = profile();
+        let prepared = "/data/results/coperceive-cache/v2xset/0123456789ab/test";
+        let mut request = request("two_axes_one_seed");
+        request.scenes = format!(" {prepared}/ ");
+        let argv = sweep_argv(&profile, &request, false).unwrap();
+        let at = argv.iter().position(|word| word == "--scenes").unwrap();
+        assert_eq!(argv[at + 1], format!("{prepared}/"));
+        request.raw_root = prepared.to_string();
+        let error = sweep_argv(&profile, &request, false).unwrap_err();
+        assert!(
+            error.contains("outside this server's data and code folders"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn requests_the_command_cannot_carry_are_refused_with_what_to_do() {
         let profile = profile();
@@ -1154,7 +1477,8 @@ mod tests {
         refused(&|r| r.scenes = "~/scenes".into(), "absolute path");
         refused(
             &|r| r.scenes = "/etc/scenes".into(),
-            "outside this server's data and code folders",
+            "outside this server's data, code and results folders. Pick a path under \
+             [\"/data/scenes\", \"/data/raw\", \"/data/code\", \"/data/results\"].",
         );
         refused(&|r| r.scenes = "/data/scenes/../../etc".into(), "'..'");
         refused(&|r| r.raw_root = "relative/raw".into(), "absolute path");
@@ -1239,8 +1563,9 @@ mod tests {
             let limits = parse_limits(&format!("{}\n", lines.join("\n")), &request.run_id).unwrap();
             assert_eq!(limits.lines, lines);
             assert_eq!(limits.at_once, request.limit);
-            let cells: usize =
-                request.axes.values().map(Vec::len).product::<usize>() * request.seeds.len();
+            let combinations: usize = request.axes.values().map(Vec::len).product();
+            let of_agents: usize = request.agents.iter().map(|a| a.values.len()).product();
+            let cells = combinations * of_agents * request.seeds.len();
             assert_eq!(limits.tasks as usize, cells);
             assert_eq!(limits.time_limit, "00:20:00");
         }
@@ -1534,19 +1859,24 @@ mod tests {
 
     #[test]
     fn the_axes_are_coperceives() {
-        // The same seven names, in the same order, as AXES in coperceive/robustness/sweep.py.
+        // The same names, in the same order, as in coperceive/robustness/sweep.py.
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../coperceive/robustness/sweep.py"
-        ));
-        let start = source.find("AXES: tuple[str, ...] = (").unwrap();
-        let end = start + source[start..].find(')').unwrap();
-        let names: Vec<&str> = source[start..end]
-            .lines()
-            .skip(1)
-            .map(|line| line.trim().trim_end_matches(',').trim_matches('"'))
-            .filter(|line| !line.is_empty())
-            .collect();
-        assert_eq!(names, AXES.to_vec());
+        ))
+        .replace("\r\n", "\n");
+        let names = |list: &str| -> Vec<&str> {
+            let start = source.find(list).unwrap() + list.len();
+            let end = start + source[start..].find(')').unwrap();
+            let parts = source[start..end].split(',').map(str::trim);
+            let quoted = parts.map(|part| part.trim_matches('"'));
+            quoted.filter(|part| !part.is_empty()).collect()
+        };
+        assert_eq!(names("\nAXES: tuple[str, ...] = ("), AXES.to_vec());
+        let mut fields = AGENT_FIELDS.to_vec();
+        fields.extend([SENSOR_DROPOUT, LIDAR_CALIBRATION]);
+        assert_eq!(names("\nAGENT_FIELDS: tuple[str, ...] = ("), fields);
+        let parts = names("\n_CALIBRATION_PARTS = (");
+        assert_eq!(parts, CALIBRATION_PARTS.to_vec());
     }
 }

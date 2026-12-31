@@ -146,6 +146,88 @@
         "time limit per task: 00:20:00",
         "upper bound: 1.34 GPU hours (4 tasks x 00:20:00 x 1 GPU); a task that ends earlier uses less"
       ]
+    },
+    {
+      "name": "one_agents_fault",
+      "about": "Two models under faults of one agent: two pose offsets, and one dropout of one of its sensors. One seed.",
+      "request": {
+        "run_id": "grid-1790000002",
+        "manifest": "/data/code/fake_model_plugin/grid-model.yaml",
+        "model": "default",
+        "scenes": "/data/scenes/prepared",
+        "axes": {},
+        "seeds": [
+          "0"
+        ],
+        "limit": 1,
+        "models": [
+          {
+            "key": "default",
+            "checkpoint": "/data/code/ckpt/default/default.zip"
+          },
+          {
+            "key": "a",
+            "checkpoint": "/data/code/ckpt/a/a.zip"
+          }
+        ],
+        "plugin": "fake",
+        "agents": [
+          {
+            "agent": "uav",
+            "path": [
+              "sensor_dropout",
+              "radar_down"
+            ],
+            "values": [
+              "0.5"
+            ]
+          },
+          {
+            "agent": "uav",
+            "path": [
+              "pose_offset_x"
+            ],
+            "values": [
+              "0",
+              "1"
+            ]
+          }
+        ]
+      },
+      "grid_yaml": "format: coperceive-experiment-grid\nformat_version: 1\nexperiment:\n  dataset: {id: null, version: null, manifest_sha256: null, adapter: null}\n  split: {name: null, scene_count: null, scene_ids: null, scene_ids_sha256: null, listing_sha256: null}\n  model: {plugin: fake, plugin_version: null, key: default, manifest_sha256: null, code: null}\n  checkpoint: {file_name: null, sha256: null, md5: null, size_bytes: null}\n  config: {base_sha256: null, overrides: []}\n  eval: {preset: null, protocol: null, config_sha256: null}\n  fault: null\n  seeds: {fault: null, model: null}\naxes:\n  - {name: model, values: [default, a]}\n  - {name: pose_offset_x, agent: uav, values: [0, 1]}\n  - {name: sensor_dropout, agent: uav, sensor: radar_down, values: [0.5]}\n  - {name: seed, values: [0]}\n",
+      "app_argv": [
+        "/data/code/venv/bin/python",
+        "-m",
+        "coperceive",
+        "experiment",
+        "grid",
+        "{\"format\":\"coperceive-experiment-grid\",\"format_version\":1,\"experiment\":{\"dataset\":{\"id\":null,\"version\":null,\"manifest_sha256\":null,\"adapter\":null},\"split\":{\"name\":null,\"scene_count\":null,\"scene_ids\":null,\"scene_ids_sha256\":null,\"listing_sha256\":null},\"model\":{\"plugin\":\"fake\",\"plugin_version\":null,\"key\":\"default\",\"manifest_sha256\":null,\"code\":null},\"checkpoint\":{\"file_name\":null,\"sha256\":null,\"md5\":null,\"size_bytes\":null},\"config\":{\"base_sha256\":null,\"overrides\":[]},\"eval\":{\"preset\":null,\"protocol\":null,\"config_sha256\":null},\"fault\":null,\"seeds\":{\"fault\":null,\"model\":null}},\"axes\":[{\"name\":\"model\",\"values\":[\"default\",\"a\"]},{\"name\":\"pose_offset_x\",\"agent\":\"uav\",\"values\":[0,1]},{\"name\":\"sensor_dropout\",\"agent\":\"uav\",\"sensor\":\"radar_down\",\"values\":[0.5]},{\"name\":\"seed\",\"values\":[0]}]}",
+        "--bind",
+        "manifest=/data/code/fake_model_plugin/grid-model.yaml",
+        "--bind",
+        "scenes=/data/scenes/prepared",
+        "--bind",
+        "out=/data/results/sweeps/grid-1790000002",
+        "--bind",
+        "results=/data/results",
+        "--checkpoint",
+        "default=/data/code/ckpt/default/default.zip",
+        "--checkpoint",
+        "a=/data/code/ckpt/a/a.zip",
+        "--run-id",
+        "grid-1790000002",
+        "--slurm-array-limit",
+        "1",
+        "--slurm-partition",
+        "gpu-a",
+        "--slurm-scratch-template",
+        "/scratch/$USER/$SLURM_JOB_ID"
+      ],
+      "limits_lines": [
+        "array job model-fake-grid-1790000002: 4 cells, at most 1 running at once",
+        "time limit per task: 00:20:00",
+        "upper bound: 1.34 CPU hours (4 tasks x 00:20:00 x 1 CPU); a task that ends earlier uses less"
+      ]
     }
   ]
 }

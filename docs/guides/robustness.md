@@ -61,14 +61,18 @@ CPUs, memory and time limit are the ones coperceive sets on the command line. Th
 default account and QOS are not passed: `robustness sweep` has no option for them.
 
 1. Choose the server, then **Read the cluster's models** and pick the plugin and model.
-2. Give the prepared scenes folder (an absolute path inside the server's data folders),
+2. Give the prepared scenes folder (an absolute path inside the server's data, code or results
+   folders; the app prepares scenes in the results folder),
    any scene ids and model options (`key=value`, one per line), the values of each fault
    field you vary, the seeds and how many tasks run at once (1 to 8, default 1). The
    plugin's own interpreter, a GPU request and node features are optional, as for
    `--plugin-python`, `--slurm-gres` and `--slurm-constraint`. The page offers the
-   seven fault fields of a sweep definition, which are not tied to one agent; to sweep one named
-   agent's faults ([an `agents` block](../robustness.md#axes-over-one-agents-faults)), use
-   the command line. **Compare several models** makes the models an axis: the job array is
+   seven fault fields of a sweep definition, which are not tied to one agent. Fields for one
+   agent's faults ([an `agents` block](../robustness.md#axes-over-one-agents-faults)) come from
+   the viewer: set the fault in [Fault studio](fault-studio.md#make-it-a-sweep) and choose
+   **Make this a sweep…**. **Repair method** and **Repair options** are `--repair` and
+   `--repair-option`: every cell's faulted poses go through that method.
+   **Compare several models** makes the models an axis: the job array is
    then a [grid of experiments](experiments.md#a-grid-from-the-desktop-app), and each task also
    scores its run.
 3. **Write job array…** shows the exact command. It runs only when you choose
@@ -99,9 +103,11 @@ default account and QOS are not passed: `robustness sweep` has no option for the
 6. The **results matrix** lays the cells out by the values coperceive wrote in each task's
    `--perturb=` argument: the first field that varies gives the rows, the second the
    columns, and any other varied value and the seed are written in the cell. Each cell
-   says its task number, its state in words and its run id. A fault text in another form
-   (the JSON of [faults for one agent](#faults-for-one-agent)) is not laid out: the page
-   says so, and the task table gives each task its score and its **Open run** instead.
+   says its task number, its state in words and its run id. A
+   [fault for one agent](#faults-for-one-agent) is named with its agent. coperceive leaves such
+   a fault out of a cell where it is 0, and the matrix shows that cell under 0. A fault text in a
+   form the page does not know is not laid out: the page says so, and the task table gives each
+   task its score and its **Open run** instead.
    **Refresh task states** also reads the sweep's scores (`sweep.json` on the server, read
    only). Every cell then says its number with the metric, for example "mAP@0.5 0.712", or why
    it has none: "Not scored yet", "No score: its task failed" (or was cancelled), "No mAP@0.5:

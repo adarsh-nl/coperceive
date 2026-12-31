@@ -18,9 +18,9 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import re
 import shutil
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,10 +29,9 @@ from coperceive.cli import build_parser, main
 from coperceive.models.experiment_commands import ExperimentError
 from coperceive.models.experiment_grid import load_grid, read_grid
 from coperceive.models.slurm import read_array_task_map
-from coperceive.store import write_scene
 
-from tests.cooperative import cooperative_scene
 from tests.fake_model_plugin import MANIFEST as FAKE
+from tests.sweep_array_support import write_request_scene
 from tests.test_sweep_array import FakeScheduler
 
 PARITY = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
@@ -67,8 +66,7 @@ class Side:
         self.case = next(case for case in CASES["cases"] if case["name"] == name)
         root = (tmp_path / "root").resolve()
         request = self.case["request"]
-        scenes = root / request["scenes"].lstrip("/")
-        write_scene(replace(cooperative_scene(), scene_id="coop"), scenes / "coop")
+        write_request_scene(request, root / request["scenes"].lstrip("/"))
         for model in request["models"]:
             path = root / model["checkpoint"].lstrip("/")
             path.parent.mkdir(parents=True)
@@ -147,8 +145,10 @@ def test_the_apps_command_writes_the_grid_the_user_would_write(name: str, tmp_pa
     task_map = app_files[f"{stem}.tasks.txt"].decode("utf-8")
     assert task_map.startswith("coperceive-array-tasks 2\n") and task_map.endswith("\n")
     tasks = read_array_task_map(task_map)
-    models = {model["key"]: model["checkpoint"] for model in side.case["request"]["models"]}
-    values = max(1, len(side.case["request"]["axes"].get("pose_noise_xy", [])))
+    request = side.case["request"]
+    models = {model["key"]: model["checkpoint"] for model in request["models"]}
+    lists = [*request["axes"].values(), *(axis["values"] for axis in request.get("agents", []))]
+    values = math.prod(len(row) for row in lists)
     assert len(tasks) == len(models) * values
     for index, task in enumerate(tasks):
         assert re.fullmatch(rf"{side.run_id}-[0-9a-f]{{12}}", task.run_id), task.run_id

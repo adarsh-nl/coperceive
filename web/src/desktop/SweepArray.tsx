@@ -8,7 +8,8 @@
  * its score once the sweep is scored, and a finished sweep is scored from here
  * (`SweepScoresView.tsx`). Submitted sweeps are kept on this computer to be followed again.
  *
- * A sweep can also compare several models of one plugin (`SweepModelChoice.tsx`).
+ * A sweep can also compare several models of one plugin (`SweepModelChoice.tsx`), and start
+ * from the faults of the viewer's fault studio (`useStudioSweep.ts`).
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -52,10 +53,12 @@ import {
   type SavedSweep,
 } from "./sweepResults";
 import { CellScore, OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
+import { SweepAgentFaults } from "./SweepAgentFaults";
 import { SweepModelChoice } from "./SweepModelChoice";
 import { datasetWarning, newComparison, relistedComparison } from "./sweepModels";
 import { overModels } from "./sweepScores";
 import { SweepScoresPanel } from "./SweepScoresView";
+import { useStudioSweep } from "./useStudioSweep";
 import { useSweepScores } from "./useSweepScores";
 
 const EMPTY_FORM: SweepForm = {
@@ -316,8 +319,10 @@ export function Field({ label, note, children }: { label: string; note?: string;
   );
 }
 
-export default function SweepArray() {
+/** The page stays mounted while another one is shown; `shown` says which it is. */
+export default function SweepArray({ shown = true }: { shown?: boolean }) {
   const [profiles, setProfiles] = useState<ServerEntry[]>([]);
+  const [profilesRead, setProfilesRead] = useState(false);
   const [profileId, setProfileId] = useState("");
   const [models, setModels] = useState<PipelineEntry[] | null>(null);
   const [form, setForm] = useState<SweepForm>(EMPTY_FORM);
@@ -330,14 +335,19 @@ export default function SweepArray() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
 
+  // Without a server the list is read again each time the page is shown: one may be saved by then.
+  const noProfiles = profiles.length === 0;
   useEffect(() => {
+    if (!shown || !noProfiles) return;
     void listServerProfiles()
       .then((entries) => {
         setProfiles(entries);
+        setProfilesRead(true);
         setProfileId((current) => current || entries[0]?.id || "");
+        setError("");
       })
       .catch((e) => setError(errorText(e)));
-  }, []);
+  }, [shown, noProfiles]);
 
   const profile = profiles.find((entry) => entry.id === profileId) ?? null;
   const serverName = profile?.profile.name ?? "the server";
@@ -352,12 +362,27 @@ export default function SweepArray() {
   });
 
   const builtins = (models ?? []).filter((entry) => entry.source === "builtin" && entry.plugin_manifest);
-  // An edit drops only the written, unsubmitted array; the followed ones stay.
-  const set = (patch: Partial<SweepForm>) => {
-    setForm((current) => ({ ...current, ...patch }));
+  const dropPlan = () => {
     setPlan(null);
     setPlanRequest(null);
   };
+  // An edit drops only the written, unsubmitted array; the followed ones stay.
+  const set = (patch: Partial<SweepForm>) => {
+    setForm((current) => ({ ...current, ...patch }));
+    dropPlan();
+  };
+  const studio = useStudioSweep({
+    profiles,
+    profileId,
+    models,
+    form,
+    asking: asking !== null || busy !== "",
+    setProfileId,
+    setModels,
+    setForm,
+    dropPlan,
+  });
+  const fields = useRef<HTMLElement>(null);
   const show = (entry: Followed) =>
     setFollowed((current) => [entry, ...current.filter((known) => followedKey(known) !== followedKey(entry))]);
   const follow = (done: SweepArrayPlan, doneRequest: SweepArrayRequest, doneNote: string) => {
@@ -368,8 +393,8 @@ export default function SweepArray() {
       : "The app could not keep this sweep on this computer (its storage is full or not available), so it stays " +
         "on this page only until the app closes: note its job id.";
     show({ plan: done, request: doneRequest, profileId, serverName, note: [doneNote, keptNote].filter(Boolean).join(" ") });
-    setPlan(null);
-    setPlanRequest(null);
+    dropPlan();
+    studio.done();
     // The next sweep written on this page gets a run id of its own.
     setRunId((current) => {
       const next = newSweepRunId();
@@ -394,10 +419,13 @@ export default function SweepArray() {
   const ask = async (submit: boolean) => {
     setError("");
     const shown = submit && plan && planRequest ? submissionRequest(planRequest, plan) : request;
+    setBusy("command");
     try {
       setAsking({ submit, command: await sweepArrayCommand(profileId, shown, submit) });
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      setBusy("");
     }
   };
 
@@ -431,9 +459,35 @@ export default function SweepArray() {
           The cluster's own coperceive writes the job array and submits it; the app shows each command first
           and runs it only when you confirm. A task is one cell of the sweep.
         </p>
-        <section aria-label="Sweep" style={{ display: "grid", gap: "10px", gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
+        {studio.request ? (
+          <div role="status" aria-label="From the fault studio" className="c-banner" style={{ margin: 0 }}>
+            <span style={{ overflowWrap: "anywhere" }}>
+              <strong>Sweep from the fault studio</strong>, scene <span className="c-mono">{studio.request.scene_id}</span>.
+              Each fault has the one value that was on screen. In the field you want to compare, add more values with commas
+              between them; 0 is no fault in a field of one agent. Type the model's checkpoint under Model options if it
+              takes one. Nothing is submitted until you confirm each command.{studio.note ? ` ${studio.note}` : ""}
+            </span>
+            <button
+              type="button"
+              className="c-secondary"
+              onClick={() => {
+                fields.current?.focus();
+                studio.done();
+              }}
+            >
+              Close this note
+            </button>
+          </div>
+        ) : null}
+        {profilesRead && studio.needsServer ? (
+          <p role="status" aria-label="From the fault studio" className="c-banner" style={{ margin: 0 }}>
+            A sweep from the fault studio needs a saved server, and this app has none. Add one under Servers, then start
+            again from the fault studio.
+          </p>
+        ) : null}
+        <section ref={fields} tabIndex={-1} aria-label="Sweep" style={{ display: "grid", gap: "10px", gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
           <Field label="Server">
-            {(id) => <select id={id} className="c-select" value={profileId} onChange={(event) => { setProfileId(event.target.value); setModels(null); set({ manifest: "", model: "", comparison: null }); }}>
+            {(id) => <select id={id} className="c-select" value={profileId} onChange={(event) => { studio.leave(); setProfileId(event.target.value); setModels(null); set({ manifest: "", model: "", comparison: null }); }}>
               {profiles.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.profile.name}
@@ -442,8 +496,8 @@ export default function SweepArray() {
             </select>}
           </Field>
           <div style={{ alignSelf: "end" }}>
-            <button type="button" className="c-secondary" disabled={!profileId || busy !== ""} onClick={() => void loadModels()}>
-              {busy === "models" ? "Reading the cluster's models…" : "Read the cluster's models"}
+            <button type="button" className="c-secondary" disabled={!profileId || busy !== "" || studio.reading} onClick={() => void loadModels()}>
+              {busy === "models" || studio.reading ? "Reading the cluster's models…" : "Read the cluster's models"}
             </button>
           </div>
           <Field label="Plugin">
@@ -486,7 +540,7 @@ export default function SweepArray() {
             </select>}
           </Field>
           )}
-          <Field label="Prepared scenes folder" note="An absolute path on the cluster, inside the server's data folders.">
+          <Field label="Prepared scenes folder" note="An absolute path on the cluster, inside the server's data, code or results folders.">
             {(id) => <input id={id} className="c-path-input" value={form.scenes} onChange={(event) => set({ scenes: event.target.value })} />}
           </Field>
           <Field label="Scene ids (optional)" note="Separated by commas; empty: every scene of the folder.">
@@ -513,6 +567,27 @@ export default function SweepArray() {
               )}
             </Field>
           ))}
+          <SweepAgentFaults rows={form.agents ?? []} onChange={(agents) => set({ agents })} />
+          {comparison ? (
+            form.repair?.trim() ? (
+              <p className="c-step-note" style={{ gridColumn: "1 / -1", margin: 0, overflowWrap: "anywhere" }}>
+                The repair <span className="c-mono">{form.repair.trim()}</span> is not used while several models are
+                compared. Make one sweep per model to use it.
+              </p>
+            ) : null
+          ) : (
+            <>
+              <Field
+                label="Repair method (optional)"
+                note="A method that corrects the faulted poses of every cell before the model sees them, for example bev-grid-search."
+              >
+                {(id) => <input id={id} className="c-path-input" value={form.repair ?? ""} onChange={(event) => set({ repair: event.target.value })} />}
+              </Field>
+              <Field label="Repair options (optional)" note="One key=value per line.">
+                {(id) => <textarea id={id} className="c-path-input" rows={2} value={form.repairOptions ?? ""} onChange={(event) => set({ repairOptions: event.target.value })} />}
+              </Field>
+            </>
+          )}
           <Field label="Seeds" note="Whole numbers; each seed is one more cell per combination.">
             {(id) => <input id={id} className="c-path-input" value={form.seeds} onChange={(event) => set({ seeds: event.target.value })} />}
           </Field>

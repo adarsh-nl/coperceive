@@ -414,7 +414,7 @@ before v0.2.0, which have LiDAR intensity 0. Each task does, in its log
 ### A grid from the desktop app
 
 **HPC Workspace → Sweeps** builds a grid over several models of one plugin, alone or with one
-fault field, with the server's own `coperceive experiment grid`.
+fault field that has several values, with the server's own `coperceive experiment grid`.
 
 1. Read the cluster's models, choose the plugin and tick **Compare several models**.
 2. Pick the dataset of your prepared scenes in **Trained on**. The app does not know which
@@ -425,8 +425,11 @@ fault field, with the server's own `coperceive experiment grid`.
    before it is named, nor can one that needs other models to run first; its row says why. A
    model that finds its weights through `ckpt_root` can be ticked: its row asks you to give
    `ckpt_root=<path>` under **Model options**.
-4. Give values for one fault field, or for none. Without a fault each model is one cell and
-   the seeds are not used.
+4. Give several values to one fault field, or to none. Other fault fields can hold one value
+   each: every cell then has that fault. Fields for one agent's faults come from the viewer
+   ([Make it a sweep](fault-studio.md#make-it-a-sweep)). Without a fault each model is one cell
+   and the seeds are not used. A comparison has no LiDAR calibration faults and no repair,
+   because `experiment grid` has neither; make one sweep per model for these.
 5. **Write job array…** and **Submit job array…** work as for a [robustness
    sweep](robustness.md#from-the-desktop-app). The second dialog lists every cell and passes
    `--files-sha256` of the script and the task map on the page, so those files are submitted
@@ -445,7 +448,7 @@ fault field, with the server's own `coperceive experiment grid`.
 
 The page takes at most 64 cells and 1 to 8 tasks at once. Models that need another GPU
 request, CPUs, memory or sensors cannot share one array, and coperceive then writes nothing.
-Use the command line for these, for more than one fault field and for faults of one agent.
+Use the command line for these and for several values in more than one fault field.
 
 ## More detail
 

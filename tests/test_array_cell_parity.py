@@ -34,6 +34,7 @@ from tests.test_plan_parity import (
     _case,
     _code_root,
     _entry_matches,
+    _fixture_repair_installed,
     _logical,
     _one_sided_lines,
     _parse,
@@ -62,7 +63,8 @@ def _array_argv(cell: dict[str, Any], given: list[str], folder: Path) -> list[st
     words = [array_id if word == PLAN_ID else word for word in given]
     if cell["array"]["kind"] == "sweep":
         assert words[:2] == ["model", "run"]
-        return ["robustness", "sweep", cell["definition"], *words[2:], "--slurm-array"]
+        own = cell.get("array_words", [])
+        return ["robustness", "sweep", cell["definition"], *words[2:], *own, "--slurm-array"]
     assert words[:2] == ["experiment", "plan"]
     experiment: dict[str, Any] = json.loads(Path(words[2]).read_text(encoding="utf-8"))
     experiment["model"]["key"] = cell["base_model"]
@@ -97,6 +99,8 @@ def test_a_cells_capsule_is_run_again_as_the_same_single_job_on_both_sides(
 ) -> None:
     name, array = str(cell["case"]), cell["array"]
     case = _case(name)
+    if "extra_agent" in cell:
+        case = {**case, "extra_agent": cell["extra_agent"]}
     given: list[list[str]] = []
 
     def recording(argv: list[str]) -> None:
@@ -108,7 +112,8 @@ def test_a_cells_capsule_is_run_again_as_the_same_single_job_on_both_sides(
     # interpreter on a real archive; the job is planned the same way without it.
     monkeypatch.setattr(experiment_grid, "_checked_model", _unchecked)
     _, planned, _, folder = _plan_case(case, tmp_path, monkeypatch)
-    main(_array_argv(cell, given[0], tmp_path))
+    with _fixture_repair_installed():
+        main(_array_argv(cell, given[0], tmp_path))
 
     # The job spec the array keeps for the task is the case's, with the fixture's changes.
     out = Path(planned["out_root"])

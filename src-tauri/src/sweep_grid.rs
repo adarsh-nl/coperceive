@@ -8,14 +8,18 @@
 //! submission also names the SHA-256 of the files that were shown.
 //!
 //! The scores come from `coperceive experiment grid-scores`, because each task of a grid
-//! scores its own run (`crate::sweep_scores` reads the file that command writes). Per-agent
-//! axes are not part of the request: the command line takes them from a grid file.
+//! scores its own run (`crate::sweep_scores` reads the file that command writes).
+//!
+//! Faults of single agents are axes of the grid too, except LiDAR calibration, which
+//! `experiment grid` has no axis for; it has no option for a repair either. Both are refused
+//! here with what to do instead.
 
 use crate::hpc::{coperceive_argv, normalise_path, ServerProfile};
 use crate::ssh::CommandResult;
 use crate::sweep_array::{
-    axis_lists, check_model, check_scene_ids, cluster_folder, interpreter, is_grid_id,
-    manifest_file, option_key, pattern, seed_list, slurm_words, sweep_out, SweepArrayRequest,
+    agent_axes, axis_lists, check_model, check_scene_ids, cluster_folder, interpreter, is_grid_id,
+    json_text, manifest_file, option_key, pattern, scenes_folder, seed_list, slurm_words,
+    sweep_out, SweepArrayRequest, LIDAR_CALIBRATION,
 };
 
 const TOO_OLD: &str = "The cluster's coperceive is too old for a sweep over several models: it has \
@@ -34,11 +38,6 @@ pub(crate) fn too_old(result: &CommandResult) -> Option<String> {
     ];
     let found = old.iter().any(|text| result.stderr.contains(text));
     found.then(|| TOO_OLD.to_string())
-}
-
-/// `text` as a JSON string.
-fn json_text(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
 }
 
 fn json_list(items: impl Iterator<Item = String>) -> String {
@@ -65,17 +64,26 @@ fn grid_text(request: &SweepArrayRequest) -> Result<String, String> {
         json_text(&request.plugin),
         json_text(&request.model),
     );
+    let axis = |(name, values): (&str, String)| {
+        format!("{{\"name\":\"{name}\",\"values\":{values}}}")
+    };
     let models = json_list(request.models.iter().map(|model| json_text(&model.key)));
-    let mut axes = vec![("model", models)];
-    let faults = axis_lists(request)?;
-    if !faults.is_empty() {
-        axes.extend(faults);
-        axes.push(("seed", seed_list(request)?));
+    let mut axes = vec![axis(("model", models))];
+    axes.extend(axis_lists(request)?.into_iter().map(axis));
+    axes.extend(agent_axes(request)?.iter().map(|(fault, values)| {
+        let sensor = fault.path.get(1);
+        let sensor = sensor.map(|id| format!("\"sensor\":{},", json_text(id)));
+        format!(
+            "{{\"name\":{},\"agent\":{},{}\"values\":{values}}}",
+            json_text(&fault.path[0]),
+            json_text(&fault.agent),
+            sensor.unwrap_or_default(),
+        )
+    }));
+    if axes.len() > 1 {
+        axes.push(axis(("seed", seed_list(request)?)));
     }
-    let axes = json_list(
-        axes.iter()
-            .map(|(name, values)| format!("{{\"name\":\"{name}\",\"values\":{values}}}")),
-    );
+    let axes = json_list(axes.into_iter());
     Ok(format!(
         "{{\"format\":\"coperceive-experiment-grid\",\"format_version\":1,\
          \"experiment\":{experiment},\"axes\":{axes}}}"
@@ -110,6 +118,21 @@ fn check_models(request: &SweepArrayRequest) -> Result<(), String> {
             request.model, request.models[0].key
         ));
     }
+    let mut fields = request.agents.iter().filter_map(|axis| axis.path.first());
+    if fields.any(|name| name == LIDAR_CALIBRATION) {
+        return Err(
+            "A comparison of models has no LiDAR calibration faults: experiment grid has no such \
+             axis. Remove those fields, or make one sweep per model."
+                .to_string(),
+        );
+    }
+    if request.repair.is_some() {
+        return Err(
+            "A comparison of models has no repair: experiment grid has no option for one. Remove \
+             the repair, or make one sweep per model."
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
@@ -127,7 +150,7 @@ pub(crate) fn grid_argv(
     let folder = |path: &str, what: &str| cluster_folder(profile, path.trim(), what);
     let mut binds = vec![
         ("manifest", manifest_file(request)?.to_string()),
-        ("scenes", folder(&request.scenes, "scenes folder")?),
+        ("scenes", scenes_folder(profile, request.scenes.trim())?),
         ("out", out),
     ];
     if !request.raw_root.trim().is_empty() {
@@ -196,12 +219,13 @@ pub(crate) fn grid_scores_argv(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_plan::RepairChoice;
     use crate::run_predictions::is_sweep_cell;
     use crate::slurm_adapter::RemoteRunner;
     use crate::ssh::quote_remote_argv;
     use crate::sweep_array::{
         cell_paths, parse_limits, parse_task_map, submit_array, sweep_argv, sweep_command,
-        write_array, GridModel,
+        write_array, AgentAxis, GridModel,
     };
     use crate::sweep_scores::{read_sweep_scores, score_command, submit_scoring};
     use serde_json::{json, Value};
@@ -306,6 +330,47 @@ mod tests {
         assert!(argv.windows(2).any(|two| two == ["--option", "checkpoint=/data/code/a.zip"]));
         refused(&|r| r.scene_ids = vec!["a,b".into()], "no comma");
         refused(&|r| r.limit = 9, "outside 1 to 8");
+        // Prepared scenes may be in the results folder, a checkpoint may not.
+        let mut prepared = request(0);
+        prepared.scenes = "/data/results/coperceive-cache/v2xset/0123456789ab/test".into();
+        let argv = sweep_argv(&profile, &prepared, false).unwrap();
+        assert!(argv.contains(&format!("scenes={}", prepared.scenes)));
+        let results = "outside this server's data, code and results folders";
+        refused(&|r| r.scenes = "/etc/scenes".into(), results);
+        let outside = "outside this server's data and code folders";
+        refused(
+            &|r| r.models[1].checkpoint = "/data/results/a.zip".into(),
+            outside,
+        );
+        let fault = |path: &[&str]| AgentAxis {
+            agent: "uav".into(),
+            path: path.iter().map(|word| word.to_string()).collect(),
+            values: vec!["1".into()],
+        };
+        let calibration = ["lidar_calibration", "lidar", "offset", "yaw"];
+        refused(
+            &|r| r.agents = vec![fault(&calibration)],
+            "no LiDAR calibration faults",
+        );
+        refused(
+            &|r| r.agents = vec![fault(&["drop"])],
+            "not a fault of one agent",
+        );
+        refused(
+            &|r| {
+                r.agents = vec![fault(&["pose_offset_x"])];
+                r.seeds.clear();
+            },
+            "at least one seed",
+        );
+        let repair = RepairChoice {
+            name: "bev-grid-search".into(),
+            options: Vec::new(),
+        };
+        refused(
+            &|r| r.repair = Some(repair.clone()),
+            "A comparison of models has no repair",
+        );
         let axis = |r: &mut SweepArrayRequest, name: &str, value: &str| {
             r.axes.insert(name.to_string(), vec![value.to_string()]);
         };

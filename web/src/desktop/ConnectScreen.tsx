@@ -418,7 +418,7 @@ export default function ConnectScreen({ onConnected }: ConnectScreenProps) {
     }, 0);
   };
 
-  useStudioAsks(() => navigateHpcSection("experiment"));
+  useStudioAsks(navigateHpcSection);
 
   const handlePickFolder = async () => {
     try {

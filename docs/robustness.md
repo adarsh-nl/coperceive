@@ -513,7 +513,8 @@ is `unknown` too; nothing is inferred from files. Run it on the machine the arra
 submitted from. If the site keeps no accounting, a task that has left the queue shows as
 `unknown`, and the output says so.
 
-The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**, and
+The desktop app writes and submits the same job array from **HPC Workspace → Sweeps**, with an
+`agents` block and `--repair` when the viewer's fault studio handed them over, and
 reads each task's state with the questions `status` asks (plus the job name and user, to
 check the array is yours) and the same mapping: see
 [the guide](guides/robustness.md#from-the-desktop-app).
