@@ -7157,20 +7157,11 @@ def _feature_quads(session: _Session) -> list[list[float]]:
 def test_feature_maps_follow_the_timeline_and_say_where_and_why_they_stop(
     browser: Browser, feature_viewer_url: str
 ) -> None:
-    """With Settings → Viewer → Feature maps (preview) on, the panel draws the run's map of
-    the sample on screen on the grid's rectangle, the timeline bands the samples that have
-    one and marks where they stop, and the note says why (the byte budget) and what to do.
-    Without the setting, there is no panel and nothing is asked of the server."""
-    plain = browser.new_page(viewport={"width": 1400, "height": 900})
-    off = _Session(plain, feature_viewer_url)
-    try:
-        off.open()
-        assert plain.locator("summary", has_text="Feature maps").count() == 0
-        assert not [url for url in off.requests if "/features" in url]
-    finally:
-        plain.close()
+    """The panel is there for every scene and asks the server nothing until it is turned on.
+    Then it draws the run's map of the sample on screen on the grid's rectangle, the timeline
+    bands the samples that have one and marks where they stop, and the note says why (the byte
+    budget) and what to do."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
-    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
     session = _Session(page, feature_viewer_url)
     try:
         session.open()
@@ -7216,13 +7207,48 @@ def test_feature_maps_follow_the_timeline_and_say_where_and_why_they_stop(
         page.close()
 
 
+def test_maps_that_are_not_on_this_computer_are_told_apart_and_shown_once_they_are(
+    browser: Browser, feature_viewer_url: str, tmp_path: Path
+) -> None:
+    """The app's copy of a cluster run lacks the features folders: the block says how many
+    samples the run saved maps for and that they are not here, and in a browser how to copy
+    them. With the folder in place, turning the maps on again draws them."""
+    (folder,) = [path for path in tmp_path.rglob("features") if (path / "index.json").is_file()]
+    away = tmp_path / "away"
+    folder.rename(away)
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    session = _Session(page, feature_viewer_url)
+    try:
+        session.open()
+        switch = page.get_by_role("switch", name="Show feature maps")
+        switch.click()
+        block = page.locator(".feature-maps")
+        by_hand = "copy the scene's features folder into this copy of the run"
+        session.wait_for(lambda: by_hand in block.inner_text(), "how to copy them")
+        said = block.inner_text()
+        assert "The run saved maps for 2 samples of this scene (0.1 MiB), but they are not" in said
+        assert block.get_by_role("button", name="Fetch feature maps").count() == 0
+        # The heading does not count "0 stored" above the number the run saved.
+        heading = page.locator("summary", has_text="Feature maps")
+        assert heading.text_content() == "Feature maps"
+        assert _feature_quads(session) == []
+        away.rename(folder)
+        switch.click()
+        switch.click()
+        session.wait_for(lambda: len(_feature_quads(session)) == 1, "the first sample's map")
+        assert by_hand not in block.inner_text()
+        assert heading.text_content() == "Feature maps2 stored"
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
 def test_a_clicked_prediction_and_the_feature_map_leave_each_other_alone(
     browser: Browser, feature_viewer_url: str
 ) -> None:
     """With a map drawn, a click on a drawn prediction opens its card and the map stays. The
     card stays when another map is chosen and when the maps are turned off."""
     page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
-    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
     session = _Session(page, feature_viewer_url)
     try:
         session.open()
@@ -7274,7 +7300,6 @@ def test_an_agents_share_in_the_fusion_can_be_chosen_and_says_what_it_is(
     plane drawn is that agent's, and the legend says what the share is of, its range from 0
     to 1, and that it is no proof that the agent helped, with a link to the guide."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
-    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
     session = _Session(page, weights_viewer_url)
     drawn = "() => window.__COPERCEIVE_STAGE__.features.children.map((mesh) => mesh.userData.plane)"
     try:
@@ -7886,7 +7911,6 @@ def test_feature_maps_are_not_offered_for_a_live_session(
     it is there again back on the scene."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
     live_feature_viewer.feed(0, 100, 200)
-    page.add_init_script("window.__COPERCEIVE_INITIAL_STATE__ = {feature_maps: true};")
     session = _open_live(page, live_feature_viewer)
     switch = page.get_by_role("switch", name="Show feature maps")
     marks = page.locator(".marker-feature, .marker-feature-stop")

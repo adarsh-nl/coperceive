@@ -1268,7 +1268,11 @@ def run_batch(
         scenes=tuple(outcomes),
         repair_missing=tuple(repair_missing),
         features=(
-            describe(block, budget_reached=features.budget_reached)
+            describe(
+                block,
+                budget_reached=features.budget_reached,
+                only_skipped=bool(skipped) and not (completed or failed),
+            )
             if block is not None and features is not None
             else None
         ),

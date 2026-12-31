@@ -14,6 +14,7 @@ pub mod demo;
 pub mod detect;
 pub mod experiment_plan;
 pub mod export;
+pub mod feature_fetch;
 pub mod hpc;
 pub mod job_submit;
 pub mod job_history;

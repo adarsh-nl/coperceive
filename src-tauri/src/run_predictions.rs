@@ -21,7 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::hpc::{is_under, normalise_path, ServerProfile};
@@ -38,7 +38,8 @@ use crate::ssh::{shell_quote, SshTarget};
 /// (`coperceive/models/transmitted.py` `SIZES_FILE`) holds the bytes of features each agent
 /// sent; the server uses it only when it is the file whose hash `run.json` lists. Nothing
 /// else under the run directory is copied; the feature maps of a run made with
-/// `--capture-features` stay on the cluster.
+/// `--capture-features` stay on the cluster until the user fetches a scene's
+/// ([`crate::feature_fetch`]).
 pub const RUN_FILE: &str = "run.json";
 /// The files copied from the run folder itself. The last two are documents a user writes there
 /// with a command: the agent contribution report (`coperceive/contributionview.py`
@@ -213,14 +214,44 @@ impl BulkRunner for SshBulkRunner {
     }
 }
 
-/// Runs `bin args…`, draining stdout (up to `limit`) and stderr on their own threads.
-/// Over the limit or past the timeout, the child is killed and an error returned.
+/// Why [`run_bytes_bounded`] returned no output: more than the limit, not done in time, or
+/// the program could not be run (in words).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BulkStop {
+    Over,
+    Late,
+    Failed(String),
+}
+
+/// [`run_bytes_bounded`] with the messages of the predictions copy.
 pub fn run_bytes_local(
     bin: &str,
     args: &[String],
     timeout: Duration,
     limit: usize,
 ) -> Result<BulkOutput, String> {
+    run_bytes_bounded(bin, args, timeout, limit).map_err(|stop| match stop {
+        BulkStop::Over => format!(
+            "The run's predictions are larger than {} MiB; Open predictions copies at most that.",
+            limit / (1024 * 1024)
+        ),
+        BulkStop::Late => format!(
+            "The cluster did not finish sending the predictions within {} seconds.",
+            timeout.as_secs()
+        ),
+        BulkStop::Failed(why) => why,
+    })
+}
+
+/// Runs `bin args…`, draining stdout (up to `limit`) and stderr on their own threads.
+/// Over the limit or past the timeout, the child is killed and the reason returned.
+pub fn run_bytes_bounded(
+    bin: &str,
+    args: &[String],
+    timeout: Duration,
+    limit: usize,
+) -> Result<BulkOutput, BulkStop> {
+    let failed = |why: &str| BulkStop::Failed(why.to_string());
     crate::ssh::ensure_control_dir();
     // spawn-guard: allowed (the ssh binary, not the bundled interpreter)
     let mut child = crate::platform::create_command(bin)
@@ -229,10 +260,10 @@ pub fn run_bytes_local(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("Could not run ssh: {error}"))?;
+        .map_err(|error| BulkStop::Failed(format!("Could not run ssh: {error}")))?;
     let over = Arc::new(AtomicBool::new(false));
-    let mut stdout = child.stdout.take().ok_or("ssh gave no stdout")?;
-    let mut stderr = child.stderr.take().ok_or("ssh gave no stderr")?;
+    let mut stdout = child.stdout.take().ok_or_else(|| failed("ssh gave no stdout"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| failed("ssh gave no stderr"))?;
     let over_reader = Arc::clone(&over);
     let out_thread = std::thread::spawn(move || {
         let mut buffer = Vec::new();
@@ -262,31 +293,22 @@ pub fn run_bytes_local(
             let _ = child.kill();
             let _ = child.wait();
             let _ = out_thread.join();
-            return Err(format!(
-                "The run's predictions are larger than {} MiB; Open predictions copies at most that.",
-                limit / (1024 * 1024)
-            ));
+            return Err(BulkStop::Over);
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "The cluster did not finish sending the predictions within {} seconds.",
-                    timeout.as_secs()
-                ));
+                return Err(BulkStop::Late);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(error) => return Err(format!("Could not wait for ssh: {error}")),
+            Err(error) => return Err(BulkStop::Failed(format!("Could not wait for ssh: {error}"))),
         }
     };
-    let stdout = out_thread.join().map_err(|_| "The predictions reader failed.".to_string())?;
+    let stdout = out_thread.join().map_err(|_| failed("The predictions reader failed."))?;
     if over.load(Ordering::SeqCst) {
-        return Err(format!(
-            "The run's predictions are larger than {} MiB; Open predictions copies at most that.",
-            limit / (1024 * 1024)
-        ));
+        return Err(BulkStop::Over);
     }
     let stderr = err_thread.join().unwrap_or_default();
     Ok(BulkOutput { code: status.code(), stdout, stderr })
@@ -295,7 +317,7 @@ pub fn run_bytes_local(
 /// A scene directory under a run, as `coperceive/evaluation/predictions.py`
 /// `check_scene_id` allows it (not empty, no `/` or `\\`, not starting with `.`),
 /// and on one line, as the copy's header lines need.
-fn valid_scene_dir(name: &str) -> bool {
+pub(crate) fn valid_scene_dir(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\'])
@@ -310,29 +332,41 @@ pub struct CopiedFile {
     pub bytes: Vec<u8>,
 }
 
+/// The files of a copy script's output, in order: header lines `F <bytes> <path>`, each
+/// followed by exactly that many bytes, then `END` and nothing more. `broken` words why the
+/// output is not whole. The paths are the sender's: the caller checks each one.
+pub(crate) fn read_stream<'a>(
+    data: &'a [u8],
+    broken: &dyn Fn(&str) -> String,
+) -> Result<Vec<(&'a str, &'a [u8])>, String> {
+    let mut files = Vec::new();
+    let mut rest = data;
+    loop {
+        let end = rest.iter().position(|&b| b == b'\n').ok_or_else(|| broken("no END line"))?;
+        let line = std::str::from_utf8(&rest[..end]).map_err(|_| broken("a header is not text"))?;
+        rest = &rest[end + 1..];
+        if line == "END" {
+            return if rest.is_empty() { Ok(files) } else { Err(broken("bytes after END")) };
+        }
+        let (size, path) = line
+            .strip_prefix("F ")
+            .and_then(|header| header.split_once(' '))
+            .ok_or_else(|| broken("a header line is malformed"))?;
+        let size: usize = size.parse().map_err(|_| broken("a file size is not a number"))?;
+        if rest.len() < size {
+            return Err(broken("a file is shorter than its header says"));
+        }
+        files.push((path, &rest[..size]));
+        rest = &rest[size..];
+    }
+}
+
 /// Reads the copy script's output for `run_id`. Every path must be one of the run's
 /// `RUN_FILES` or `<scene>/<one of SCENE_FILES>`; the stream must end with `END`.
 pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> {
     let broken = |why: &str| format!("The predictions copy was cut short or changed while it ran ({why}); try again.");
     let mut files = Vec::new();
-    let mut at = 0usize;
-    loop {
-        let end = data[at..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map(|offset| at + offset)
-            .ok_or_else(|| broken("no END line"))?;
-        let line = std::str::from_utf8(&data[at..end]).map_err(|_| broken("a header is not text"))?;
-        at = end + 1;
-        if line == "END" {
-            if at != data.len() {
-                return Err(broken("bytes after END"));
-            }
-            break;
-        }
-        let rest = line.strip_prefix("F ").ok_or_else(|| broken("a header line is malformed"))?;
-        let (size, path) = rest.split_once(' ').ok_or_else(|| broken("a header line is malformed"))?;
-        let size: usize = size.parse().map_err(|_| broken("a file size is not a number"))?;
+    for (path, bytes) in read_stream(data, &broken)? {
         let relative = path
             .strip_prefix(run_id)
             .and_then(|tail| tail.strip_prefix('/'))
@@ -346,11 +380,7 @@ pub fn parse_copy(data: &[u8], run_id: &str) -> Result<Vec<CopiedFile>, String> 
         if !allowed {
             return Err(format!("The cluster sent a file Open predictions does not read: {path:?}."));
         }
-        if data.len() < at + size {
-            return Err(broken("a file is shorter than its header says"));
-        }
-        files.push(CopiedFile { path: relative.to_string(), bytes: data[at..at + size].to_vec() });
-        at += size;
+        files.push(CopiedFile { path: relative.to_string(), bytes: bytes.to_vec() });
     }
     if !files.iter().any(|file| file.path == RUN_FILE) {
         return Err(broken("no run.json"));
@@ -391,17 +421,26 @@ pub fn is_sweep_cell(run_id: &str) -> bool {
 
 /// A run folder the viewer may copy: a saved plan's id or a cell of a sweep the app wrote.
 /// Any other name is refused with the plan id's message, before anything runs.
-fn validate_run_folder(run_id: &str) -> Result<(), String> {
+pub(crate) fn validate_run_folder(run_id: &str) -> Result<(), String> {
     if is_sweep_cell(run_id) {
         return Ok(());
     }
     crate::run_plan::validate_plan_id(run_id)
 }
 
+/// Held while a run folder of this computer is replaced or gets feature maps, so the two do
+/// not meet halfway.
+pub(crate) fn local_runs() -> MutexGuard<'static, ()> {
+    static LOCAL_RUNS: Mutex<()> = Mutex::new(());
+    LOCAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Replaces `<local_root>/<run_id>` with the copied files, through a staging folder
-/// renamed into place, so the viewer never sees half a run.
+/// renamed into place, so the viewer never sees half a run. Feature maps fetched into the
+/// earlier copy stay when its `run.json`, which lists their hashes, is the same.
 pub fn write_run(local_root: &Path, run_id: &str, files: &[CopiedFile]) -> Result<PathBuf, String> {
     validate_run_folder(run_id)?;
+    let _held = local_runs();
     std::fs::create_dir_all(local_root)
         .map_err(|error| format!("Could not create the local predictions folder: {error}"))?;
     let staging = local_root.join(format!(".{run_id}.partial"));
@@ -414,6 +453,12 @@ pub fn write_run(local_root: &Path, run_id: &str, files: &[CopiedFile]) -> Resul
                 .map_err(|error| format!("Could not write the predictions: {error}"))?;
         }
         std::fs::write(&path, &file.bytes).map_err(|error| format!("Could not write the predictions: {error}"))?;
+    }
+    let earlier = std::fs::read(destination.join(RUN_FILE)).ok();
+    if files.iter().any(|file| file.path == RUN_FILE && earlier.as_ref() == Some(&file.bytes)) {
+        for scene in copied_scenes(files) {
+            crate::feature_fetch::carry_over(&destination.join(&scene), &staging.join(&scene));
+        }
     }
     if destination.exists() {
         std::fs::remove_dir_all(&destination)
@@ -800,7 +845,7 @@ mod tests {
             std::fs::write(run.join("Town03-000").join(name), name.as_bytes()).unwrap();
         }
         std::fs::write(run.join("perturbed/Town03-000/frames.json"), b"{}").unwrap();
-        // Saved feature maps are not part of the copy (the viewer says so).
+        // Saved feature maps are not part of the copy: the viewer offers to fetch a scene's.
         std::fs::create_dir_all(run.join("Town03-000/features")).unwrap();
         std::fs::write(run.join("Town03-000/features/index.json"), b"{}").unwrap();
         let args = vec![

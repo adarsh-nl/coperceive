@@ -11,6 +11,7 @@ import { CrashNotice } from "./desktop/CrashNotice";
 import { ViewLinkNotice } from "./desktop/ViewLinkNotice";
 import { routeForViewLinkEvent } from "./desktop/viewLinks";
 import { DiagnosticsDialog } from "./desktop/DiagnosticsDialog";
+import { FeatureFetchPrompt } from "./desktop/FeatureFetchPrompt";
 import { startupCrash, type StartupCrash } from "./desktop/local";
 import { installGlobalErrorRecorders } from "./desktop/globalErrors";
 import Landing, { writeTheme } from "./landing/Landing";
@@ -365,9 +366,11 @@ export default function App() {
   // The crash notice and the diagnostics dialog sit above whichever screen the
   // main window shows: the Library/HPC shell (ConnectScreen), the viewer or the
   // landing page. They used to live in the viewer shell only, so a relaunch
-  // after a crash, which opens on the Library, never showed the notice.
+  // after a crash, which opens on the Library, never showed the notice. The question
+  // the viewer window asks here (fetch a scene's feature maps) sits there too.
   const crashLayer = (
     <>
+      {isTauri && !isViewerWindow() ? <FeatureFetchPrompt /> : null}
       {crash ? (
         <CrashNotice
           crash={crash}
