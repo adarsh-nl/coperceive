@@ -463,12 +463,19 @@ server, with no Slurm job and no remote viewer session:
 - **What crosses the link.** The run is a prediction store at `<run output>/<plan>`
   (`model run --out <run output> --run-id <plan>`). One SSH command
   (`# coperceive-predictions-copy`, the paths as arguments) sends the files the
-  viewer reads, and nothing else: `run.json` and the run's `perturbation.json`, and
+  viewer reads, and nothing else: `run.json` and the run's `perturbation.json`,
+  `contribution.json` and `capsule.json` when it has them, and
   per scene `boxes.parquet`, `metrics.json`, `matches.parquet`, `outcomes.json` and
   `transmitted.json`.
   `outcomes.json` (each object's distance) and `perturbation.json` (the run's fault,
   when `run.json` records none) are what the viewer's Failures section needs to give
   the same failure groups as `coperceive eval failures --from-scores` on the cluster.
+  `contribution.json` (the [agent contribution](../guides/agent-contribution.md#a-run-on-a-cluster)
+  report) and `capsule.json` (the [capsule](../eval.md#capsule-in-the-viewer)) are there only when
+  you wrote them into the run's folder on the cluster. The viewer checks each before it shows it.
+  **Every Open predictions replaces both on this computer with the cluster's, or removes them when
+  the cluster has none**, so a report or a capsule written only on this computer is lost: write it
+  on the cluster, or keep it in another folder.
   `transmitted.json` (the bytes of features each agent sent, when the run measured them) is
   read by **What agents send** and **Accuracy against bytes**, and only when its hash is the
   one in `run.json`. A run copied before the app fetched it: choose **Open predictions** again.
