@@ -45,6 +45,8 @@ import {
   evalProtocolConfigLabel,
   evalProtocolLabel,
   sameEvalProtocol,
+  checkWord,
+  planChecksWord,
   planSummary,
   progressLabel,
   validateArgumentForm,
@@ -398,6 +400,14 @@ test("summaries are plain language and mention the resolved environment", () => 
   assert.ok(planSummary(plan(), entry).includes("Cluster B"));
   assert.ok(planSummary(plan(), entry).includes("1/1 checks passed"));
   assert.ok(planSummary(null, entry).includes("No plan"));
+  // A folder the login node could not look at is not counted as passed, and stops nothing.
+  const open = plan();
+  open.checks = [...open.checks, { ...open.checks[0], name: "scratch", not_checked: true }];
+  assert.ok(planSummary(open, entry).endsWith("1/2 checks passed, 1 not checked"));
+  assert.deepEqual(open.checks.map(checkWord), ["Passed", "Not checked"]);
+  assert.equal(checkWord({ ...open.checks[0], ok: false }), "Needs attention");
+  assert.equal(planIsSaveable(open), planIsSaveable(plan()));
+  assert.deepEqual([plan(), open].map(planChecksWord), ["passed", "passed, except one not checked"]);
 });
 
 test("the run-plan source has no submission call and no site-specific values", () => {

@@ -171,7 +171,7 @@
             "array_task_id": {"$ref": "#/$defs/count_or_null"}}},
         "hardware": {"type": "object", "additionalProperties": false, "required": ["gpu"], "properties": {"gpu": {"$ref": "#/$defs/label_or_null"}}},
         "code": {"type": "object", "additionalProperties": false, "required": ["coperceive_commit", "plugin_commit"],
-          "properties": {"coperceive_commit": {"$ref": "#/$defs/commit_or_null"}, "plugin_commit": {"$ref": "#/$defs/commit_or_null"}}},
+          "properties": {"coperceive_commit": {"$ref": "#/$defs/commit_or_null"}, "plugin_commit": {"$ref": "#/$defs/commit_or_null"}, "coperceive_changed": {"type": "boolean"}}},
         "counts": {"type": "object", "additionalProperties": false, "required": ["scenes", "frames_run", "cache_hits", "boxes_written"],
           "properties": {
             "scenes": {"$ref": "#/$defs/count_or_null"}, "frames_run": {"$ref": "#/$defs/count_or_null"},

@@ -184,8 +184,12 @@ class Hardware:
 
 @dataclass(frozen=True)
 class RunCode:
+    """``coperceive_changed``: whether the coperceive tree had changes that are not in its
+    commit; absent from the JSON when that is not known."""
+
     coperceive_commit: str | None
     plugin_commit: str | None
+    coperceive_changed: bool | None = field(default=None, metadata={OMIT_NONE: True})
 
 
 @dataclass(frozen=True)

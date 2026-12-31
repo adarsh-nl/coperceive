@@ -19,10 +19,12 @@ from typing import Any
 
 import pytest
 from coperceive.cli import main
+from coperceive.code_state import CodeState
 from coperceive.evaluation.predictions import read_run_meta
 from coperceive.models.array_jobs import read_array_cells, task_job
 from coperceive.models.slurm import coperceive_root
 from coperceive.models.spec import load_manifest
+from coperceive.repro import rerun
 from coperceive.repro.capsule import card_id
 from coperceive.repro.capsule_export import CapsuleRequest, export_capsule
 from coperceive.repro.export import check_card, render_markdown
@@ -289,6 +291,41 @@ def test_a_rerun_holds_the_installed_method_to_the_one_the_run_used(
         {"binding": "repair", "field": "job.repair.version", "recorded": "0", "found": "1"}
     ]
     assert _read(folder / f"{RUN}-rerun-1.job.json")["repair"]["version"] == "1"
+
+
+def test_another_commit_and_another_method_are_each_refused_and_can_both_be_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bound tree is compared before the job is planned, the installed method after. The
+    commit the run itself recorded refuses nothing: it is a note beside the two changes."""
+    _register(monkeypatch, echo_test=_Echo)
+    capsule = _made(tmp_path, *ECHO)
+    capsule["job"]["renderer"]["coperceive_commit"] = "a" * 40
+    capsule["run"]["code"].update(coperceive_commit="a" * 40, coperceive_changed=False)
+    capsule["id"] = card_id(capsule)
+    _register(monkeypatch, echo_test=replace(_Echo(), version="1"))
+
+    def tree_code(_root: Path) -> CodeState:
+        return CodeState("b" * 40, False)
+
+    monkeypatch.setattr(rerun, "tree_code", tree_code)
+
+    for accepted in ((), ("--accept-changed", "repair")):
+        message = _refusal(tmp_path, capsule, capsys, *accepted)
+        assert "The bound files are not the ones the capsule records: job.renderer." in message
+        assert "Bind the files the job was planned with, or pass --accept-changed cop" in message
+        assert "job.repair" not in message and "repair method" not in message
+    message = _refusal(tmp_path, capsule, capsys, "--accept-changed", "coperceive")
+    assert "The repair method installed here is not the one the capsule records: job.re" in message
+    assert "or pass --accept-changed repair to plan the job with the installed method;" in message
+    assert "job.renderer" not in message
+
+    _rerun(tmp_path, capsule, "--accept-changed", "coperceive", "--accept-changed", "repair")
+    record = _read(tmp_path / "predictions" / ".slurm" / f"{RUN}-rerun-1.rerun.json")
+    fields = [change["field"] for change in record["accepted_changes"]]
+    assert fields == ["job.renderer.coperceive_commit", "job.repair.version"]
+    (note,) = record["notes"]
+    assert f"at commit {'a' * 40}" in note and f"is at commit {'b' * 40}" in note
 
 
 class _Mapped(_Echo):

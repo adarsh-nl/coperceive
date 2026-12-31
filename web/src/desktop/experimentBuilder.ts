@@ -87,6 +87,8 @@ export interface BuilderChoices {
   constraint: string;
   /** The config overrides as typed. */
   overrides: readonly OverrideRow[];
+  /** The sha256 of the config an opened experiment file's overrides were written for. */
+  baseSha256?: string | null;
 }
 
 /** The model option that carries config overrides. */
@@ -241,7 +243,8 @@ function baseName(path: string): string | null {
 /**
  * The chooser chain's choices as the input of `experiment_plan_request`, or what is still
  * missing. The experiment names no paths (bindings carry them), states no hash the app
- * cannot know (they are null, and coperceive's capsule export records them for the run),
+ * cannot know (they are null, and coperceive's capsule export records them for the run; the
+ * one it can carry is an opened experiment file's `config.base_sha256`),
  * selects the chosen scenes and is always scored under the default AP protocol. With a
  * preset it names that protocol, as an exported capsule does; without one it names none,
  * which means the default. These are the two shapes of the plan parity cases
@@ -303,7 +306,7 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
     },
     checkpoint: { file_name: takesCheckpoint ? baseName(checkpoint) : null, sha256: null, md5: null, size_bytes: null },
     // The text carries the numbers as typed; this copy says the same values.
-    config: { base_sha256: null, overrides: JSON.parse(overrides.text || "[]") as unknown },
+    config: { base_sha256: choices.baseSha256 ?? null, overrides: JSON.parse(overrides.text || "[]") as unknown },
     eval: {
       preset: choices.preset ? { id: choices.preset.id, sha256: choices.preset.sha256 } : null,
       protocol: choices.preset ? "default" : null,
@@ -325,14 +328,29 @@ export function experimentInput(choices: BuilderChoices): ExperimentInput | { er
   };
 }
 
+/** The choices the config overrides step is about; no model may be chosen yet. */
+type OverrideChoices = Pick<BuilderChoices, "overrides" | "baseSha256"> & { model: ZooModelChoice | null };
+
 /** Whether the plan needs a passed check first, as `coperceive experiment plan` checks. */
-export function needsOverridesCheck(choices: BuilderChoices): boolean {
-  return choices.overrides.length > 0 && modelTakes(choices.model, OVERRIDES_OPTION);
+export function needsOverridesCheck(choices: OverrideChoices): boolean {
+  return (choices.overrides.length > 0 || Boolean(choices.baseSha256)) && modelTakes(choices.model, OVERRIDES_OPTION);
+}
+
+/** The config overrides in a few words, with how their check stands when there is one to make. */
+export function overridesSummary(
+  choices: OverrideChoices,
+  check: "checked" | "not checked" | "another config",
+): string {
+  const { length } = choices.overrides;
+  if (length === 0 && !needsOverridesCheck(choices)) return "None";
+  return `${length === 0 ? "None, for a named config" : length} (${check})`;
 }
 
 /**
  * What a check on a server stands for: any change of it makes the check stale. The desktop
- * shell holds the plan to the check itself; this only says what the page shows.
+ * shell holds the plan to the check itself; this only says what the page shows. The sha256 of
+ * an opened file is no part of it: the same command answers for any, and the hash it answers
+ * with is compared for every plan ({@link otherConfig}).
  */
 export function overridesCheckKey(profileId: string, manifest: string, input: ExperimentInput): string {
   const { "option-checkpoint": checkpoint, plugin_python: python } = input.bindings;
@@ -340,6 +358,11 @@ export function overridesCheckKey(profileId: string, manifest: string, input: Ex
   // The registered code with its build and interpreter, which `model` does not say.
   const code = input.code ?? null;
   return JSON.stringify([profileId, manifest, model, code, checkpoint, python, input.options, input.config_overrides]);
+}
+
+/** Whether a passed check found another config than the one an opened file's overrides are for. */
+export function otherConfig(baseSha256: string | null, check: Pick<OverridesCheck, "base_sha256">): boolean {
+  return baseSha256 !== null && check.base_sha256 !== baseSha256;
 }
 
 /**
@@ -391,5 +414,8 @@ export function confirmationFacts(
     );
   }
   if (check) facts.push(...diffLines(check.answer).map((line) => line.trim()));
+  if (check && choices.baseSha256) {
+    facts.push("That config has the sha256 the opened experiment file names: its overrides were written for it.");
+  }
   return [...facts, ...notes.map((note) => `Note: ${note}.`)];
 }

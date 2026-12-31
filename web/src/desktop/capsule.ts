@@ -62,6 +62,8 @@ const CAPSULE_UNKNOWN_PHRASES: Readonly<Record<string, string>> = {
   "experiment.split.listing_sha256":
     "The list of scene files the job staged was not recorded, so the scenes are known by name only.",
   "run.code.coperceive_commit": "The coperceive commit the job ran with is not recorded.",
+  "run.code.coperceive_changed":
+    "Whether the coperceive code of the run had changes that are not in its commit is not recorded.",
   "run.started_utc": "When the run started was not recorded.",
   "run.ended_utc": "When the run ended was not recorded.",
   "run.hardware.gpu": "The GPU the run used was not recorded.",
@@ -184,7 +186,13 @@ function whichCode(card: Doc, experiment: Doc, run: Doc, job: Doc | null): strin
       ? `Written by coperceive ${version}${commit ? ` at commit ${short(commit)}` : ""}.`
       : "The coperceive version that wrote it was not recorded.",
   ];
-  const plugin = text(object(run.code)?.plugin_commit);
+  const ran = object(run.code);
+  const core = text(ran?.coperceive_commit);
+  if (core) {
+    const changed = ran?.coperceive_changed === true ? ", with changes that are not in that commit" : "";
+    lines.push(`The run used coperceive at commit ${short(core)}${changed}.`);
+  }
+  const plugin = text(ran?.plugin_commit);
   lines.push(plugin ? `The plugin reported commit ${short(plugin)}.` : "The plugin did not report a commit.");
   const code = object(object(experiment.model)?.code);
   const owner = text(code?.owner);

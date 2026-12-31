@@ -129,8 +129,11 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "as coperceive model run --slurm does, with the time limit and its estimate taken from "
         "the capsule. The same bindings and the same run id give the same script, byte for "
         "byte. The capsule of a run that was one task of a job array gives a single job that "
-        "runs that one cell. It is for running a model's job again on the cluster; coperceive "
-        "export rerun is something else: it writes a file for the Rerun viewer.",
+        "runs that one cell. A note says when the bound coperceive is at another commit than "
+        "the one that made the capsule's run, or when either had changes that are not in its "
+        "commit; it refuses nothing. The command is for running a model's job again on the "
+        "cluster; coperceive export rerun is something else: it writes a file for the Rerun "
+        "viewer.",
     )
     rerun.add_argument("capsule", help="Path to a capsule (repro card version 2) with a job.")
     rerun.add_argument(

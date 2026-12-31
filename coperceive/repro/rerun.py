@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from coperceive.code_state import recorded_code, rerun_notes, tree_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.scoring import config_sha256, resolve_scoring
@@ -138,6 +139,8 @@ class Rerun:
     same_script: bool | None
     # The task of a job array that the capsule's run was; None when it had a job of its own.
     array: ArrayTaskRef | None = None
+    # What is known of the code of the capsule's run beside the bound coperceive tree.
+    notes: tuple[str, ...] = ()
 
     def record(self) -> str:
         """The text of the rerun record: which capsule this run comes from, and every
@@ -163,6 +166,8 @@ class Rerun:
             ],
             "unchecked": list(self.unchecked),
         }
+        if self.notes:
+            document["notes"] = list(self.notes)
         return json.dumps(document, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
     def messages(self) -> list[str]:
@@ -182,6 +187,7 @@ class Rerun:
                 "one cell as a single job, with the same model command; it is not the array's "
                 "script and submits no other cell"
             )
+        lines.extend(f"note: {text}" for text in self.notes)
         lines.extend(f"note: not checked: {text}" for text in self.unchecked)
         if self.same_script is False:
             lines.append(
@@ -279,6 +285,7 @@ def _plan(request: RerunRequest) -> Rerun:
     same: bool | None = None
     if run_id == job.run_id and job.script_sha256 is not None:
         same = _sha256(plan.script) == job.script_sha256
+    ran = recorded_code(cast(dict[str, dict[str, object]], card["run"])["code"])
     return Rerun(
         plan=plan,
         run_id=run_id,
@@ -290,6 +297,7 @@ def _plan(request: RerunRequest) -> Rerun:
         unchecked=tuple(unchecked),
         same_script=same,
         array=job.array,
+        notes=rerun_notes(ran, tree_code(Path(bound["coperceive"]))),
     )
 
 

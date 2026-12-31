@@ -28,19 +28,24 @@ _PROVENANCE = {"adapter", "manifest_sha256", "coperceive_version"}
 
 
 _DISPLAY_NAMES = {"vehicle": "Vehicle 1", "drone": "Drone 1"}
+# Platform values the reference converter never wrote. A release states them or not.
+_NEWER_PLATFORM = ("weather", "time_of_day")
 
 
-def _without_display_names(path: Path) -> bytes:
-    """The new manifest minus the one field the reference converter never wrote."""
+def _without_newer_fields(path: Path) -> bytes:
+    """The new manifest minus the fields the reference converter never wrote."""
     manifest = json.loads(path.read_text(encoding="utf-8"))
     for row in manifest["agents"]:
         assert row.pop("display_name") == _DISPLAY_NAMES[row["agent_id"]], row
+        for key in _NEWER_PLATFORM:
+            row["platform"].pop(key, None)
     return (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
 
 def assert_identical_scene_dirs(old: Path, new: Path) -> None:
-    # Byte-identical apart from ``display_name``, which is generated at ingest (2026-10-18).
-    assert (old / "manifest.json").read_bytes() == _without_display_names(new / "manifest.json")
+    # Byte-identical apart from ``display_name``, which is generated at ingest (2026-10-18),
+    # and the weather and time of day (2026-12-29).
+    assert (old / "manifest.json").read_bytes() == _without_newer_fields(new / "manifest.json")
     assert (old / "points.bin").read_bytes() == (new / "points.bin").read_bytes()
     for name in _TABLES:
         a = pq.read_table(old / f"{name}.parquet")
@@ -52,7 +57,15 @@ def assert_identical_scene_dirs(old: Path, new: Path) -> None:
         a.agent_id: _DISPLAY_NAMES[a.agent_id] for a in new_scene.agents
     }
     unnamed = replace(
-        new_scene, agents=tuple(replace(a, display_name=None) for a in new_scene.agents)
+        new_scene,
+        agents=tuple(
+            replace(
+                a,
+                display_name=None,
+                platform=tuple(row for row in a.platform if row[0] not in _NEWER_PLATFORM),
+            )
+            for a in new_scene.agents
+        ),
     )
     assert read_scene(old) == unnamed
     old_marker = json.loads((old / "COMPLETE.json").read_text(encoding="utf-8"))
@@ -110,6 +123,23 @@ def test_adapter_matches_converter_on_a_metadata_only_release(tmp_path: Path) ->
     _run_both(raw, tmp_path / "out")
     assert_identical_trees(tmp_path / "out" / "old", tmp_path / "out" / "new")
     assert read_scene(tmp_path / "out" / "new" / "Town03-000").point_clouds == ()
+
+
+def test_the_weather_is_all_a_release_that_states_it_adds(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    stated = {"Town03-000": "Noon+norain+clear+softwind", "Town03-001": "Night+softrain"}
+    write_release(raw, {"Town03-000": [3], "Town03-001": [4]}, lidar=False, weather=stated)
+    _run_both(raw, tmp_path / "out")
+    assert_identical_trees(tmp_path / "out" / "old", tmp_path / "out" / "new")
+    added = {
+        name: [
+            {key: value for key, value in agent.platform if key in _NEWER_PLATFORM}
+            for agent in read_scene(tmp_path / "out" / "new" / name).agents
+        ]
+        for name in stated
+    }
+    noon = {"weather": "Noon+norain+clear+softwind", "time_of_day": "Noon"}
+    assert added == {"Town03-000": [noon] * 2, "Town03-001": [{"weather": "Night+softrain"}] * 2}
 
 
 @pytest.mark.slow

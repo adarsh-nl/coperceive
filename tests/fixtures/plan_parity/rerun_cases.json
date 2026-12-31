@@ -122,6 +122,10 @@
       "app": "app/experiment_config_overrides.sbatch"
     },
     {
+      "case": "experiment_config_base_sha256",
+      "app": "app/experiment_config_base_sha256.sbatch"
+    },
+    {
       "case": "experiment_overrides_repair",
       "app": "app/experiment_overrides_repair.sbatch"
     },
