@@ -219,13 +219,14 @@ def export_capsule(request: CapsuleRequest) -> dict[str, object]:
             f"run.json of {meta.run_id} has no provenance, so the run was not made by "
             "coperceive model run and has no job to describe. " + _NO_SPEC
         )
-    if provenance.get("repair") is not None:
-        raise ReproError(
-            f"run {meta.run_id} was made with --repair (run.json provenance.repair), and the "
-            "capsule format has no field for a repair method, so a capsule would describe "
-            "another run. Keep the run's run.json and repair.json files as its record."
-        )
     job, folder, stem = _planned_job(request, store, meta.run_id, provenance)
+    if job is None and provenance.get("repair") is not None:
+        raise ReproError(
+            f"Run {meta.run_id} was made with --repair (run.json provenance.repair), and only the "
+            "job block of a capsule names a repair method. No job spec is taken for this run, so "
+            "its capsule would describe another run. Leave out --allow-no-job-spec to see why; "
+            "without a job spec, keep the run's run.json and repair.json files as its record."
+        )
     scored = _scored_metrics(run_dir)
     unknown: list[str] = []
     checkpoint = _checkpoint(provenance, request.checkpoint, unknown)
@@ -386,7 +387,7 @@ def _planned_job(
             f"The run.json of {run_id} does not say whether a job array made the run (an earlier "
             "coperceive wrote it, or it ran outside Slurm), and a job array planned beside it "
             "has a task of the same id. So it cannot be told whether the array or a job of its "
-            f"own made the run, and no job spec is taken for it. {_NO_TASK_SPEC}"
+            f"own made the run, and no job spec is taken for it. {_no_task_spec(provenance)}"
         )
     if task is not None and given is None:
         try:
@@ -410,7 +411,7 @@ def _planned_job(
         )
         raise ReproError(
             f"The job spec at {spec} is not that of the job that made run {run_id}: the run was "
-            f"made {ran}. {_NO_SPEC if task is None else _NO_TASK_SPEC}"
+            f"made {ran}. {_NO_SPEC if task is None else _no_task_spec(provenance)}"
         )
     return job, spec.parent, run_id if array is None else array_stem(str(array["run_id"]))
 
@@ -477,13 +478,13 @@ def _array_job(
         raise ReproError(
             f"Run {run_id} was a task of job array {task.job_id}, but its id is not a cell's of "
             "a sweep or a grid, so coperceive did not plan that array and has no job spec for "
-            f"it. {_NO_TASK_SPEC}"
+            f"it. {_no_task_spec(provenance)}"
         )
     try:
         cells = submitted_cells(store, array_id, task.job_id)
         return own_task_job(cells, run_id, task, provenance), array_stem(array_id)
     except CoperceiveError as error:
-        raise ReproError(f"{error} {_NO_TASK_SPEC}") from None
+        raise ReproError(f"{error} {_no_task_spec(provenance)}") from None
 
 
 def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str, object]:
@@ -507,8 +508,8 @@ def _job(path: Path, run_id: str, provenance: Mapping[str, object]) -> dict[str,
 def _matched(
     job: dict[str, object], what: str, run_id: str, provenance: Mapping[str, object]
 ) -> dict[str, object]:
-    """``job`` when it plans the run's own model and plugin manifest and, for a task of a job
-    array, everything else ``run.json`` records of the plan; refused otherwise."""
+    """``job`` when it plans the run's own model, plugin manifest and repair method and, for a
+    task of a job array, everything else ``run.json`` records of the plan; refused otherwise."""
     if job["model"] != provenance.get("model"):
         raise ReproError(
             f"{what} plans model {job['model']}, but run {run_id} ran "
@@ -524,6 +525,14 @@ def _matched(
             f"{manifest['sha256']}, run.json as {recorded}. A rerun of that job "
             "would not run what this run ran, so it is not used."
         )
+    planned, recorded = _planned_repair(job), provenance.get("repair")
+    if canonical_json(planned) != canonical_json(recorded):
+        raise ReproError(
+            f"{what} plans {_repair_text(planned)}, but run.json of {run_id} records "
+            f"{_repair_text(recorded)}, so a rerun of that job would not run what this run ran. "
+            "It belongs to another plan, or the method's package changed between planning and "
+            "the run. Pass --job-spec with the job spec of this run."
+        )
     difference = _recorded_difference(job, provenance) if job.get("array") is not None else None
     if difference is not None:
         raise ReproError(
@@ -531,6 +540,38 @@ def _matched(
             "the array."
         )
     return job
+
+
+def _no_task_spec(provenance: Mapping[str, object]) -> str:
+    """What to do about a task whose job spec is not taken. A run with a repair gets no capsule
+    without one, so the flag that allows that is not offered for it."""
+    if provenance.get("repair") is None:
+        return _NO_TASK_SPEC
+    return (
+        "A run of a job array takes its job spec only from the files its array was planned with, "
+        "and a run made with --repair gets no capsule without one. Run the cell again with this "
+        "coperceive for a capsule; without one, keep the run's run.json and repair.json files."
+    )
+
+
+def _planned_repair(job: Mapping[str, object]) -> dict[str, object] | None:
+    """The job's repair as ``run.json`` would record it; ``None`` for a job without one."""
+    if job.get("repair") is None:
+        return None
+    repair = cast(dict[str, object], job["repair"])
+    rows = cast(list[dict[str, object]], repair["options"])
+    options = {str(row["name"]): row["value"] for row in rows}
+    return {"name": repair["name"], "version": repair["version"], "options": options}
+
+
+def _repair_text(record: object) -> str:
+    if not isinstance(record, dict):
+        return "no repair"
+    block = cast(dict[str, object], record)
+    options = block.get("options")
+    rows = cast(dict[str, object], options) if isinstance(options, dict) else {}
+    values = ", ".join(f"{name}={rows[name]}" for name in sorted(rows)) or "no options"
+    return f"the repair {block.get('name')} version {block.get('version')} ({values})"
 
 
 def _recorded_difference(job: Mapping[str, object], provenance: Mapping[str, object]) -> str | None:

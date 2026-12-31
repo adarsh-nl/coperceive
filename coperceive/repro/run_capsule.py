@@ -207,8 +207,20 @@ def _missing(root: Path, run_id: str, source: str) -> dict[str, object]:
         reason = "no_provenance"
     elif source == "bundle":
         reason = "bundle"
+    elif _has_spec(root, run_id, meta.provenance):
+        reason = "job_spec"
+    elif meta.provenance.get("repair") is not None:
+        problem = (
+            "This run has no capsule here, and no job spec that is known to be its own (a copy "
+            "that Open predictions made leaves it out). The run was made with --repair, and only "
+            "the job spec names the repair, so no capsule can be written from this folder alone. "
+            "Write it where the run was made with coperceive repro export --capsule, or pass the "
+            "job spec's path with --job-spec. A run that never had a job spec gets no capsule: "
+            f"its {RUN_FILE} and repair.json files are its record."
+        )
+        return _refused(run_id, source, problem)
     else:
-        reason = "job_spec" if _has_spec(root, run_id, meta.provenance) else "no_job_spec"
+        reason = "no_job_spec"
     command = make_command(run_id, reason, bundle=source == "bundle")
     return _body(run_id, source, "missing", command=command, missing_reason=reason)
 

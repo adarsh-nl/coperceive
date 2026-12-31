@@ -348,19 +348,23 @@ export function overridesCheckKey(profileId: string, manifest: string, input: Ex
  * and the trust setting it is loaded with, its faults and their repair, the config overrides
  * as the check the plan passed states them, and every note of the mapping. For a run of a
  * registered codebase, `code` (read with the script) gives the code and the trust settings.
+ * `jobSpec` is the script's job spec: a run with a repair gets no capsule without one, so
+ * nothing is said of its capsule then; the line beside the script says why there is none.
  */
 export function confirmationFacts(
   choices: BuilderChoices,
   notes: readonly string[],
   check: OverridesCheck | null = null,
   code: CodeFacts | null = null,
+  jobSpec: string | null = null,
 ): string[] {
   const checkpoint = modelTakes(choices.model, "checkpoint") ? baseName(choices.checkpoint) : null;
   const repair = readRepair(choices.repair);
+  const recorded = repair && !jobSpec ? "" : "; the run's capsule records them";
   const facts = [
     `Model: ${choices.model.zoo.title} (${choices.model.plugin} ${choices.model.key}).`,
     ...(checkpoint
-      ? [`Checkpoint: ${checkpoint}. Its size and hashes are not checked before the run${repair ? "" : "; the run's capsule records them"}.`]
+      ? [`Checkpoint: ${checkpoint}. Its size and hashes are not checked before the run${recorded}.`]
       : []),
     `Scenes: ${choices.sceneIds.length} prepared scene${choices.sceneIds.length === 1 ? "" : "s"} of ${choices.adapter}${choices.split ? ` ${choices.split}` : ""}.`,
     `Evaluation preset: ${choices.preset ? choices.preset.id : "none (scored under the AP protocol alone)"}; default AP protocol.`,
@@ -383,7 +387,6 @@ export function confirmationFacts(
   if (repair) {
     facts.push(
       "error" in repair ? repair.error : `Repair: ${repairSummary(repair)}.`,
-      "A repaired run has no capsule: the capsule format has no field for a repair.",
       "The time estimate does not include the repair: give a longer walltime if the method is slow.",
     );
   }

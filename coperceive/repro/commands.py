@@ -90,7 +90,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         "be run again. The same holds for a task of a job array whose files cannot be shown to "
         "be the ones that ran: the array kept no job specs, was planned again since, or its "
         "record is gone or holds no job number. --time-limit, --gpus and --memory then record "
-        "the scheduler request; a job spec that is there is still used and its request wins.",
+        "the scheduler request; a job spec that is there is still used and its request wins. "
+        "A run made with --repair always needs its job spec, which alone names the repair.",
     )
     export.set_defaults(func=_guard(_export))
 
@@ -152,8 +153,9 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         default=[],
         metavar="NAME",
         help="Plan the job although what is bound to NAME does not match what the capsule "
-        "records; NAME is a binding, or evaluation for how the job scores the run. Each "
-        "change is printed and written into the new run's rerun record.",
+        "records; NAME is a binding, evaluation for how the job scores the run, or repair for "
+        "the job's repair method (its version and checked options). Each change is printed and "
+        "written into the new run's rerun record.",
     )
     rerun.add_argument(
         "--submit",

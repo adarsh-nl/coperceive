@@ -110,12 +110,20 @@
       "app": "app/experiment_fault_v2.sbatch"
     },
     {
+      "case": "experiment_fault_repair",
+      "app": "app/experiment_fault_repair.sbatch"
+    },
+    {
       "case": "config_overrides",
       "app": "app/config_overrides.sbatch"
     },
     {
       "case": "experiment_config_overrides",
       "app": "app/experiment_config_overrides.sbatch"
+    },
+    {
+      "case": "experiment_overrides_repair",
+      "app": "app/experiment_overrides_repair.sbatch"
     },
     {
       "case": "own_code_recorded",
@@ -136,16 +144,6 @@
     {
       "case": "path_options",
       "app": "app/path_options.sbatch"
-    }
-  ],
-  "no_job_spec": [
-    {
-      "case": "experiment_fault_repair",
-      "why": "The run uses --repair, and the capsule format has no field for a repair method: coperceive model run --slurm writes no job spec for it and coperceive repro export --capsule refuses the run, so there is no capsule to run again."
-    },
-    {
-      "case": "experiment_overrides_repair",
-      "why": "The run has config overrides, which a job spec holds, but it also uses --repair, for which the capsule format has no field: like experiment_fault_repair it gets no job spec and no capsule."
     }
   ]
 }

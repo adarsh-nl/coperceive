@@ -55,6 +55,8 @@
     },
     "row": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
       "properties": {"name": {"$ref": "#/$defs/name"}, "value": {"$ref": "#/$defs/value"}}},
+    "text_row": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "value": {"type": "string", "maxLength": 2048, "pattern": "^(?!.*(?:^|[^A-Za-z0-9])[/~])(?!.*[0-9]{1,3}(?:\\.[0-9]{1,3}){3}:[0-9])[^@\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$(?!\\n)"}}},
     "relative": {
       "description": "A path below a root: no leading '/', '~' or drive letter, no '..' segment, no backslash, no '@', no space at its start or end, and no '/' or '~' straight after a space, a quote or one of = , : ; | ( [ { <.",
       "type": "string", "minLength": 1, "maxLength": 2048,
@@ -258,7 +260,13 @@
           "properties": {
             "kind": {"enum": ["sweep", "grid"]}, "run_id": {"type": "string", "maxLength": 255, "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]+$(?!\\n)"},
             "task_index": {"$ref": "#/$defs/count"}, "tasks": {"type": "integer", "minimum": 1},
-            "job_id": {"type": ["string", "null"], "pattern": "^[0-9]{1,18}$(?!\\n)"}, "script_sha256": {"$ref": "#/$defs/sha256"}}}
+            "job_id": {"type": ["string", "null"], "pattern": "^[0-9]{1,18}$(?!\\n)"}, "script_sha256": {"$ref": "#/$defs/sha256"}}},
+        "repair": {
+          "description": "Only in a job with a repair method (coperceive model run --repair), which corrects the faulted poses; left out otherwise, so a job written without it keeps its JSON and its capsule its id. name, version and options are what the run records as provenance.repair, with one row for every option of the method, in the order of the names and with the value it checked; given has the options as the command gave them, in its order, which a rerun passes again.",
+          "type": "object", "additionalProperties": false, "required": ["name", "version", "options", "given"],
+          "properties": {
+            "name": {"$ref": "#/$defs/name"}, "version": {"$ref": "#/$defs/label"},
+            "options": {"type": "array", "items": {"$ref": "#/$defs/text_row"}}, "given": {"type": "array", "items": {"$ref": "#/$defs/text_row"}}}}
       }
     },
     "binding": {

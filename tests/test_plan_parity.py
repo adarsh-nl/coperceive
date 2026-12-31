@@ -1289,7 +1289,7 @@ def test_overrides_and_a_repair_together_keep_their_places_on_both_run_lines(
     overrides as well. On each side the script is that case's but for the run line, which has
     the recorded text as one more ``--option``, the last one, before the fault spec and the
     repair words: the order ``plan_sbatch`` writes. ``tests/test_repro_rerun_parity.py``
-    holds that its plan writes no job spec, as for any repaired run."""
+    holds that its job spec has both."""
     case, plain = _case("experiment_overrides_repair"), _case("experiment_fault_repair")
     text = case["config_overrides"]
     rows = case["experiment"]["config"]["overrides"]

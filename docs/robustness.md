@@ -340,12 +340,12 @@ without them the manifest's values are written. `--plugin-python` names the plug
 interpreter for every cell, as it does for `model run`.
 
 With `--repair`, the `model run` line of every script, and of every task of a job array,
-carries the repair words exactly as [`model run --slurm`](models.md) writes them, and no
-cell gets a job spec, because the capsule format has no field for a repair. A script's time
-limit is estimated from the model's time per sample and does not include the repair, which
-runs on the CPU while each frame is built; to give a cell more time, use the per-cell form
-and submit its script yourself with a longer limit, for example
-`sbatch --time=02:00:00 <script>`.
+carries the repair words exactly as [`model run --slurm`](models.md) writes them, and the
+job spec of every cell names the repair, so a cell's capsule can be exported and run again
+([repair methods](spec/repair-plugin.md)). A script's time limit is estimated from the
+model's time per sample and does not include the repair, which runs on the CPU while each
+frame is built; to give a cell more time, use the per-cell form and submit its script
+yourself with a longer limit, for example `sbatch --time=02:00:00 <script>`.
 
 After the jobs copy their runs home, run the same command **without** the Slurm flags, and
 without `--force` if the jobs had it: every cell is already complete, so the sweep only
@@ -453,7 +453,7 @@ of the array that made the run, because planning the array again replaces its fi
 record, or with a record that holds `null` or another number, the export is refused. An array
 written by an earlier version of coperceive has no job specs. In these cases run a cell again,
 or export its capsule with `--allow-no-job-spec`, which describes the run and cannot run it
-again.
+again. A run made with `--repair` gets no capsule without its job spec, so run that cell again.
 
 The array's files are `<run-id>.array.*`, so a single `model run --slurm` refuses a run id
 that ends in `.array`: its script would take an array's file names.

@@ -411,10 +411,39 @@ class ArrayTaskRef:
 
 
 @dataclass(frozen=True)
+class JobRepair:
+    """``--repair``: the method with its version and all its options as the run records them
+    (``provenance.repair``, one row per option in name order), and the options ``given`` with
+    ``--repair-option``, in the command's order, so a rerun writes the same words."""
+
+    name: str
+    version: str
+    options: tuple[Row, ...]
+    given: tuple[Row, ...]
+
+    @staticmethod
+    def of(record: Mapping[str, object], given: Sequence[tuple[str, str]]) -> JobRepair:
+        """From ``ActiveRepair.record()`` and the options as given."""
+        options = cast(Mapping[str, object], record["options"])
+        return JobRepair(
+            name=str(record["name"]),
+            version=str(record["version"]),
+            options=tuple(Row(name, options[name]) for name in sorted(options)),
+            given=tuple(Row(name, value) for name, value in given),
+        )
+
+    def record(self) -> dict[str, object]:
+        """The repair as ``run.json`` records it."""
+        options = {row.name: row.value for row in self.options}
+        return {"name": self.name, "version": self.version, "options": options}
+
+
+@dataclass(frozen=True)
 class JobSpec:
     """The planned cluster job: the ``job`` block, also written beside the job script.
     ``array`` is set only for a run that was one task of a job array and is absent from the
-    JSON otherwise; the other fields then plan that one run as a single job."""
+    JSON otherwise; the other fields then plan that one run as a single job. ``repair`` is
+    set only for a job with a repair method, and absent in the same way."""
 
     renderer: Renderer
     run_id: str
@@ -430,6 +459,7 @@ class JobSpec:
     script_sha256: str | None
     kind: str = JOB_KIND
     array: ArrayTaskRef | None = field(default=None, metadata={OMIT_NONE: True})
+    repair: JobRepair | None = field(default=None, metadata={OMIT_NONE: True})
 
     def problems(self) -> list[str]:
         """What the schema refuses in this job. Empty means a job spec can be written."""

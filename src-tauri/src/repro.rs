@@ -292,17 +292,31 @@ pub(crate) fn card_time_limit(text: &str) -> Option<String> {
 /// [`capsule_argv`] for the run as it is on the cluster: a run whose job spec is there gets a
 /// capsule that records its job, so neither `--allow-no-job-spec` nor a time limit is passed
 /// (the exporter takes the limit from the spec). When the check cannot be made the flag
-/// stays: it changes nothing for a run that has a job spec.
+/// stays: it changes nothing for a run that has a job spec. A run with a repair never gets the
+/// flag, because the exporter refuses it: without a job spec there is no command to show.
 fn run_capsule_argv(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
     plan: &RunPlan,
     time_limit: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let has_spec = runner
-        .run(&crate::job_spec::has_spec_script(plan), READ_TIMEOUT, None)
-        .is_ok_and(|found| found.success && found.stdout.lines().any(|line| line.trim() == "JOB_SPEC=1"));
-    if !has_spec {
+    let found = runner.run(&crate::job_spec::has_spec_script(plan), READ_TIMEOUT, None);
+    let says = |answer: &str| {
+        found.as_ref().is_ok_and(|found| {
+            found.success && found.stdout.lines().any(|line| line.trim() == answer)
+        })
+    };
+    if plan.repair.is_some() && says("JOB_SPEC=0") {
+        return Err(
+            "This run has no capsule and none can be written: it was made with a repair, a \
+             capsule takes the repair from the run's job spec, and the cluster has none for this \
+             run. Keep the run's run.json and repair.json files as its record. For a capsule, \
+             plan the run again in New experiment: the page says beside the job script when a \
+             run has no job spec, and why."
+                .to_string(),
+        );
+    }
+    if plan.repair.is_none() && !says("JOB_SPEC=1") {
         return capsule_argv(profile, plan, time_limit);
     }
     let mut argv = capsule_argv(profile, plan, None)?;
@@ -1002,6 +1016,39 @@ mod tests {
         // It was the command shown: it runs once (this runner's answer is no capsule).
         assert!(capsule_from_cluster(&runner, &profile, id, limit, &line).is_err());
         assert_eq!(runner.exports(), 1);
+    }
+
+    /// The exporter refuses a repaired run without its job spec, so no command is shown and
+    /// none runs; with the spec, or when the check gives no answer, the command asks for a
+    /// capsule with its job.
+    #[test]
+    fn a_repaired_run_without_its_job_spec_is_refused_before_a_command_is_shown() {
+        let (profile, mut plan) = case_plan(&vectors()[0]);
+        let (id, limit) = (plan.id.clone(), Some("01:00:00"));
+        let without = CapsuleRunner::new(&plan, true, "JOB_SPEC=0\n", "");
+        let allowed = capsule_command(&without, &profile, &id, limit).unwrap().command.unwrap();
+        assert!(allowed.contains("--allow-no-job-spec"), "no repair: as before: {allowed}");
+
+        plan.repair = Some(crate::run_plan::RepairChoice {
+            name: "grid".to_string(),
+            options: Vec::new(),
+        });
+        let without = CapsuleRunner::new(&plan, true, "JOB_SPEC=0\n", "");
+        for error in [
+            capsule_command(&without, &profile, &id, limit).unwrap_err(),
+            capsule_from_cluster(&without, &profile, &id, limit, &allowed).unwrap_err(),
+        ] {
+            assert!(error.contains("made with a repair") && !error.contains("--"), "{error}");
+            assert!(error.contains("Keep the run's run.json and repair.json files"), "{error}");
+        }
+        assert_eq!(without.exports(), 0);
+
+        for (success, stdout) in [(true, "JOB_SPEC=1\n"), (false, "")] {
+            let runner = CapsuleRunner::new(&plan, success, stdout, "");
+            let line = capsule_command(&runner, &profile, &id, limit).unwrap().command.unwrap();
+            assert!(line.contains(" --capsule ") && line.ends_with(" --stdout"), "{line}");
+            assert!(!line.contains("--allow-no-job-spec") && !line.contains("--time-limit"), "{line}");
+        }
     }
 
     #[test]

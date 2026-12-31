@@ -2395,7 +2395,9 @@ def test_new_experiment_sends_a_repair_with_the_fault_spec_and_says_it_in_the_di
         text = dialog.inner_text()
         assert "Repair: bev-grid-search corrects the faulted poses" in text
         assert "with cell_m=0.5 $HOME." in text
-        assert "A repaired run has no capsule" in text
+        # The stand-in shell renders no job spec, and without one a repaired run has no capsule.
+        assert "are not checked before the run." in text
+        assert "the run's capsule records them" not in text
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached", timeout=5000)
         calls = page.evaluate("() => window.__experimentCalls")

@@ -20,7 +20,7 @@ use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
 };
-use crate::job_spec::{is_commit, JobFacts, ModelSeconds};
+use crate::job_spec::{is_commit, JobFacts, ModelSeconds, RepairRecord};
 use crate::model_code_plan::{
     code_run, push_interpreter, with_code, CheckedCode, CodeChoice, CodeRun, PlanCode,
 };
@@ -1955,9 +1955,13 @@ pub(crate) fn dropped_python_modules<'a>(
 /// (`plan_scenes` refuses those), as numbers so that no id has to survive the cluster's
 /// output encoding. Then `KINDS=`, what each path of the JSON list on stdin (the option values
 /// that are spelled as a path, [`option_paths`]) is there: `dir`, `file` or `missing`, as
-/// `_option_kind` in coperceive/models/jobspec.py decides it. Last comes `COMMIT=`, the commit
+/// `_option_kind` in coperceive/models/jobspec.py decides it. Then `COMMIT=`, the commit
 /// checked out at that root as the CLI's job spec records it (empty when it is no git checkout;
-/// no line from an older coperceive).
+/// no line from an older coperceive). A run with a repair puts it on stdin beside the paths, as
+/// `{"paths": [...], "repair": {...}}`, and the last line is `REPAIR=`: as JSON, what the run
+/// will record of the method (`provenance.repair`), `{"refused": why}` when the method or its
+/// options are not accepted, or null from a coperceive without repair methods. That imports
+/// the method's package here, as `coperceive model run --slurm` does when it plans the job.
 const PYTHON_FACTS_CODE: &str = r#"import os, sys
 import coperceive
 print("ROOT=" + os.path.dirname(os.path.dirname(os.path.realpath(coperceive.__file__))))
@@ -1981,13 +1985,32 @@ def kind(text):
         return "dir" if path.is_dir() else "file" if path.is_file() else "missing"
     except (OSError, RuntimeError, ValueError):
         return "missing"
-print("KINDS=" + ",".join(kind(text) for text in json.loads(sys.stdin.buffer.read() or b"[]")))
+asked = json.loads(sys.stdin.buffer.read() or b"[]")
+paths, repair = (asked, None) if isinstance(asked, list) else (asked["paths"], asked["repair"])
+print("KINDS=" + ",".join(kind(text) for text in paths))
 sys.stdout.flush()
 try:
     from coperceive.repro.export import repo_commit
     print("COMMIT=" + (repo_commit(Path(coperceive.__file__).resolve().parents[1]) or ""))
 except Exception:
     pass
+sys.stdout.flush()
+def checked(name, options):
+    try:
+        from coperceive.robustness import repair as methods
+    except ImportError:
+        return None
+    try:
+        chosen = methods.RepairSelection(name, tuple((key, value) for key, value in options))
+        reads = methods.resolve_repair(name).modalities
+        return methods.activate(chosen, perturbed=True, modalities=reads).record()
+    except methods.RepairError as error:
+        return {"refused": str(error)}
+if repair is not None:
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):
+        found = checked(repair["name"], repair["options"])
+    print("REPAIR=" + json.dumps(found))
 "#;
 
 /// `$1` the python, `$2` its module (loaded first when the shared module probe finds
@@ -2150,10 +2173,32 @@ fn option_paths(values: &BTreeMap<String, serde_json::Value>, ckpt_root: &str) -
         .collect()
 }
 
+/// What the cluster's coperceive answered for the repair (`REPAIR=`): the record the run will
+/// keep of it, or None when it gave none. A method or an option it refuses is refused here in
+/// its own words, because the job would stop for the same reason.
+fn repair_answer(asked: &RepairChoice, answer: Option<&String>) -> Result<Option<RepairRecord>, String> {
+    let Some(answer) = answer.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    else {
+        return Ok(None);
+    };
+    if let Some(why) = answer["refused"].as_str() {
+        // One line: a line break or another control character between two words is a space.
+        let why = why.replace(char::is_control, " ");
+        let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(format!(
+            "The cluster's coperceive refuses the repair, and the job would stop for the same \
+             reason: {}.",
+            why.trim_end_matches('.')
+        ));
+    }
+    let record = serde_json::from_value::<RepairRecord>(answer).ok();
+    Ok(record.filter(|record| record.name == asked.name))
+}
+
 /// Reads the run's python on the cluster for a built-in plan: sets the interpreter's
 /// `package_root` (refused with control characters) and returns the CLI's `--time`
 /// estimate (None, said in the check, when it cannot be computed), what the job spec records
-/// of it and of the option values `paths`, and the plan check.
+/// of it, of the option values `paths` and of the repair, and the plan check.
 fn read_python_facts(
     runner: &dyn RemoteRunner,
     choice: &BuiltinChoice,
@@ -2161,6 +2206,7 @@ fn read_python_facts(
     scenes: &str,
     scene_ids: &[String],
     paths: Vec<String>,
+    repair: Option<&RepairChoice>,
 ) -> Result<(Option<String>, Option<JobFacts>, PlanCheck), String> {
     let Some(python) = interpreter.python.clone() else {
         return Ok((
@@ -2179,7 +2225,15 @@ fn read_python_facts(
         ));
     };
     let module = interpreter.module.clone().unwrap_or_default();
-    let asked = (!paths.is_empty()).then(|| serde_json::json!(paths).to_string());
+    let asked = match repair {
+        None => (!paths.is_empty()).then(|| serde_json::json!(paths).to_string()),
+        Some(repair) => {
+            let options: Vec<(&str, &str)> =
+                repair.options.iter().filter_map(|option| option.split_once('=')).collect();
+            let repair = serde_json::json!({"name": repair.name, "options": options});
+            Some(serde_json::json!({"paths": paths, "repair": repair}).to_string())
+        }
+    };
     let result = runner
         .run(
             &python_facts_script(&python, &module, scenes, scene_ids),
@@ -2203,6 +2257,10 @@ fn read_python_facts(
         ));
     }
     refuse_missing_scenes(scenes, scene_ids, values.get("MISSING"))?;
+    let repair = match repair {
+        Some(asked) => repair_answer(asked, values.get("REPAIR"))?,
+        None => None,
+    };
     interpreter.package_root = Some(root.clone());
     let samples = values.get("SAMPLES").and_then(|text| text.trim().parse::<u64>().ok());
     let mut order: Vec<String> = Vec::new();
@@ -2241,6 +2299,7 @@ fn read_python_facts(
         } else {
             Vec::new()
         },
+        repair,
     };
     let detail = match &estimate {
         Some((limit, samples)) => format!(
@@ -3179,6 +3238,7 @@ pub fn build_run_plan(
                 &request.split,
                 &selection.scene_ids,
                 option_paths(&request.values, &request.ckpt_root),
+                selection.repair.as_ref(),
             )?;
             checks.push(checked);
             (with_interpreter_module(environment, &found), Some(found), estimate, facts)
@@ -4880,6 +4940,7 @@ pub fn save_run_plan(
                 &validated.split.path,
                 &validated.scene_ids,
                 option_paths(&typed, &validated.ckpt_root.path),
+                validated.repair.as_ref(),
             )?;
             checks.push(checked);
             time_estimate = estimate;
@@ -8711,6 +8772,75 @@ mod tests {
         let kinds = parse_key_values(&out).get("KINDS").cloned();
         assert_eq!(kinds.as_deref(), Some("dir,file,missing,dir"), "{out}");
         assert_eq!(none.get("KINDS").map(String::as_str), Some(""), "none asked, none answered");
+
+        // A repair is asked about beside the paths, and the paths are answered as before.
+        let ask = |paths: &[&std::path::Path], name: &str| {
+            let options = [["b", "x=\"y\" \u{e9}"], ["a", "1"]];
+            let asked = serde_json::json!({
+                "paths": paths, "repair": {"name": name, "options": options},
+            });
+            // spawn-guard: allowed (test-only: the system `python3` runs the cluster probe's code, not the bundled interpreter)
+            let mut child = std::process::Command::new("python3")
+                .args(["-B", "-c", PYTHON_FACTS_CODE, scenes.to_str().unwrap(), "c"])
+                .env("PYTHONPATH", root.join("site"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("python3 on PATH");
+            child.stdin.take().unwrap().write_all(asked.to_string().as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            parse_key_values(&String::from_utf8(out.stdout).unwrap())
+        };
+        let choice = |name: &str| RepairChoice { name: name.to_string(), options: Vec::new() };
+        let old = ask(&[&scenes, &root.join("gone")], "grid");
+        assert_eq!(old.get("KINDS").map(String::as_str), Some("dir,missing"));
+        assert_eq!(old.get("REPAIR").map(String::as_str), Some("null"), "no repair methods");
+        assert_eq!(repair_answer(&choice("grid"), old.get("REPAIR")), Ok(None));
+        std::fs::create_dir_all(package.join("robustness")).unwrap();
+        std::fs::write(package.join("robustness/__init__.py"), "").unwrap();
+        // A coperceive with the method `grid`, whose package prints when it is loaded.
+        std::fs::write(
+            package.join("robustness/repair.py"),
+            r#"class RepairError(ValueError):
+    pass
+class RepairSelection:
+    def __init__(self, name, options):
+        self.name, self.options = name, options
+class Method:
+    modalities = ("lidar",)
+def resolve_repair(name):
+    print("REPAIR=noise")
+    if name != "grid":
+        raise RepairError("no repair method named " + repr(name) + "; known: grid.\nInstall it.")
+    return Method
+class Active:
+    def __init__(self, chosen):
+        self.chosen = chosen
+    def record(self):
+        return {"name": self.chosen.name, "version": "3", "options": dict(self.chosen.options)}
+def activate(chosen, *, perturbed, modalities):
+    assert perturbed and modalities == ("lidar",)
+    return Active(chosen)
+"#,
+        )
+        .unwrap();
+        let found = ask(&[], "grid");
+        let pairs = [("a", "1"), ("b", "x=\"y\" \u{e9}")];
+        let record = RepairRecord {
+            name: "grid".to_string(),
+            version: "3".to_string(),
+            options: pairs.map(|(name, value)| (name.to_string(), value.to_string())).into(),
+        };
+        assert_eq!(repair_answer(&choice("grid"), found.get("REPAIR")), Ok(Some(record)));
+        assert_eq!(repair_answer(&choice("other"), found.get("REPAIR")), Ok(None));
+        let error = repair_answer(&choice("gone"), ask(&[], "gone").get("REPAIR")).unwrap_err();
+        assert_eq!(
+            error,
+            "The cluster's coperceive refuses the repair, and the job would stop for the same \
+             reason: no repair method named 'gone'; known: grid. Install it."
+        );
+        assert_eq!(repair_answer(&choice("grid"), None), Ok(None), "an older probe's answer");
         let _ = std::fs::remove_dir_all(&root);
     }
 

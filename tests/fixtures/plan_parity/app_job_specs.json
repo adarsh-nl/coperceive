@@ -1176,6 +1176,193 @@
       },
       "source": null
     },
+    "experiment_fault_repair": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        }
+      ],
+      "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}",
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "repair": {
+        "given": [
+          {
+            "name": "space",
+            "value": "a b"
+          },
+          {
+            "name": "quotes",
+            "value": "it's \"q\""
+          },
+          {
+            "name": "dollar",
+            "value": "$HOME"
+          },
+          {
+            "name": "tick",
+            "value": "`id`"
+          },
+          {
+            "name": "dash",
+            "value": "-5"
+          },
+          {
+            "name": "accent",
+            "value": "naïve"
+          }
+        ],
+        "name": "fixture-repair",
+        "options": [
+          {
+            "name": "accent",
+            "value": "naïve"
+          },
+          {
+            "name": "dash",
+            "value": "-5"
+          },
+          {
+            "name": "dollar",
+            "value": "$HOME"
+          },
+          {
+            "name": "quotes",
+            "value": "it's \"q\""
+          },
+          {
+            "name": "space",
+            "value": "a b"
+          },
+          {
+            "name": "tick",
+            "value": "`id`"
+          }
+        ],
+        "version": "0"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": [
+        "val00",
+        "val01"
+      ],
+      "script_sha256": "44ade1cbac5f3dfeae0fcc1b95e68103e697dffa3b66b2cdc79a9ec2b932d641",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 298
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
     "experiment_fault_v2": {
       "agents": null,
       "bindings": [
@@ -1275,6 +1462,197 @@
         "val01"
       ],
       "script_sha256": "3c96ca76449e20b5db7c8b63d5cc945b5338fdcdcad2031858e05189ba218bd1",
+      "slurm": {
+        "constraint": "feata|featb",
+        "cpus": 8,
+        "estimate": {
+          "models": [
+            {
+              "conversion_s": 60.0,
+              "model": "cobevt-lidar-v2xset",
+              "per_sample_s": 0.08,
+              "source": "manifest",
+              "staging_s": 180.0
+            }
+          ],
+          "samples": 298
+        },
+        "gres": "gpu:typea:1",
+        "interpreter_module": "python/3.9.18",
+        "job_name": "coperceive-run-plan-1790000000-aabbccddeeff",
+        "mem_gb": 16,
+        "modules": [],
+        "own_constraint": true,
+        "own_gres": true,
+        "partition": "gpu-typea",
+        "scratch_template": [
+          "scratch",
+          "$USER",
+          "$SLURM_JOB_ID"
+        ],
+        "time": "00:20:00"
+      },
+      "source": null
+    },
+    "experiment_overrides_repair": {
+      "agents": null,
+      "bindings": [
+        {
+          "file_name": "model.yaml",
+          "kind": "file",
+          "name": "manifest",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "scenes",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "out",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "python",
+          "kind": "interpreter",
+          "name": "python",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "logs",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "results",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": null,
+          "kind": "dir",
+          "name": "coperceive",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        },
+        {
+          "file_name": "cobevt.zip",
+          "kind": "file",
+          "name": "option-checkpoint",
+          "relative": null,
+          "role": null,
+          "sha256": null
+        }
+      ],
+      "flags": {
+        "auto_dependencies": true,
+        "cache": true,
+        "eval_protocol": null,
+        "evaluate": true,
+        "force": false,
+        "frame_timeout_s": null,
+        "hash_inputs": false,
+        "run_timeout_s": null
+      },
+      "kind": "model-run",
+      "model": "cobevt-lidar-v2xset",
+      "options": [
+        {
+          "name": "checkpoint",
+          "value": {
+            "binding": "option-checkpoint"
+          }
+        },
+        {
+          "name": "config_overrides",
+          "value": "[{\"path\":[\"name\"],\"value\":\"-x it's $HOME `id` é\"},{\"path\":[\"postprocess\",\"target_args\",\"score_threshold\"],\"value\":0.3}]"
+        }
+      ],
+      "perturbation": "{\"agents\":{\"-rsu 'a' $HOME `id`\":{\"pose_offset_x\":0.5,\"pose_offset_yaw\":10.0}},\"format\":\"coperceive-fault-spec\",\"format_version\":2,\"seed\":7}",
+      "renderer": {
+        "coperceive_commit": null,
+        "name": "app"
+      },
+      "repair": {
+        "given": [
+          {
+            "name": "space",
+            "value": "a b"
+          },
+          {
+            "name": "quotes",
+            "value": "it's \"q\""
+          },
+          {
+            "name": "dollar",
+            "value": "$HOME"
+          },
+          {
+            "name": "tick",
+            "value": "`id`"
+          },
+          {
+            "name": "dash",
+            "value": "-5"
+          },
+          {
+            "name": "accent",
+            "value": "naïve"
+          }
+        ],
+        "name": "fixture-repair",
+        "options": [
+          {
+            "name": "accent",
+            "value": "naïve"
+          },
+          {
+            "name": "dash",
+            "value": "-5"
+          },
+          {
+            "name": "dollar",
+            "value": "$HOME"
+          },
+          {
+            "name": "quotes",
+            "value": "it's \"q\""
+          },
+          {
+            "name": "space",
+            "value": "a b"
+          },
+          {
+            "name": "tick",
+            "value": "`id`"
+          }
+        ],
+        "version": "0"
+      },
+      "run_id": "plan-1790000000-aabbccddeeff",
+      "scene_ids": [
+        "val00",
+        "val01"
+      ],
+      "script_sha256": "3931c717c663ca24327af1c015eab5482fc7a0b4bcd4c0d9c26fecd59f409229",
       "slurm": {
         "constraint": "feata|featb",
         "cpus": 8,
@@ -4385,15 +4763,5 @@
       },
       "source": null
     }
-  },
-  "no_job_spec": [
-    {
-      "case": "experiment_fault_repair",
-      "why": "The run uses --repair, and the capsule format has no field for a repair method. The CLI writes no job spec for it either."
-    },
-    {
-      "case": "experiment_overrides_repair",
-      "why": "The run has config overrides, which a job spec holds, but it also uses --repair, for which the capsule format has no field. The CLI writes no job spec for it either."
-    }
-  ]
+  }
 }

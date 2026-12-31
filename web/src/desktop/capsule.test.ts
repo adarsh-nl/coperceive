@@ -119,6 +119,23 @@ test("a full capsule says what ran, on what data, which code, its fingerprints a
   ]);
 });
 
+test("a capsule of a repaired run names the repair, its version and its options after the faults", () => {
+  const capsule = fullCapsule();
+  const job = capsule.job as Record<string, unknown>;
+  const options = [{ name: "cell_m", value: "0.4" }, { name: "window_m", value: "<b>2</b>" }];
+  job.repair = { name: "bev-grid-search", version: "1", options, given: [] };
+  assert.deepStrictEqual(lines(capsuleSummary(capsule), "What ran").slice(2, 4), [
+    "With injected faults, seed 7.",
+    "The faulted poses went through the repair bev-grid-search, version 1, before the model, with cell_m=0.4, window_m=<b>2</b>.",
+  ]);
+  job.repair = { name: "m", version: "0", options: [], given: [] };
+  assert.ok(
+    lines(capsuleSummary(capsule), "What ran").includes(
+      "The faulted poses went through the repair m, version 0, before the model.",
+    ),
+  );
+});
+
 test("the commit of a job the app wrote is the cluster's, never the app's", () => {
   for (const [commit, said] of [
     [HEX("7", 40), `The cluster's coperceive was at commit ${HEX("7", 12)} when the run was planned.`],
