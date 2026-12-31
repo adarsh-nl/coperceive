@@ -437,7 +437,8 @@ mod tests {
     /// app's own page takes it and notes jobs; and nothing the viewer calls submits.
     #[test]
     fn the_shell_wires_the_two_sides_apart() {
-        let main_rs = include_str!("main.rs");
+        // A checkout on Windows can have CRLF line ends.
+        let main_rs = include_str!("main.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| {
             let at = main_rs.find(from).unwrap_or_else(|| panic!("{from}"));
             main_rs[at..at + main_rs[at..].find(to).unwrap()].to_string()
