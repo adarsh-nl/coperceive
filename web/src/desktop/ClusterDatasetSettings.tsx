@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   cameraImageChoices,
   datasetPreviews,
+  datasetPreviewsCommand,
   formatBytes,
   getCameraImagesSetting,
   remoteViewCache,
@@ -14,12 +15,25 @@ import {
   type CameraPreviewsUsage,
   type RemoteViewCache,
 } from "./clusterDatasets";
-import { errorText } from "./errors";
+import { ConfirmCommandDialog, type ConfirmCommandText } from "./components/ConfirmCommandDialog";
+import { useFocusAfterDialog } from "./components/useFocusAfterDialog";
+import { errorSentence, errorText } from "./errors";
 import type { ServerEntry } from "./hpc";
 import { listServerProfiles } from "./local";
 import { SettingRow } from "./SettingRow";
 
 const ALL = "";
+
+const inScenes = (size: { bytes: number; scenes: number }) =>
+  `${formatBytes(size.bytes)} in ${size.scenes} scene${size.scenes === 1 ? "" : "s"}`;
+
+/** What the "Remove previews" dialog asks about, fixed when it opens; only the text arrives later. */
+interface Removal {
+  profileId: string;
+  serverName: string;
+  usage: CameraPreviewsUsage;
+  text: ConfirmCommandText;
+}
 
 /**
  * Settings → Cluster datasets: what the next prepare preview starts with for
@@ -34,8 +48,10 @@ export function ClusterDatasetSettings() {
   const [setting, setSetting] = useState<CameraImagesSetting | null>(null);
   const [usage, setUsage] = useState<CameraPreviewsUsage | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState<Removal | null>(null);
+  const [removed, setRemoved] = useState("");
+  const usageRef = useRef<HTMLDivElement>(null);
+  const focusUsage = useFocusAfterDialog(confirming !== null, () => usageRef.current);
   const [viewingCache, setViewingCache] = useState<RemoteViewCache | null>(null);
 
   const changeViewingCache = useCallback(async (change: { capBytes?: number; clear?: boolean } = {}) => {
@@ -62,7 +78,7 @@ export function ClusterDatasetSettings() {
     setUsage(null);
     setUsageError(null);
     try {
-      const value = await datasetPreviews(id, false);
+      const value = await datasetPreviews(id, null);
       setUsage(value && typeof value.bytes === "number" ? value : null);
     } catch (err) {
       setUsageError(errorText(err, "Could not read the previews on this server."));
@@ -70,7 +86,8 @@ export function ClusterDatasetSettings() {
   }, []);
 
   useEffect(() => {
-    setConfirming(false);
+    setConfirming(null);
+    setRemoved("");
     void getCameraImagesSetting(profileId)
       .then((value) => setSetting(value && typeof value.effective === "string" ? value : null))
       .catch(() => setSetting(null));
@@ -94,18 +111,31 @@ export function ClusterDatasetSettings() {
     if (value && typeof value.effective === "string") setSetting(value);
   };
 
-  const removePreviews = async () => {
-    if (!profileId) return;
-    setBusy(true);
+  const askToRemove = (id: string, shown: CameraPreviewsUsage) => {
+    const serverName = servers.find((server) => server.id === id)?.profile.name || id;
+    const asked: Removal = { profileId: id, serverName, usage: shown, text: { state: "loading" } };
+    setRemoved("");
+    setConfirming(asked);
+    const settle = (text: ConfirmCommandText) =>
+      setConfirming((current) => (current === asked ? { ...asked, text } : current));
+    datasetPreviewsCommand(id).then(
+      (text) => settle({ state: "ready", text }),
+      (error: unknown) => settle({ state: "failed", message: errorSentence(error) }),
+    );
+  };
+
+  // Called by the dialog once confirmed; a failure is thrown so the dialog says what happened.
+  const removePreviews = async (asked: Removal, text: string) => {
+    let done: CameraPreviewsUsage;
     try {
-      await datasetPreviews(profileId, true);
-      setConfirming(false);
-      await loadUsage(profileId);
-    } catch (err) {
-      setUsageError(errorText(err, "Could not remove the previews."));
-    } finally {
-      setBusy(false);
+      done = await datasetPreviews(asked.profileId, text);
+    } catch (error) {
+      throw new Error(errorSentence(error));
     }
+    setRemoved(done?.removed ? `Removed ${inScenes(done.removed)}.` : "");
+    focusUsage();
+    setConfirming(null);
+    void loadUsage(asked.profileId);
   };
 
   return (
@@ -155,32 +185,54 @@ export function ClusterDatasetSettings() {
         </div>
       )}
       {profileId ? (
-        <div className="previews-usage" aria-live="polite">
+        <div
+          ref={usageRef}
+          className="previews-usage"
+          role="group"
+          aria-label="Camera previews on this server"
+          aria-live="polite"
+          tabIndex={-1}
+        >
+          {removed ? <p className="setting-note">{removed}</p> : null}
           {usageError ? <p className="setting-note error">{usageError}</p> : null}
           {usage ? (
             <p className="setting-note">
-              Previews on this server: {usage.bytes > 0 ? `${formatBytes(usage.bytes)} in ${usage.scenes} scene${usage.scenes === 1 ? "" : "s"}` : "none"}.
+              Previews on this server: {usage.bytes > 0 ? inScenes(usage) : "none"}.
             </p>
           ) : usageError ? null : (
             <p className="setting-note">Reading previews on this server…</p>
           )}
-          {usage && usage.bytes > 0 && !confirming ? (
-            <button type="button" className="ghost" onClick={() => setConfirming(true)}>
+          {usage && usage.bytes > 0 ? (
+            <button
+              type="button"
+              className="ghost"
+              onClick={(event) => {
+                // Some webviews do not focus a button on a mouse click; the dialog gives the focus back to it.
+                event.currentTarget.focus();
+                askToRemove(profileId, usage);
+              }}
+            >
               Remove previews…
             </button>
           ) : null}
-          {confirming && usage ? (
-            <div role="alertdialog" aria-label="Remove previews" className="confirm-row">
-              <p className="setting-note">
-                Remove {formatBytes(usage.bytes)} of camera previews? Only the previews are deleted; the scenes stay viewable from the dataset's originals.
-              </p>
-              <button type="button" onClick={() => void removePreviews()} disabled={busy}>
-                {busy ? "Removing…" : "Remove previews"}
-              </button>
-              <button type="button" className="ghost" onClick={() => setConfirming(false)} disabled={busy}>
-                Cancel
-              </button>
-            </div>
+          {confirming ? (
+            <ConfirmCommandDialog
+              title="Remove the camera previews?"
+              serverName={confirming.serverName}
+              effect="this runs the command below on the login node: it deletes the saved camera previews and submits no job"
+              details={
+                <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                  <li>Previews on this server: {inScenes(confirming.usage)}</li>
+                  <li>Only the previews are deleted; the scenes stay viewable from the dataset's originals.</li>
+                </ul>
+              }
+              command={confirming.text}
+              commandLabel="Command"
+              confirmLabel="Remove previews"
+              busyLabel="Removing…"
+              onConfirm={(text) => removePreviews(confirming, text)}
+              onCancel={() => setConfirming(null)}
+            />
           ) : null}
         </div>
       ) : null}

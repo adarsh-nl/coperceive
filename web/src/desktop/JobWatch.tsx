@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Watch a run submitted from this app: live scheduler state, bounded stdout and
- * stderr tails, and an explicit cancel. Polling stops at a terminal state and
+ * stderr tails, and a cancel the user confirms. Polling stops at a terminal state and
  * never runs in a tight loop (10 s while pending/running).
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  cancelRunJob,
   jobWatchLogs,
   jobWatchStatus,
-  openPredictions,
   predictionStream,
   runEvaluation,
   runMetrics,
@@ -24,6 +22,7 @@ import {
   progressLabel,
   scoringSummary,
   type EvaluationRecord,
+  type JobCancelResult,
   type JobLogTail,
   type JobSubmitOutcome,
   type JobWatchStatus,
@@ -37,6 +36,9 @@ import { showHpcSection, type EvaluationPage } from "./evaluationHandover";
 import { observeJob } from "./jobNotifications";
 import { recordStudioJob, type NotedJob } from "./studioJob";
 import CapsulePanel from "./CapsulePanel";
+import { CancelJobDialog, type JobToCancel } from "./CancelJobDialog";
+import { useFocusAfterDialog } from "./components/useFocusAfterDialog";
+import { useOpenPredictions } from "./useOpenPredictions";
 
 const panel = {
   marginTop: "0.75rem",
@@ -98,7 +100,7 @@ export default function JobWatch({
   builtin?: boolean;
   /** The job scores the run after the model (the plan's "Score the run after it finishes"). */
   evaluate?: boolean;
-  /** The server's name as the user gave it, for the capsule's confirmation. */
+  /** The server's name as the user gave it, for the confirmation dialogs. */
   serverName?: string;
   /** The walltime the job was submitted with, as typed; the app writes it in sacct's form for
    * the capsule and for a custom pipeline's card, so Run history gives the same document. */
@@ -111,10 +113,11 @@ export default function JobWatch({
 }) {
   const [status, setStatus] = useState<JobWatchStatus | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"refresh" | "logs" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"refresh" | "logs" | null>(null);
   const [log, setLog] = useState<JobLogTail | null>(null);
   const [logStream, setLogStream] = useState<"stdout" | "stderr">("stdout");
-  const [confirmCancel, setConfirmCancel] = useState(false);
+  // The job the cancel dialog asks about. Its own state, so a read that sees the job end leaves the dialog open.
+  const [cancelling, setCancelling] = useState<JobToCancel | null>(null);
   const [liveBoxes, setLiveBoxes] = useState(0);
   const [liveSources, setLiveSources] = useState<PredictionSourceCount[]>([]);
   const [liveProgress, setLiveProgress] = useState<PredictionProgress | null>(null);
@@ -123,10 +126,14 @@ export default function JobWatch({
   const [metrics, setMetrics] = useState<MetricsReport | null | undefined>(undefined);
   const [failureTail, setFailureTail] = useState("");
   const [evaluation, setEvaluation] = useState<EvaluationRecord | null | undefined>(undefined);
-  const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState("");
+  const predictions = useOpenPredictions({
+    onOpened: (imported) => setOpened(`Opened the viewer on run ${imported.run_id}.`),
+    onError: setError,
+  });
   const offsetRef = useRef(0);
   const panelRef = useRef<HTMLDivElement>(null);
+  const focusPanel = useFocusAfterDialog(cancelling !== null || predictions.dialog !== null, () => panelRef.current);
   const alive = useRef(true);
   const shouldPollRef = useRef(true);
   // When the state was last read and whether the last read worked, and the last note of it.
@@ -315,42 +322,20 @@ export default function JobWatch({
     }
   };
 
-  const cancel = async () => {
-    if (!confirmCancel) return;
-    setBusy("cancel");
-    setError("");
-    try {
-      const result = await cancelRunJob(profileId, planId, initialOutcome.job_id, true);
-      setStatus((current) => ({
-        job_id: result.job_id,
-        plan_id: planId,
-        job_name: current?.job_name ?? "",
-        state: result.state,
-        queue_reason: result.queue_reason,
-        elapsed: current?.elapsed ?? null,
-        time_left: current?.time_left ?? null,
-        node: current?.node ?? null,
-      }));
-      setLastRead({ at: Date.now(), ok: true });
-      setConfirmCancel(false);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const open = async () => {
-    setOpening(true);
-    setError("");
-    try {
-      const imported = await openPredictions(profileId, planId);
-      setOpened(`Opened the viewer on run ${imported.run_id}.`);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setOpening(false);
-    }
+  const cancelled = (result: JobCancelResult) => {
+    setStatus((current) => ({
+      job_id: result.job_id,
+      plan_id: planId,
+      job_name: current?.job_name ?? "",
+      state: result.state,
+      queue_reason: result.queue_reason,
+      elapsed: current?.elapsed ?? null,
+      time_left: current?.time_left ?? null,
+      node: current?.node ?? null,
+    }));
+    setLastRead({ at: Date.now(), ok: true });
+    focusPanel();
+    setCancelling(null);
   };
 
   const state = status?.state ?? initialOutcome.state;
@@ -361,7 +346,7 @@ export default function JobWatch({
   const scoring = scoringSummary({ evaluate, state, exitCode: status?.exit_code, record: evaluation });
 
   return (
-    <div ref={panelRef} style={panel} aria-label="Job watch">
+    <div ref={panelRef} style={panel} role="group" aria-label="Job watch" tabIndex={-1}>
       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
         <strong>Job {initialOutcome.job_id}</strong>
         <span>{label}</span>
@@ -386,24 +371,18 @@ export default function JobWatch({
           Tail stderr (50 lines)
         </button>
         {active ? (
-          <label style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}>
-            <input
-              type="checkbox"
-              checked={confirmCancel}
-              onChange={(event) => setConfirmCancel(event.target.checked)}
-              disabled={busy !== null}
-            />
-            I want to cancel this job
-          </label>
-        ) : null}
-        {active ? (
           <button
             type="button"
             style={{ ...button, borderColor: "rgba(248, 81, 73, 0.6)" }}
-            disabled={busy !== null || !confirmCancel}
-            onClick={() => void cancel()}
+            disabled={busy !== null}
+            onClick={(event) => {
+              // Some webviews do not focus a button on a mouse click; the dialog gives the focus back to it.
+              event.currentTarget.focus();
+              setError("");
+              setCancelling({ profileId, serverName, planId, jobId: initialOutcome.job_id });
+            }}
           >
-            {busy === "cancel" ? "Cancelling…" : "Cancel job"}
+            Cancel job…
           </button>
         ) : null}
       </div>
@@ -493,8 +472,18 @@ export default function JobWatch({
             </div>
           )}
           <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
-            <button type="button" style={button} disabled={opening} onClick={() => void open()}>
-              {opening ? "Opening…" : "Open predictions"}
+            {/* Not disabled while it works: the confirmation gives the focus back to it. */}
+            <button
+              type="button"
+              style={button}
+              aria-busy={predictions.busy}
+              onClick={(event) => {
+                event.currentTarget.focus();
+                setError("");
+                void predictions.open({ profileId, serverName, planId });
+              }}
+            >
+              {predictions.busy ? "Opening…" : "Open predictions"}
             </button>
             {opened ? <span style={{ opacity: 0.85 }}>{opened}</span> : null}
           </div>
@@ -511,6 +500,10 @@ export default function JobWatch({
           ) : null}
         </div>
       ) : null}
+      {cancelling ? (
+        <CancelJobDialog job={cancelling} state={label} onCancelled={cancelled} onClose={() => setCancelling(null)} />
+      ) : null}
+      {predictions.dialog}
     </div>
   );
 }

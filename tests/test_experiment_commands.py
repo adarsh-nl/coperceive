@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive experiment plan|submit|status|fetch``.
+"""``coperceive experiment plan|submit|status|cancel|fetch``.
 
 Every scheduler command here is a fake on ``PATH`` that records how it was called; no test
 reaches a real scheduler. The experiments, scenes and runs are synthetic.
@@ -29,9 +29,12 @@ from coperceive.evaluation.scoring import config_sha256
 from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
 from coperceive.models.batch import RunOptions, run_batch
 from coperceive.models.experiment_commands import (
+    ExperimentError,
+    confirmed,
     copy_small_files,
     load_experiment,
     model_run_argv,
+    scheduler_command,
 )
 from coperceive.models.protocol import PROTOCOL, Configured, ProtocolError, decode, encode
 from coperceive.models.spec import load_manifest
@@ -93,10 +96,13 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Site:
         f'#!/bin/bash\n{record}[ -z "$FAKE_SQUEUE_FAIL" ] || exit 1\nprintf "%s" "$FAKE_SQUEUE"\n',
     )
     _executable(fake_bin / "sacct", f'#!/bin/bash\n{record}printf "%s" "$FAKE_SACCT"\n')
+    denied = '[ -z "$FAKE_SCANCEL_FAIL" ] || { echo "access denied" >&2; exit 1; }\n'
+    _executable(fake_bin / "scancel", f"#!/bin/bash\n{record}{denied}")
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("FAKE_SQUEUE", "")
     monkeypatch.setenv("FAKE_SACCT", "")
     monkeypatch.delenv("FAKE_SQUEUE_FAIL", raising=False)
+    monkeypatch.delenv("FAKE_SCANCEL_FAIL", raising=False)
     out, logs, results = tmp_path / "out", tmp_path / "logs", tmp_path / "results"
     return Site(tmp_path, scenes, out, logs, results, fake_bin)
 
@@ -858,6 +864,179 @@ def test_the_adapter_reports_a_scheduler_that_cannot_answer() -> None:
     adapter = SlurmAdapter(answers)
     assert adapter.job_state("7") == (JobState.FAILED, "TIMEOUT")
     assert adapter.status("7") is JobState.FAILED
+
+
+# -- cancel ----------------------------------------------------------------------------------
+
+
+def _submitted(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, squeue: str
+) -> list[str]:
+    """Submit run r1, whose job the queue then lists as ``squeue``; the words that cancel it."""
+    main(_plan_argv(site, _write(site, _experiment()), "--yes", command="submit"))
+    capsys.readouterr()
+    monkeypatch.setenv("FAKE_SQUEUE", squeue)
+    return ["experiment", "cancel", "r1", "--out", str(site.out)]
+
+
+def _cancelled(site: Site) -> list[list[str]]:
+    return [call for call in _calls(site) if call[0] == "scancel"]
+
+
+@pytest.mark.parametrize(("word", "state"), [("PENDING", "pending"), ("RUNNING", "running")])
+def test_a_yes_on_the_terminal_cancels_with_exactly_the_command_it_showed(
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    word: str,
+    state: str,
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, f"{word}\n")
+    monkeypatch.setattr("sys.stdin", _Terminal("y\n"))
+    main(argv)
+    captured = capsys.readouterr()
+    shown = next(
+        line.removeprefix("The job is cancelled with: ")
+        for line in captured.err.splitlines()
+        if line.startswith("The job is cancelled with: ")
+    )
+    assert shown == f"scancel {JOB_ID}"
+    assert "Cancel it? [y/N]" in captured.err and "ubmit" not in captured.err
+    assert _cancelled(site) == [shlex.split(shown)]
+    # The state is read before the question, and the record stays for status and fetch.
+    assert [call[0] for call in _calls(site)] == ["sbatch", "squeue", "scancel"]
+    assert captured.out.startswith(f"job {JOB_ID} of run r1 is {state} (Slurm: {word})\n")
+    assert f"asked Slurm to cancel job {JOB_ID} with: {shown}\n" in captured.out
+    assert (site.out / ".slurm" / "r1.submission.json").is_file()
+
+
+@pytest.mark.parametrize("answer", ["\n", "n\n", "no\n", "", "yes please\n"])
+def test_anything_but_yes_cancels_nothing(
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, "RUNNING\n")
+    monkeypatch.setattr("sys.stdin", _Terminal(answer))
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "Cancel it? [y/N]" in error and "Nothing was cancelled." in error
+    assert _cancelled(site) == []
+
+
+def test_cancel_without_a_terminal_needs_yes_and_then_runs_scancel_once(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, "RUNNING\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "Nothing was cancelled" in error and "--yes" in error
+    assert f"scancel {JOB_ID}" in error
+    assert _cancelled(site) == []
+    main([*argv, "--yes"])
+    assert f"with: scancel {JOB_ID}\n" in capsys.readouterr().out
+    assert _cancelled(site) == [["scancel", JOB_ID]]
+
+
+@pytest.mark.parametrize(
+    ("squeue", "sacct", "expected"),
+    [
+        ("", "COMPLETED\n", "is completed (Slurm: COMPLETED), so there is nothing to cancel"),
+        ("", "TIMEOUT\n", "is failed (Slurm: TIMEOUT), so there is nothing to cancel"),
+        ("", "CANCELLED by 1000\n", "is cancelled (Slurm: CANCELLED), so there is nothing"),
+        ("", "", "is unknown (Slurm has no record of the job), and only a pending or running"),
+        ("REVOKED\n", "", "is unknown (Slurm: REVOKED), and only a pending or running"),
+    ],
+)
+def test_cancel_refuses_a_job_that_is_not_waiting_or_running(
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    squeue: str,
+    sacct: str,
+    expected: str,
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, squeue)
+    monkeypatch.setenv("FAKE_SACCT", sacct)
+    with pytest.raises(SystemExit) as stopped:
+        main([*argv, "--yes"])
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert f"Nothing was cancelled: job {JOB_ID} of run r1 {expected}" in error
+    assert _cancelled(site) == []
+
+
+def test_cancel_refuses_a_run_without_a_submission_of_its_own(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run nobody submitted here, a grid and a cell of it: Slurm is not even asked."""
+    site.out.mkdir()
+    (site.out / "g1.grid.json").write_text("{}", encoding="utf-8")
+    for run_id, expected in (
+        ("r1", "No submission of run r1"),
+        ("g1", "Nothing was cancelled: g1 belongs to the grid g1"),
+        ("g1-0123456789ab", "Nothing was cancelled: g1-0123456789ab belongs to the grid g1"),
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            main(["experiment", "cancel", run_id, "--out", str(site.out), "--yes"])
+        assert stopped.value.code == 1
+        assert expected in capsys.readouterr().err
+    assert _calls(site) == []
+
+
+def test_a_submission_still_asks_in_its_own_words(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``confirmed`` asks for a submission unless its caller words it otherwise."""
+    monkeypatch.setattr("sys.stdin", _Terminal("y\n"))
+    assert confirmed("sbatch a", False)
+    assert capsys.readouterr().err == "The job is submitted with: sbatch a\nSubmit it? [y/N] "
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    with pytest.raises(ExperimentError) as refused:
+        confirmed("sbatch a", False)
+    assert str(refused.value) == (
+        "Nothing was submitted. This command asks before it submits and this is not a "
+        "terminal: read the job script above, then run the command again with --yes."
+    )
+
+
+def test_cancel_says_when_slurm_refuses_it(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, "RUNNING\n")
+    monkeypatch.setenv("FAKE_SCANCEL_FAIL", "1")
+    with pytest.raises(SystemExit) as stopped:
+        main([*argv, "--yes"])
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    assert f"did not confirm that job {JOB_ID} is cancelled" in captured.err
+    assert "access denied" in captured.err and "experiment status r1" in captured.err
+    assert "asked Slurm" not in captured.out
+    assert _cancelled(site) == [["scancel", JOB_ID]]
+
+
+def test_cancel_says_when_slurm_does_not_answer(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv = _submitted(site, capsys, monkeypatch, "RUNNING\n")
+
+    def slow(command: list[str], stdin: str | None = None) -> str:
+        if command[0] == "scancel":
+            raise SchedulerError("scancel did not answer within 60 s; try again later.")
+        return scheduler_command(command, stdin)
+
+    monkeypatch.setattr("coperceive.models.experiment_commands.scheduler_command", slow)
+    with pytest.raises(SystemExit) as stopped:
+        main([*argv, "--yes"])
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "within 60 s; try again later. Look at its state with" in error
 
 
 # -- fetch -----------------------------------------------------------------------------------

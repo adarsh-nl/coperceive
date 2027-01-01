@@ -2,7 +2,7 @@
 
 An experiment file says what to evaluate or, with a `train` block, what to [train](#train): the dataset and scenes, the model and its checkpoint, the evaluation rules and any faults. It holds no paths and no cluster names, so the same file works on any cluster. `coperceive experiment` turns it into one Slurm job, submits it when you say yes, follows it and brings the results back with a run record.
 
-Run these commands on the cluster's login node, where Slurm's `sbatch`, `squeue` and `sacct` are. The job they write is exactly the job `coperceive model run --slurm --evaluate` writes for the same inputs ([Run a model](../models.md#slurm-mode-and-provenance-timings)); the command prints that `model run` command line, so you can compare.
+Run these commands on the cluster's login node, where Slurm's `sbatch`, `squeue`, `sacct` and `scancel` are. The job they write is exactly the job `coperceive model run --slurm --evaluate` writes for the same inputs ([Run a model](../models.md#slurm-mode-and-provenance-timings)); the command prints that `model run` command line, so you can compare.
 
 ## The experiment file
 
@@ -144,7 +144,7 @@ Only `y` or `yes` submits; Enter, anything else or the end of input submits noth
 
 A job that loads environment modules needs the `module` command in the shell that runs it, so submit from a login shell, for example `bash -lc 'coperceive experiment submit ...'`; otherwise the job stops at once with a message that says so ([Run a model, environment modules in the job](../models.md#slurm-mode-and-provenance-timings)).
 
-`submit` always starts a new run. A run id that was submitted before, or that already has a folder under `out`, is refused before anything is written; `--force` is never added. After `sbatch` accepts the job, `submit` prints `job <id>` and writes `<out>/.slurm/<run_id>.submission.json`: the job id, the job name, the script and its sha256, the logs and results folders, and the experiment. `status` and `fetch` read it. It holds paths of this cluster, like the job script beside it; do not share it.
+`submit` always starts a new run. A run id that was submitted before, or that already has a folder under `out`, is refused before anything is written; `--force` is never added. After `sbatch` accepts the job, `submit` prints `job <id>` and writes `<out>/.slurm/<run_id>.submission.json`: the job id, the job name, the script and its sha256, the logs and results folders, and the experiment. `status`, `cancel` and `fetch` read it. It holds paths of this cluster, like the job script beside it; do not share it.
 
 ## Status
 
@@ -155,6 +155,24 @@ coperceive experiment status <run_id> --out /home/<you>/predictions
 prints one line such as `run <run_id>: job 123456 is running (Slurm: RUNNING)`. The state is one of `pending`, `running`, `completed`, `failed`, `cancelled` and `unknown`. `squeue` answers while the job is queued or running; once it has left the queue, Slurm's accounting (`sacct`) answers. Slurm's words map as in the desktop app: for example a job that is starting (`CONFIGURING`) or held (`SUSPENDED`) is pending, one that is ending (`COMPLETING`) is running, and `TIMEOUT`, `OUT_OF_MEMORY` and `PREEMPTED` are failed. A word outside that mapping, or a job neither of them knows, is `unknown`, with Slurm's own word when it gave one; the state is never guessed. `--out` (and `fetch`'s `--to`) expand a leading `~`, as `--bind` does.
 
 Some clusters keep no job accounting. There `sacct` fails once `squeue` has forgotten the job, and `status` and `fetch` stop with a message that the state is not known: look at the job's log and its results folder, and ask again later. `fetch` cannot copy such a run, because it cannot tell that the job has ended.
+
+## Cancel
+
+```bash
+coperceive experiment cancel <run_id> --out /home/<you>/predictions
+```
+
+reads the job's state as `status` does. A job that has ended, or whose state is unknown, is refused with that state. For a pending or running job it shows the command it will run and asks:
+
+```text
+job 123456 of run <run_id> is running (Slurm: RUNNING)
+The job is cancelled with: scancel 123456
+Cancel it? [y/N]
+```
+
+Only `y` or `yes` cancels; Enter, anything else or the end of input cancels nothing. Where there is no terminal, `cancel` refuses unless you pass `--yes`. Slurm may need a moment to end the job: `status` shows when it has, and `fetch` then copies what the job brought home, if anything. The run id stays taken, so submit again under a new one. A training that is cancelled keeps its finished epochs ([At the time limit or after a cancel](train-a-model.md#at-the-time-limit-or-after-a-cancel)).
+
+`cancel` finds the job in the submission record that `submit`, or `train --submit`, wrote. Two kinds of run have no such record and are refused: a grid, whose cells are tasks of one job array, and an evaluation the desktop app submitted (a training from the app has one). For a grid, `grid-status` names the job number, and `scancel <job id>` cancels every cell. For an evaluation from the app, choose **Cancel job…** in the app, or run `scancel <job id>` yourself: it is the command the app shows.
 
 ## Fetch
 

@@ -2,10 +2,8 @@
 /** Remote HPC 6/6: the run history with cancel, re-run, run again from a capsule and open predictions. */
 import { useEffect, useRef, useState } from "react";
 import {
-  cancelRunJob,
   listRunHistory,
   listServerProfiles,
-  openPredictions,
   previewSubmission,
   submitRunPlan,
 } from "./local";
@@ -28,7 +26,10 @@ import BundlePanel from "./BundlePanel";
 import CapsulePanel from "./CapsulePanel";
 import CapsuleRerunPanel from "./CapsuleRerunPanel";
 import { samePlanBlocker, samePlanOptions } from "./capsuleRerun";
+import { CancelJobDialog, type JobToCancel } from "./CancelJobDialog";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
+import { useFocusAfterDialog } from "./components/useFocusAfterDialog";
+import { useOpenPredictions } from "./useOpenPredictions";
 import { JobSpecDetails } from "./JobSpecDetails";
 import { openBundleViewer, pickBundleFile } from "./local";
 import {
@@ -106,8 +107,19 @@ export default function RunHistory() {
   const [entries, setEntries] = useState<RunHistoryEntry[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  // The job the cancel dialog asks about, and the last one that was cancelled.
+  const [cancelling, setCancelling] = useState<(JobToCancel & { state: string }) | null>(null);
+  const [cancelledJob, setCancelledJob] = useState<string | null>(null);
+  const cancelledRef = useRef<HTMLParagraphElement>(null);
   const [opened, setOpened] = useState("");
+  const predictions = useOpenPredictions({
+    onOpened: (imported) => setOpened(`Opened the viewer on run ${imported.run_id}.`),
+    onError: setError,
+  });
+  const focusOutcome = useFocusAfterDialog(
+    cancelling !== null || predictions.dialog !== null,
+    () => cancelledRef.current ?? document.querySelector<HTMLElement>('[role="grid"][aria-label="Runs"]'),
+  );
   const [bundleOpen, setBundleOpen] = useState(false);
   const [openedBundle, setOpenedBundle] = useState("");
   const [bundleError, setBundleError] = useState("");
@@ -171,24 +183,30 @@ export default function RunHistory() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId]);
 
-  const cancel = async (entry: RunHistoryEntry) => {
-    setBusy(entry.job_id);
+  const beginCancel = (entry: RunHistoryEntry) => {
     setError("");
-    try {
-      await cancelRunJob(profileId, entry.plan_id, entry.job_id, true);
-      setConfirmCancel(null);
-      await load();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
-    }
+    setCancelledJob(null);
+    setCancelling({
+      profileId,
+      serverName,
+      planId: entry.plan_id,
+      jobId: entry.job_id,
+      state: historyStateLabel(entry),
+    });
+  };
+
+  // The job is cancelled whatever the reload says, so the reload is not waited for.
+  const cancelled = (jobId: string) => {
+    setCancelledJob(jobId);
+    focusOutcome();
+    setCancelling(null);
+    void load();
   };
 
   // Re-run with same plan: the saved plan's script, rendered with the time limit the job
   // had, is shown in the shared confirmation dialog; only its confirm button submits.
   const beginRerun = async (entry: RunHistoryEntry) => {
-    if (busy !== null) return;
+    if (busy !== null || predictions.busy) return;
     setBusy(entry.job_id);
     setError("");
     try {
@@ -228,18 +246,10 @@ export default function RunHistory() {
     }
   };
 
-  const open = async (entry: RunHistoryEntry) => {
-    setBusy(entry.job_id);
+  const open = (entry: RunHistoryEntry) => {
     setError("");
     setOpened("");
-    try {
-      const imported = await openPredictions(profileId, entry.plan_id);
-      setOpened(`Opened the viewer on run ${imported.run_id}.`);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
-    }
+    void predictions.open({ profileId, serverName, planId: entry.plan_id });
   };
 
   const source = testRepro ? [TEST_REPRO_ENTRY, ...(entries ?? [])] : (entries ?? []);
@@ -254,7 +264,7 @@ export default function RunHistory() {
       : undefined,
     navCount: running > 0 ? `${running} running` : undefined,
     actions: (
-      <button type="button" className="c-header-action" disabled={busy !== null || !profileId} onClick={() => void load()}>
+      <button type="button" className="c-header-action" disabled={busy !== null || predictions.busy || !profileId} onClick={() => void load()}>
         {busy === "load" ? "Refreshing…" : "Refresh"}
       </button>
     ),
@@ -329,7 +339,17 @@ export default function RunHistory() {
       <InspectorSection>
         {selected.plan_available && (selected.state === "completed" || selected.state === "failed") ? (
           <>
-            <button type="button" className="c-primary-wide is-blue" disabled={busy !== null} onClick={() => void open(selected)}>
+            {/* Not disabled while it works: the confirmation gives the focus back to it. */}
+            <button
+              type="button"
+              className="c-primary-wide is-blue"
+              disabled={busy !== null}
+              aria-busy={predictions.busy}
+              onClick={(event) => {
+                event.currentTarget.focus();
+                open(selected);
+              }}
+            >
               Open predictions
             </button>
           </>
@@ -349,24 +369,22 @@ export default function RunHistory() {
         ) : (
           <span className="c-step-note">The saved plan is no longer on the server, so this run cannot be repeated.</span>
         )}
-        <button type="button" className="c-secondary" disabled={busy !== null} onClick={() => setBundleOpen(true)}>
+        <button type="button" className="c-secondary" disabled={busy !== null || predictions.busy} onClick={() => setBundleOpen(true)}>
           Export bundle…
         </button>
         {selected.active ? (
-          confirmCancel === selected.job_id ? (
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button type="button" className="c-secondary is-danger" disabled={busy !== null} onClick={() => void cancel(selected)}>
-                Confirm cancel
-              </button>
-              <button type="button" className="c-secondary" onClick={() => setConfirmCancel(null)}>
-                Keep
-              </button>
-            </div>
-          ) : (
-            <button type="button" className="c-secondary is-danger" onClick={() => setConfirmCancel(selected.job_id)}>
-              Cancel job
-            </button>
-          )
+          // A reload of the list does not hold it back; a question another button is about to ask does.
+          <button
+            type="button"
+            className="c-secondary is-danger"
+            disabled={predictions.busy || (busy !== null && busy !== "load")}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              beginCancel(selected);
+            }}
+          >
+            Cancel job…
+          </button>
         ) : null}
       </InspectorSection>
       {bundleOpen && selected ? (
@@ -443,7 +461,10 @@ export default function RunHistory() {
             aria-label="Server profile"
             className="c-select"
             value={profileId}
-            onChange={(event) => setProfileId(event.target.value)}
+            onChange={(event) => {
+              setCancelledJob(null);
+              setProfileId(event.target.value);
+            }}
           >
             {profiles.map((entry) => (
               <option key={entry.id} value={entry.id}>
@@ -496,6 +517,11 @@ export default function RunHistory() {
       {openedBundle ? (
         <p role="status" className="c-page-note" style={{ color: "var(--ok)" }}>{openedBundle}</p>
       ) : null}
+      {cancelledJob ? (
+        <p ref={cancelledRef} role="status" tabIndex={-1} className="c-page-note" style={{ color: "var(--ok)" }}>
+          Job {cancelledJob} was cancelled.
+        </p>
+      ) : null}
       {opened ? (
         <p role="status" className="c-page-note" style={{ color: "var(--ok)" }}>
           {opened}
@@ -517,6 +543,16 @@ export default function RunHistory() {
           empty="No submitted runs in the last 30 days for this server."
         />
       )}
+      {/* Here and not in the inspector: a reload can select another run while the dialog is open. */}
+      {cancelling ? (
+        <CancelJobDialog
+          job={cancelling}
+          state={cancelling.state}
+          onCancelled={(result) => cancelled(result.job_id)}
+          onClose={() => setCancelling(null)}
+        />
+      ) : null}
+      {predictions.dialog}
     </PageLayout>
   );
 }

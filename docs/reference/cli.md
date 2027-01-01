@@ -1250,7 +1250,8 @@ options:
 ## `coperceive experiment`
 
 ```text
-usage: coperceive experiment [-h] {plan,submit,status,fetch,grid,grid-status,grid-scores,train} ...
+usage: coperceive experiment [-h]
+       {plan,submit,status,cancel,fetch,grid,grid-status,grid-scores,train} ...
 
 An experiment file is the experiment block of a reproducibility capsule (repro card version 2):
 dataset, scenes, model, checkpoint, evaluation and faults, with no paths. These commands run it as
@@ -1259,10 +1260,11 @@ experiment with a train block is planned by 'train', as 'coperceive model train 
 plan it.
 
 positional arguments:
-  {plan,submit,status,fetch,grid,grid-status,grid-scores,train}
+  {plan,submit,status,cancel,fetch,grid,grid-status,grid-scores,train}
     plan                Write and print the job script of an experiment; submit nothing.
     submit              Plan an experiment as 'plan' does, then submit it after a confirmation.
     status              The scheduler state of a submitted run's job.
+    cancel              Cancel a submitted run's job after a confirmation.
     fetch               Copy a finished run's small files and write its run record.
     grid                Write a grid of experiments as one Slurm job array; submit only with
                         --submit.
@@ -1318,7 +1320,7 @@ usage: coperceive experiment submit [-h] [--bind NAME=PATH] [--run-id RUN_ID] [-
 Plans the experiment as 'experiment plan' does, shows the sbatch command, and submits only after a
 yes: a question on a terminal (the answer defaults to no), --yes elsewhere. It always starts a new
 run: a run id that was submitted or has a run folder under the out binding is refused, and --force
-is never added. Writes <out>/.slurm/<run_id>.submission.json, which status and fetch read.
+is never added. Writes <out>/.slurm/<run_id>.submission.json, which status, cancel and fetch read.
 
 positional arguments:
   FILE                  The experiment file (JSON).
@@ -1358,6 +1360,27 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
   --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
+```
+
+## `coperceive experiment cancel`
+
+```text
+usage: coperceive experiment cancel [-h] --out PATH [--yes] RUN_ID
+
+Reads the job's state as 'experiment status' does and refuses a job that is not pending or
+running. Shows the scancel command and runs it only after a yes: a question on a terminal (the
+answer defaults to no), --yes elsewhere. It cancels the job of one run or training that
+'experiment submit' or 'experiment train --submit' started. A grid, which is one job array, and an
+evaluation that the desktop app submitted have no such record and are refused: cancel them with
+scancel and the job's number.
+
+positional arguments:
+  RUN_ID      The run id that submit printed.
+
+options:
+  -h, --help  show this help message and exit
+  --out PATH  The out binding the run was submitted with (a leading ~ is expanded).
+  --yes  Cancel without asking, for scripts and other places without a terminal.
 ```
 
 ## `coperceive experiment fetch`
@@ -1484,8 +1507,8 @@ An experiment with a train block (the epochs, the seed, a resume) is planned as 
 train --slurm' would plan it: the command checks the experiment and the bound paths, prints the
 equivalent 'model train' command line, then writes and prints exactly the job script that command
 writes. With --submit it then submits the script after a confirmation and writes
-<out>/.slurm/<run_id>.submission.json, which experiment status and fetch read. A run id that was
-submitted is refused; with --submit, so is one whose run folder exists.
+<out>/.slurm/<run_id>.submission.json, which experiment status, cancel and fetch read. A run id
+that was submitted is refused; with --submit, so is one whose run folder exists.
 
 positional arguments:
   FILE                  The experiment file (JSON), or the experiment itself as JSON text (it

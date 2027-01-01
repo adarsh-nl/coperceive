@@ -1445,16 +1445,25 @@ export async function jobWatchLogs(
   throw new Error("Reading a job log is only available in the desktop app.");
 }
 
-/** Cancels a pending/running job after the user confirmed it. */
+/** The command that cancels this job, as the app would run it. Asking contacts no server. */
+export async function cancelRunJobCommand(jobId: string): Promise<string> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string>("cancel_run_job_command", { jobId });
+  }
+  throw new Error("Cancelling a run is only available in the desktop app.");
+}
+
+/** Cancels a pending/running job with the command the user confirmed; any other text is refused. */
 export async function cancelRunJob(
   profileId: string,
   planId: string,
   jobId: string,
-  confirmed: boolean,
+  command: string,
 ): Promise<JobCancelResult> {
   if (isTauriEnvironment()) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke<JobCancelResult>("cancel_run_job", { profileId, planId, jobId, confirmed });
+    return await invoke<JobCancelResult>("cancel_run_job", { profileId, planId, jobId, command });
   }
   throw new Error("Cancelling a run is only available in the desktop app.");
 }
@@ -1491,14 +1500,30 @@ export async function runEvaluation(profileId: string, planId: string): Promise<
   throw new Error("The scoring record is only available in the desktop app.");
 }
 
-/** Imports the run's predictions and opens the viewer on the stored run. */
+/**
+ * The import that opening this run's predictions runs on the server, or null for a built-in
+ * run, whose predictions are only read. Asking reads small files there and changes nothing.
+ */
+export async function openPredictionsCommand(profileId: string, planId: string): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("open_predictions_command", { profileId, planId });
+  }
+  throw new Error("Opening predictions is only available in the desktop app.");
+}
+
+/**
+ * Opens the viewer on the run's predictions. `command` is the import the user confirmed, for
+ * a run that needs one; such a run is refused without exactly that text.
+ */
 export async function openPredictions(
   profileId: string,
   planId: string,
+  command: string | null,
 ): Promise<ImportedPredictions> {
   if (isTauriEnvironment()) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke<ImportedPredictions>("open_predictions", { profileId, planId });
+    return await invoke<ImportedPredictions>("open_predictions", { profileId, planId, command });
   }
   throw new Error("Opening predictions is only available in the desktop app.");
 }

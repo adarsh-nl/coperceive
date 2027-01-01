@@ -340,7 +340,9 @@ pub fn hpc_share_probe_request() -> Option<(std::path::PathBuf, std::path::PathB
 /// `{"server": <ServerEntry fixture path>, "steps": [{"command": "dataset_detect",
 /// "args": {...}}, ...]}`, save the server, call the real Tauri dataset commands
 /// (and `open_predictions`) in order with the UI's camelCase arguments, and write
-/// every response or error for `scripts/desktop/e2e_cluster_datasets_app.sh`.
+/// every response or error for `scripts/desktop/e2e_cluster_datasets_app.sh`. A
+/// `dataset_previews` step with `remove: true`, and `open_predictions` of a run that is
+/// imported first, ask for the command and confirm it, as the UI does after its dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatasetFlowProbe {
     pub request: std::path::PathBuf,

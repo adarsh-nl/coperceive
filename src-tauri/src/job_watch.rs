@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Remote HPC 5/6: watch a submitted run (state, bounded logs, cancel).
 //!
-//! Everything here is read-only except `cancel`, which requires an explicit
-//! confirmation and only acts on a job whose name this app generated from the
+//! Everything here is read-only except `cancel`, which requires the command the
+//! user confirmed and only acts on a job whose name this app generated from the
 //! saved plan (`coperceive-run-<plan-id>`). Job ids and log paths are validated
 //! before they reach a shell; log paths must stay under their folder: the CLI's log
 //! folder for a built-in model's run (`RunPlan::logs_dir`), the profile's `results_root`
@@ -589,19 +589,29 @@ pub fn tail_log(
     })
 }
 
-/// Cancels a run this app submitted, after an explicit confirmation. A finished
-/// job is refused instead of being sent to `scancel`.
+/// The command that cancels a job, as the confirmation dialog shows it and the app runs it.
+/// Contacts nothing.
+pub fn cancel_command(job_id: &str) -> Result<String, String> {
+    validate_job_id(job_id)?;
+    Ok(format!("scancel {job_id}"))
+}
+
+/// Cancels a run this app submitted; `confirmed` is the command the user confirmed
+/// ([`cancel_command`]), and any other text is refused before the server is asked anything.
+/// A finished job is refused instead of being sent to `scancel`.
 pub fn cancel_job(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
     plan_id: &str,
     job_id: &str,
-    confirmed: bool,
+    confirmed: &str,
 ) -> Result<JobCancelResult, String> {
-    if !confirmed {
-        return Err(
-            "Tick the confirmation before cancelling the job. Nothing was cancelled.".to_string(),
-        );
+    let command = cancel_command(job_id)?;
+    if confirmed != command {
+        return Err(format!(
+            "The command that cancels job {job_id} was not confirmed. Nothing was cancelled. \
+             Open the confirmation dialog again and confirm the command it shows."
+        ));
     }
     let status = watch_status(runner, profile, plan_id, job_id)?;
     if !is_active(status.state) {
@@ -610,7 +620,6 @@ pub fn cancel_job(
             status.state
         ));
     }
-    let command = format!("scancel {job_id}");
     let result = runner
         .run(&command, CANCEL_TIMEOUT, None)
         .map_err(|error| format!("Could not cancel the job: {error}"))?;
@@ -998,7 +1007,7 @@ mod tests {
                 "sacct -j 424242",
                 &format!("{} COMPLETED 04:00:00 04:00:00\n", expected_name()),
             );
-        let error = cancel_job(&runner, &profile(), plan_id(), "424242", true)
+        let error = cancel_job(&runner, &profile(), plan_id(), "424242", "scancel 424242")
             .expect_err("finished");
         assert!(error.contains("nothing to cancel"), "{error}");
         assert!(!runner
@@ -1015,18 +1024,19 @@ mod tests {
             "squeue -h -j 424242",
             &format!("{}|RUNNING|None|00:01:00|03:59:00|node1\n", expected_name()),
         );
-        let error = cancel_job(&runner, &profile(), plan_id(), "424242", false)
-            .expect_err("unconfirmed");
-        assert!(error.contains("confirmation"), "{error}");
-        assert!(!runner
-            .calls()
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(command, _)| command.contains("scancel")));
+        // Nothing confirmed, another job's command, or a text that only looks the same: the
+        // server is not even asked for the job's state.
+        for other in ["", "scancel 424243", "scancel 424242 ", "scancel -u me 424242"] {
+            let error = cancel_job(&runner, &profile(), plan_id(), "424242", other)
+                .expect_err("unconfirmed");
+            assert!(error.contains("confirmation"), "{error}");
+            assert!(error.contains("Nothing was cancelled"), "{error}");
+        }
+        assert!(runner.calls().lock().unwrap().is_empty());
 
         let runner = runner.with("scancel 424242", "");
-        let result = cancel_job(&runner, &profile(), plan_id(), "424242", true).expect("cancel");
+        let shown = cancel_command("424242").expect("command");
+        let result = cancel_job(&runner, &profile(), plan_id(), "424242", &shown).expect("cancel");
         assert_eq!(result.state, JobState::Cancelled);
         let calls = runner.calls();
         let calls = calls.lock().unwrap();
@@ -1037,6 +1047,33 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// `coperceive experiment cancel` is held to the same texts and the same refused ids
+    /// (tests/test_cluster_actions_parity.py).
+    #[test]
+    fn the_cancel_command_is_the_command_lines() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/plan_parity/cluster_actions.json"
+        )))
+        .expect("cluster_actions.json");
+        let commands = fixture["cancel"].as_object().expect("cancel");
+        assert!(!commands.is_empty());
+        for (job_id, command) in commands {
+            assert_eq!(cancel_command(job_id).as_deref(), Ok(command.as_str().unwrap()));
+        }
+        let refused = fixture["refused_job_ids"].as_array().expect("refused_job_ids");
+        assert!(refused.len() >= 6);
+        let runner = FakeRunner::default();
+        for job_id in refused {
+            let job_id = job_id.as_str().unwrap();
+            let error = cancel_command(job_id).expect_err(job_id);
+            assert!(error.contains("not a Slurm job id"), "{error}");
+            let confirmed = format!("scancel {job_id}");
+            assert!(cancel_job(&runner, &profile(), plan_id(), job_id, &confirmed).is_err());
+        }
+        assert!(runner.calls().lock().unwrap().is_empty());
     }
 
     const ARRAY_VECTORS: &str = include_str!(concat!(

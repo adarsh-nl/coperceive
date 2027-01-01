@@ -461,7 +461,7 @@ pub fn submit_prepared(
     confirmed: bool,
 ) -> Result<serde_json::Value, String> {
     if !confirmed {
-        return Err("Tick the confirmation before submitting the dataset preparation. Nothing was submitted.".to_string());
+        return Err("Confirm the dataset preparation in the dialog before submitting it. Nothing was submitted.".to_string());
     }
     let preview = &pending.preview;
     if preview.preview_hash != preview_hash {

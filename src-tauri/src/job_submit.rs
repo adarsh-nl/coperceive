@@ -1165,7 +1165,7 @@ pub fn submit_listed_plan(
 ) -> Result<JobSubmitOutcome, String> {
     if !confirmed {
         return Err(
-            "Read the full job script and tick the confirmation before submitting. Nothing was \
+            "Confirm the full job script in the confirmation dialog before submitting. Nothing was \
              submitted."
                 .to_string(),
         );
