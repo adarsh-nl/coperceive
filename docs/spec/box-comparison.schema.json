@@ -40,7 +40,7 @@
       }
     },
     "notes": {
-      "description": "Lines a reader must see with the numbers, in this order: for a run that stopped early, the '<run>: partial: N of M scenes' line of eval compare; a note that names every config key on which the two evaluations differ; a warning when they record different evaluation presets; a note when only one of the two runs has outcomes.json, because the distance split is then lopsided.",
+      "description": "Lines a reader must see with the numbers, in this order: for a run that stopped early, the '<run>: partial: N of M scenes' line of eval compare; a note that names every config key on which the two evaluations differ; a warning when they record different evaluation presets; the warnings of eval compare when the scene was prepared again between the two runs, or when only one of them records it; a note when only one of the two runs has outcomes.json, because the distance split is then lopsided.",
       "type": "array",
       "items": {"type": "string", "minLength": 1}
     },

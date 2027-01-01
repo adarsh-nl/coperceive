@@ -134,7 +134,12 @@ same sweep therefore reuses each cell's run directory:
   frames_run: 0`. The model runs for every scene the cache cannot answer. That is every scene
   of a run that a Slurm job made with a checkpoint file, because the job read a copy in its
   scratch folder, and that path is part of what the cache entry was made with.
-  Scenes cached by a version that did not record the agents of a run are computed again once.
+  Scenes cached by a version that did not record the agents of a run, or the scene they were
+  computed from, are computed again once.
+- A sweep with a finished cell whose scene was prepared again since, or whose boxes do not record
+  the scene they were computed from (an earlier version wrote them), is refused without `--force`
+  before any cell runs ([the same run id again](models.md#commands)). With `--score-only` boxes
+  that do not record it are scored, as `coperceive eval run` scores them.
 - A cell whose `run.json` records other agents, another source, other options or another fault
   spec (`model run` wrote it again under the cell's run id) is refused without `--force`, also
   when the cell belongs to a finished job array.
@@ -572,8 +577,10 @@ that wrote the job, as that folder is when the task starts. Nothing checks this.
 #### Scoring as a job
 
 `--score-only` makes the scoring run refuse to start the model: when a cell has no complete run
-under `--out`, the command names the first one and scores nothing. It cannot be combined with
-`--force`. With `--slurm` it does not score here but writes one job that does:
+under `--out`, the command names the first one and scores nothing. It also scores nothing when a
+scene was prepared again after a cell's boxes were computed: leave out `--score-only` and `--slurm`
+and add `--force` to run the model again. `--score-only` cannot be combined with `--force`. With
+`--slurm` it does not score here but writes one job that does:
 
 ```bash
 coperceive robustness sweep sweep.yaml --manifest det.yaml --scenes /data/scenes \

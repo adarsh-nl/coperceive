@@ -60,6 +60,7 @@ from coperceive.evaluation.predictions import (
     check_scene_id,
     read_boxes,
     read_outputs,
+    read_recorded_scene,
     read_run_meta,
     validate_boxes,
     validate_outputs,
@@ -72,6 +73,7 @@ from coperceive.evaluation.union import (
     pair_with,
 )
 from coperceive.model import Annotation, BoxFrame, Scene
+from coperceive.scene_fingerprint import Fingerprint, scene_fingerprint
 from coperceive.se3 import SE3
 from coperceive.store import read_scene
 from coperceive.transform import lookup_pose
@@ -81,6 +83,9 @@ METRICS_FORMAT = "coperceive-eval"
 METRICS_VERSION = 1
 MATCHES_FILE = "matches.parquet"
 METRICS_FILE = "metrics.json"
+# The manifest at the top of an opened result bundle (coperceive.bundle.format.MANIFEST, which
+# is not imported here: that package imports this one).
+BUNDLE_MANIFEST = "bundle.json"
 
 KIND_GT = "gt"
 KIND_PREDICTION = "prediction"
@@ -1097,6 +1102,31 @@ def scene_output_dir(predictions_root: Path, run_id: str, scene_id: str) -> Path
         raise PredictionError(str(error)) from error
 
 
+def _check_preparation(
+    scenes_root: Path, scene: Mapping[str, str], boxes_from: Mapping[str, str] | None
+) -> str | None:
+    """Refuse boxes that were computed from another ``sensors`` digest than the scene has. Returns a
+    warning when only the labels differ, and for the cut scene of a result bundle, which is
+    never the whole scene the model saw. Boxes that do not say are scored without one."""
+    if boxes_from is None or dict(boxes_from) == dict(scene):
+        return None
+    if (scenes_root.resolve().parent / BUNDLE_MANIFEST).is_file():
+        return (
+            "this scene is an excerpt in a result bundle, so it cannot be checked that the boxes "
+            "were computed from it"
+        )
+    if boxes_from["sensors"] != scene["sensors"]:
+        raise EvaluationError(
+            "the boxes belong to another preparation of this scene: its sensor data, poses, "
+            "calibration or manifest entries changed after the model ran. Run the model again "
+            "with --force, or give --root the scenes the run used"
+        )
+    return (
+        "the labels of this scene changed after the boxes were computed; the boxes are scored "
+        "against the labels it has now"
+    )
+
+
 def evaluate_run(
     scenes_root: Path,
     predictions_root: Path,
@@ -1107,6 +1137,7 @@ def evaluate_run(
     created_utc: str,
     preset: Mapping[str, str] | None = None,
     record_preset: bool = False,
+    fingerprint: Fingerprint = scene_fingerprint,
 ) -> RunReport:
     """Evaluate every scene of ``run_id`` that has ``boxes.parquet`` and write its files.
 
@@ -1115,6 +1146,12 @@ def evaluate_run(
     directory, a scene that fails to load, and a validation or evaluation
     failure go into ``errors`` as ``"<scene_id>: <message>"`` and the run goes
     on. Nothing is written for a scene that failed.
+
+    ``scene_preparation`` of every ``metrics.json`` holds the fingerprint of the scene it was
+    scored on and the one the boxes record. Boxes of another preparation of the scene are an
+    error of that scene (:func:`_check_preparation`). ``fingerprint`` is
+    :func:`~coperceive.scene_fingerprint.fingerprint_once` of a caller that scores the same
+    scenes more than once.
 
     With ``record_preset`` every ``metrics.json`` gains ``preset`` beside ``config``: the
     evaluation preset reference ``{"id", "sha256"}`` the config came from, or ``null`` when
@@ -1152,6 +1189,9 @@ def evaluate_run(
                 skipped.append(scene_id)
                 continue
             scene = read_scene(scene_dir)
+            scored_on = fingerprint(scene_dir)
+            boxes_from = read_recorded_scene(predictions_root, run_id, scene_id)
+            preparation = _check_preparation(scenes_root, scored_on, boxes_from)
             boxes = read_boxes(predictions_root, run_id, scene_id)
             validate_boxes(scene, meta, boxes)
             recorded = read_outputs(predictions_root, run_id, scene_id)
@@ -1166,6 +1206,10 @@ def evaluate_run(
                 recorded=recorded,
             )
             result.metrics["run_status"] = "partial" if partial else "complete"
+            result.metrics["scene_preparation"] = {
+                "scored_on": scored_on,
+                "boxes_from": boxes_from,
+            }
             if record_preset or preset is not None:
                 result.metrics["preset"] = None if preset is None else dict(preset)
             if partial:
@@ -1178,7 +1222,8 @@ def evaluate_run(
             errors.append(f"{scene_id}: {error}")
             continue
         evaluated.append(scene_id)
-        warnings.extend(f"{scene_id}: {warning}" for warning in result.warnings)
+        noted = (*result.warnings, *(() if preparation is None else (preparation,)))
+        warnings.extend(f"{scene_id}: {warning}" for warning in noted)
     return RunReport(
         evaluated=tuple(evaluated),
         skipped=tuple(skipped),

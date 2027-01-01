@@ -7,7 +7,8 @@ drone single, vehicle fused). A plugin run holds one. To compare them byte for b
 writes the chosen output's rows, in file order, through ``write_run`` into a run of its own;
 the original is never touched. A scene whose file records that the output was asked for keeps
 that record, and is written even without a matching row: the model found nothing there. Any other
-scene with no matching row is not written. The count of written scenes is printed.
+scene with no matching row is not written. A record of the scene the boxes were computed from is
+kept too. The count of written scenes is printed.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from coperceive.evaluation.predictions import (
     PredictionBox,
     read_boxes,
     read_outputs,
+    read_recorded_scene,
     read_run_meta,
     write_run,
 )
@@ -53,6 +55,7 @@ def filter_run(
     )
     rows: list[PredictionBox] = []
     outputs: dict[str, tuple[tuple[str, str], ...]] = {}
+    computed_from: dict[str, dict[str, str]] = {}
     scenes = 0
     for scene_dir in sorted((src_root / src_run).iterdir()):
         if not (scene_dir / BOXES_FILE).is_file():
@@ -64,10 +67,13 @@ def filter_run(
         ]
         if (agent, source) in (read_outputs(src_root, src_run, scene_dir.name) or ()):
             outputs[scene_dir.name] = ((agent, source),)
+        recorded = read_recorded_scene(src_root, src_run, scene_dir.name)
+        if recorded is not None:
+            computed_from[scene_dir.name] = recorded
         if picked or scene_dir.name in outputs:
             scenes += 1
             rows.extend(picked)
-    write_run(dst_root, dst_run, new_meta, rows, force=force, outputs=outputs)
+    write_run(dst_root, dst_run, new_meta, rows, force=force, outputs=outputs, scenes=computed_from)
     return scenes, len(rows)
 
 

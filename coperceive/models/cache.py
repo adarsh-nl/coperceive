@@ -3,10 +3,10 @@
 
 ``<predictions root>/<run_id>/cache/<plugin>/<model>/<checkpoint_md5>/<scene_id>/`` holds
 ``result.json`` (the child's results for every frame of the scene, the manifest digest,
-the effective options, the child's environment and the inputs the scene used) and the
-artefacts the model declared. A lookup is a hit only when the recorded manifest digest
-and options equal the current ones; an entry that fails to decode is deleted. The entry also
-names the coperceive code that computed it, which no lookup compares.
+the effective options, the scene's fingerprint, the child's environment and the inputs the
+scene used) and the artefacts the model declared. A lookup is a hit only when the recorded
+manifest digest, options and fingerprint equal the current ones; an entry that fails to decode
+is deleted. The entry also names the coperceive code that computed it, which no lookup compares.
 """
 
 from __future__ import annotations
@@ -96,6 +96,9 @@ class SceneCache:
         self.run_dir = run_dir
         self.plugin = plugin
         self.model = model
+        # The scenes whose entry was made with everything asked for, but from another
+        # preparation of the scene, or does not say from which.
+        self.outdated: set[str] = set()
 
     def key_for(self, scene: Scene, environment: Mapping[str, str]) -> CacheKey:
         digest = environment.get("checkpoint_md5")
@@ -126,12 +129,14 @@ class SceneCache:
         environment: Mapping[str, str],
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
     ) -> tuple[TimedResult, ...] | None:
         return self.get(
             self.key_for(scene, environment),
             scene=scene,
             manifest_sha256=manifest_sha256,
             options=options,
+            fingerprint=fingerprint,
         )
 
     def store(
@@ -141,6 +146,7 @@ class SceneCache:
         environment: Mapping[str, str],
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
         inputs: Sequence[InputFile],
         results: Sequence[TimedResult],
         artifacts: Path | None,
@@ -150,6 +156,7 @@ class SceneCache:
             self.key_for(scene, environment),
             manifest_sha256=manifest_sha256,
             options=options,
+            fingerprint=fingerprint,
             environment=environment,
             inputs=inputs,
             results=results,
@@ -174,9 +181,13 @@ class SceneCache:
         scene: Scene | None,
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
     ) -> tuple[TimedResult, ...] | None:
-        """The stored results, or None when absent, stale (digest or options differ) or
-        corrupt (then the entry is deleted)."""
+        """The stored results, or None when absent, stale (digest, options or the scene's
+        fingerprint differ) or corrupt (then the entry is deleted).
+
+        Both parts of the fingerprint count. No plugin is sent the labels, but each is sent the
+        scene's folder, so one that reads them there cannot be told from here."""
         directory = self.path_for(key)
         path = directory / RESULT_FILE
         if not path.is_file():
@@ -189,6 +200,9 @@ class SceneCache:
             if entry.get("manifest_sha256") != manifest_sha256:
                 return None
             if entry.get("options") != dict(options):
+                return None
+            if entry.get("scene") != dict(fingerprint):
+                self.outdated.add(key.scene_id)
                 return None
             frames = entry.get("frames")
             if not isinstance(frames, list):
@@ -222,6 +236,7 @@ class SceneCache:
         *,
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
         environment: Mapping[str, str],
         inputs: Sequence[InputFile],
         results: Sequence[TimedResult],
@@ -235,6 +250,7 @@ class SceneCache:
         payload: dict[str, object] = {
             "manifest_sha256": manifest_sha256,
             "options": dict(options),
+            "scene": dict(fingerprint),
             "environment": dict(environment),
             "inputs": [
                 {"path": f.relative, "size": f.size, "mtime_ns": f.mtime_ns}

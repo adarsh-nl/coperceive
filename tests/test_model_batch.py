@@ -27,6 +27,7 @@ from coperceive.model import AgentType, Scene
 from coperceive.models.batch import RunOptions, run_batch
 from coperceive.models.inputs import build_frame
 from coperceive.models.spec import EgoRule, ModelSpecError, load_manifest, select_model
+from coperceive.scene_fingerprint import scene_fingerprint
 from coperceive.store import write_scene
 from coperceive.viewdata import pose_times
 
@@ -469,7 +470,8 @@ def test_a_fused_run_counts_the_ego_of_every_scene_it_finished(
     assert (total["gt"], total["tp"], total["miss"]) == (2, found, 2 - found)
     assert total["recall"] == found / 2 and total["mAP@0.5 all"] == pytest.approx(found / 2)
     for scene_id, ego in egos.items():
-        assert get_record(out, "r1", scene_id) == {"outputs": [[ego, "fused"]]}
+        prepared = scene_fingerprint(scenes / scene_id)
+        assert get_record(out, "r1", scene_id) == {"outputs": [[ego, "fused"]], "scene": prepared}
 
 
 def test_a_cached_scene_records_the_same_outputs(
@@ -482,7 +484,11 @@ def test_a_cached_scene_records_the_same_outputs(
     _run_manifest(manifest, roots)
     path = out / "r1" / "quiet-1" / "boxes.parquet"
     first = path.read_bytes()
-    assert get_record(out, "r1", "quiet-1") == {"outputs": [["cav-1", "fused"]]}
+    prepared = scene_fingerprint(scenes / "quiet-1")
+    assert get_record(out, "r1", "quiet-1") == {
+        "outputs": [["cav-1", "fused"]],
+        "scene": prepared,
+    }
     _no_child(monkeypatch)
     _run_manifest(manifest, roots, force=True)
     report = _run.last  # type: ignore[attr-defined]
@@ -495,12 +501,13 @@ def test_a_per_agent_run_records_the_agents_with_the_models_input(
 ) -> None:
     """The fixture's uav has a radar and its mast no sensor: a camera and LiDAR model is asked
     for the vehicle. ``--agents`` narrows that down, to nothing for the mast alone."""
-    _, out = _run(roots)
-    assert get_record(out, "r1", "coop") == {"outputs": [["vehicle", "single"]]}
+    scenes, out = _run(roots)
+    scene = scene_fingerprint(scenes / "coop")
+    assert get_record(out, "r1", "coop") == {"outputs": [["vehicle", "single"]], "scene": scene}
     _, out = _run(roots, "r2", agent_ids=("uav", "vehicle"))
-    assert get_record(out, "r2", "coop") == {"outputs": [["vehicle", "single"]]}
+    assert get_record(out, "r2", "coop") == {"outputs": [["vehicle", "single"]], "scene": scene}
     _, out = _run(roots, "r3", agent_ids=("mast",))
-    assert get_record(out, "r3", "coop") == {"outputs": []}
+    assert get_record(out, "r3", "coop") == {"outputs": [], "scene": scene}
 
 
 def test_the_asked_outputs_follow_the_manifest(roots: tuple[Path, Path, Scene]) -> None:

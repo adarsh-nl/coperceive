@@ -55,6 +55,7 @@ from coperceive.evaluation.predictions import (
     RunMeta,
     read_boxes,
     read_outputs,
+    read_recorded_scene,
     read_run_meta,
     validate_boxes,
     validate_outputs,
@@ -385,10 +386,16 @@ def run(args: argparse.Namespace) -> int:
         notes=cast("str | None", args.notes),
     )
     recorded: dict[str, list[tuple[str, str]]] = {}
+    computed_from: dict[str, dict[str, str]] = {}
     if bool(cast(bool, args.append)) and (predictions_root / run_id / "run.json").is_file():
         meta, by_scene, recorded = merge_into_run(
             predictions_root, run_id, meta, by_scene, created, replace=bool(cast(bool, args.force))
         )
+        for scene_id in by_scene:
+            if (predictions_root / run_id / scene_id / "boxes.parquet").is_file():
+                scene_record = read_recorded_scene(predictions_root, run_id, scene_id)
+                if scene_record is not None:
+                    computed_from[scene_id] = scene_record
         args.force = True  # the merged run replaces the files it read
     by_scene = {name: rows for name, rows in by_scene.items() if rows or name in recorded}
 
@@ -412,6 +419,7 @@ def run(args: argparse.Namespace) -> int:
         rows,
         force=bool(cast(bool, args.force)),
         outputs=recorded,
+        scenes=computed_from,
     )
 
     per_category: Counter[str] = Counter(box.category for box in rows)

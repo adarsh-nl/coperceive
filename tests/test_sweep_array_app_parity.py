@@ -26,8 +26,10 @@ import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import pyarrow.parquet as pq
 import pytest
 from coperceive.cli import build_parser, main
+from coperceive.evaluation.predictions import BOX_SCHEMA
 from coperceive.models.slurm import read_array_task_map
 from coperceive.robustness.sweep import load_grid
 
@@ -212,7 +214,7 @@ def test_the_apps_scoring_command_writes_the_job_the_user_would_write(
     for task in read_array_task_map(task_map.decode("utf-8")):
         boxes = out / task.run_id / "coop" / "boxes.parquet"
         boxes.parent.mkdir(parents=True)
-        boxes.write_bytes(b"")
+        pq.write_table(BOX_SCHEMA.empty_table(), boxes)
 
     words: list[str] = SCORES["score_argv"][name]
     assert words[: len(PREFIX)] == PREFIX

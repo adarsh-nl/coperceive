@@ -6,10 +6,10 @@ For every scene of run A: ``boxes.parquet`` byte-identical in B, else the Arrow 
 the rows as a multiset (order ignored), else the maximum centre, size, rotation and score
 delta over rows paired in order. Exit 0 only when every scene of A is byte-identical.
 
-The metadata of the file records which outputs the model was asked for
-(docs/spec/predictions.md). A file from before that record, or from a tool that writes none, never
-has the bytes of one with it: the report then says "same boxes, other file metadata". That still
-counts as different for the exit code.
+The metadata of the file records which outputs the model was asked for and the scene the boxes
+were computed from (docs/spec/predictions.md). A file from before that record, or from a tool that
+writes none, never has the bytes of one with it: the report then says "same boxes, other file
+metadata". That still counts as different for the exit code.
 """
 
 from __future__ import annotations

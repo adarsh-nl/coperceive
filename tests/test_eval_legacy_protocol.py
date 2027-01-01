@@ -101,6 +101,8 @@ def test_legacy_protocol_on_the_demo_gives_v011_numbers(tmp_path: Path) -> None:
     metrics = json.loads(
         (demo.predictions / "demo" / "demo-junction" / "metrics.json").read_text(encoding="utf-8")
     )
+    # v0.2 also names the scene that was scored, which is no number of the protocol.
+    assert metrics.pop("scene_preparation")["boxes_from"] is None
     _assert_same(golden["metrics"], metrics)
     # The report prints the same numbers. Two labels are new in v0.1.2: the protocol line
     # that heads it, and "(BEV)" after every AP column name (spec A.12).
@@ -163,6 +165,8 @@ def test_legacy_protocol_on_a_fused_output_gives_v011_numbers(tmp_path: Path) ->
     metrics = json.loads(
         (root / "predictions" / "synthetic" / "coop" / "metrics.json").read_text(encoding="utf-8")
     )
+    # v0.2 also names the scene that was scored, which is no number of the protocol.
+    assert metrics.pop("scene_preparation")["boxes_from"] is None
     _assert_same(golden["metrics"], metrics)
 
 

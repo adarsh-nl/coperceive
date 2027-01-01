@@ -30,7 +30,7 @@ For boxes and raw points the senders are every other agent of the scene with a p
 
 **Who says what was sent.** `payload.from` is `run.json` when the run has `provenance.transmitted_features` (features) or its `provenance.agents` is one agent (none). Otherwise it is `option`: the `--payload RUN=KIND` of the command. A run that records neither and has no option is refused, and so is an option that contradicts the record. No name is ever read for it.
 
-**The scene must be the one that was scored.** The samples come from the evaluation and the senders of boxes and raw points from the scene, so the two must belong together. Every pose of a receiver must be one of its samples, every scored box and every sender of features must belong to an agent with a pose at that time, and every ground-truth box must be where it was scored. Otherwise the scene was prepared again and the run is refused. An evaluation keeps no fingerprint of its scene, so some changes are not seen: a ground-truth box added after the others, poses that another agent gained, poses it lost at a frame where no box, ground truth or transmitted size of the named runs mentions it, and a sweep with another number of points when the ground truth stays the same. Evaluate again after you prepare a scene again.
+**The scene must be the one that was scored.** The samples come from the evaluation and the senders of boxes and raw points from the scene, so the two must belong together. Every pose of a receiver must be one of its samples, every scored box and every sender of features must belong to an agent with a pose at that time, and every ground-truth box must be where it was scored. Otherwise the scene was prepared again and the run is refused. The evaluations also record the scene ([the recorded scene](predictions.md#the-recorded-scene)). When two runs differ there, or only one records it, the report is made and holds the warning of `eval compare`. The report does not compare that record with the scene as it is now, so some changes after all runs were scored are not seen: a ground-truth box added after the others, poses that another agent gained, poses it lost at a frame where no box, ground truth or transmitted size of the named runs mentions it, and a sweep with another number of points when the ground truth stays the same. Evaluate again after you prepare a scene again.
 
 **Not measured.** When one scored frame has no size, the run has none: `bytes_per_frame` is null and `not_measured` is the reason. The accuracy stays. This is the case for features of a run without transmitted sizes, a scored frame its sizes do not cover, an agent without `single` boxes, a frame in which no agent has a `single` box (nothing says that it was processed), a missing sweep, and the boxes or raw points of a run with a fault spec.
 
@@ -43,8 +43,8 @@ For boxes and raw points the senders are every other agent of the scene with a p
 | `frames`, `scenes` | The number of scored frames, and per scene its id, receivers and frames. They are the same for every run. |
 | `runs` | One object per run, in the order of their ids: below. |
 | `lines` | Lists of run ids that may be joined, each in order of width. Runs in no line must not be joined. |
-| `notes`, `warnings` | Sentences to show with the numbers; `warnings` are the preset warnings of `eval compare`. |
-| `caption` | The caption of the table. It names the protocol, a difference in config or preset, runs with a fault spec or with input noise, and runs without a point. |
+| `notes`, `warnings` | Sentences to show with the numbers; `warnings` are those of `eval compare`, for another evaluation preset and for a scene that was prepared again between the runs. |
+| `caption` | The caption of the table. It names the protocol, a difference in config, preset or preparation of a scene, runs with a fault spec or with input noise, and runs without a point. |
 
 | Key of a run | Meaning |
 | --- | --- |
@@ -72,7 +72,7 @@ Runs of one checkpoint that repeat a width are not joined, and a note names them
 - Fewer than 2 or more than 32 runs, or a run named twice.
 - A run without an evaluation, or whose scored predictions are not those in its `boxes.parquet`: agent, output, time, class, score, and the size, centre and rotation of the box as the evaluation places it.
 - A run whose scene was prepared again after the evaluation (above). All runs are therefore scored on the same frames once their scenes and receivers are the same.
-- Different thresholds or protocols, with the sentences of `eval compare`. As there, another difference between the configs is a note, and another evaluation preset is a warning.
+- Different thresholds or protocols, with the sentences of `eval compare`. As there, another difference between the configs is a note, and another evaluation preset or another preparation of a scene is a warning.
 - Different matching criteria (`iou_bev` and `centre`), also at equal thresholds. `eval compare` only has a note for this; here one axis would show two quantities.
 - Different box classes, scenes, receivers or ground truth.
 - A run whose scenes have different widths or layers, where only some scenes have sizes, or whose `transmitted.json` is missing, changed, a link, or larger than 64 MiB.

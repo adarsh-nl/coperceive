@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.budget_figure import BudgetPlot, BudgetPoint, one_line, shown_name
-from coperceive.evaluation.budget import FEATURES, KIND_LABELS, undrawn
+from coperceive.evaluation.budget import FEATURES, KIND_LABELS, undrawn, warned
 from coperceive.evaluation.config import threshold_key
 from coperceive.evaluation.report import overlap_tag
 
@@ -234,8 +234,7 @@ def budget_plot(document: Mapping[str, object]) -> BudgetPlot | None:
         note += " width alone."
     if not _obj(document["evaluation"])["same_config"]:
         note += " The runs were not all scored with the same config."
-    if document["warnings"]:
-        note += " The runs were not all scored under one evaluation preset."
+    note += "".join(f" {text}" for text in warned(document))
     if left_out:
         note += f" Without a point (see the table): {len(left_out)}."
     return BudgetPlot(tuple(points), lines, ap_label(document, key), note)

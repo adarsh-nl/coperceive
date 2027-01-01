@@ -79,7 +79,15 @@ from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.evaluation.requirements import RequirementResult, contradicted
 from coperceive.evaluation.scoring import discard_record, score_run
 from coperceive.model import Scene
-from coperceive.models.batch import BatchReport, RunOptions, run_batch, select_agents, utc_now
+from coperceive.models.batch import (
+    BatchError,
+    BatchReport,
+    RunOptions,
+    check_stored_scenes,
+    run_batch,
+    select_agents,
+    utc_now,
+)
 from coperceive.models.faults import fault_ego
 from coperceive.models.slurm import (
     ARRAY_LIMIT_MAX,
@@ -117,6 +125,7 @@ from coperceive.robustness.array import (
 )
 from coperceive.robustness.repair import RepairError, RepairSelection, activate
 from coperceive.robustness.spec import CALIBRATION_AXES, PerturbationError, PerturbationSpec
+from coperceive.scene_fingerprint import Fingerprint, fingerprint_once
 from coperceive.store import read_scene
 from coperceive.viewdata import scene_directories
 
@@ -675,8 +684,9 @@ def run_sweep(
     """Run every cell, evaluate it, and write ``<out>/sweep.json``. ``warn`` gets one line
     before the first cell when cells of a recorded job array are about to run here: their
     runs are not complete, or ``options.force`` writes them again."""
+    fingerprint = fingerprint_once()
     if options.score_only:
-        check_scorable(options)
+        check_scorable(options, fingerprint)
     model = _prepare(options)
     _check_no_open_array(options)
     cells = options.grid.cells()
@@ -684,6 +694,8 @@ def run_sweep(
     if warning is not None and warn is not None:
         warn(warning)
     _check_agent_axes(options, model, _scenes_without_points(options), "Nothing was run.")
+    if not options.force and not options.score_only:
+        _check_cell_scenes(options, model, cells, fingerprint, "Nothing was run:")
     options.out.mkdir(parents=True, exist_ok=True)
     created_utc = utc_now()
     results: list[SweepCellResult] = []
@@ -697,13 +709,15 @@ def run_sweep(
             run_id,
             cell_options,
             created_utc=created_utc,
+            fingerprint=fingerprint,
+            unrecorded_ok=options.score_only,
         )
         if report.exit_code != 0:
             raise SweepError(
                 f"cell {cell.index} ({cell.spec.canonical()}) run {run_id} failed: "
                 f"{report.status}: {report.reason}"
             )
-        evaluations, requirements = _evaluate_cell(options, run_id)
+        evaluations, requirements = _evaluate_cell(options, run_id, fingerprint)
         result = SweepCellResult(cell, run_id, report, evaluations, requirements)
         results.append(result)
         if progress is not None:
@@ -765,10 +779,11 @@ def _check_no_open_array(options: SweepOptions) -> None:
         raise SweepError(f"Nothing was scored. {error}") from None
 
 
-def check_scorable(options: SweepOptions) -> int:
+def check_scorable(options: SweepOptions, fingerprint: Fingerprint | None = None) -> int:
     """``--score-only``: refuse unless every cell has a complete run under ``--out``, so that
     scoring never starts the model; returns the number of cells. A cell the recorded array does
-    not know is refused first, with what differs (``_check_recorded_array``)."""
+    not know is refused first, with what differs (``_check_recorded_array``), and one with a
+    scene that was prepared again since is refused last (``_check_cell_scenes``)."""
     if options.force:
         raise SweepError(
             "--score-only and --force cannot be used together: --force runs the model again for "
@@ -789,7 +804,37 @@ def check_scorable(options: SweepOptions) -> int:
             "leave out --score-only and --slurm: the command then runs the model for the "
             "missing cells on the machine it is started on."
         )
+    way_out = (
+        "--score-only never runs the model: leave it out, and --slurm too, and add --force. The "
+        "command then runs the model again on the machine it is started on."
+    )
+    fingerprint = fingerprint or fingerprint_once()
+    _check_cell_scenes(options, model, cells, fingerprint, "Nothing was scored:", way_out)
     return len(cells)
+
+
+def _check_cell_scenes(
+    options: SweepOptions,
+    model: ModelSpec,
+    cells: Sequence[SweepCell],
+    fingerprint: Fingerprint,
+    refusal: str,
+    way_out: str | None = None,
+) -> None:
+    """Refuse the sweep when a finished scene of any cell was prepared again after its boxes
+    were computed: ``run_batch`` makes the same check, but only when the cell's turn comes.
+    ``--score-only`` takes boxes that do not say from what they were computed, as ``eval run``
+    does: it keeps no boxes beside new ones."""
+    directories = _scene_directories(options.scenes, options.scene_ids)
+    scenes = {name: directories[name] for name in _selected(directories, options.scene_ids)}
+    try:
+        for cell in cells:
+            run_dir = options.out / run_id_for(options, model, cell.spec)
+            check_stored_scenes(
+                run_dir, scenes, fingerprint, way_out, unrecorded_ok=options.score_only
+            )
+    except (BatchError, PredictionError) as error:
+        raise SweepError(f"{refusal} {error}") from None
 
 
 def _to_run(
@@ -1281,7 +1326,7 @@ def _run_options(
 
 
 def _evaluate_cell(
-    options: SweepOptions, run_id: str
+    options: SweepOptions, run_id: str, fingerprint: Fingerprint
 ) -> tuple[Mapping[str, EvalResult], tuple[RequirementResult, ...]]:
     out: dict[str, EvalResult] = {}
     requirements: tuple[RequirementResult, ...] = ()
@@ -1298,6 +1343,7 @@ def _evaluate_cell(
                 choice.config,
                 scene_ids=options.scene_ids,
                 created_utc=utc_now(),
+                fingerprint=fingerprint,
             )
         else:
             # As `eval run --preset`: the preset beside the config in every metrics.json,
@@ -1312,6 +1358,7 @@ def _evaluate_cell(
                 created_utc=utc_now(),
                 command="robustness sweep",
                 preset=choice.preset.id,
+                fingerprint=fingerprint,
             )
             report, requirements = scoring.report, scoring.requirements
         if report.errors:

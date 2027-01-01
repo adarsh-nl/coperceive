@@ -22,6 +22,8 @@ Put a model's boxes beside schema 1 scenes, match them to the ground truth, and 
 
     A scene without a box counts as missed objects when the run records whose boxes it lacks, as `coperceive model run` does. An error `the run does not record whose output this scene lacks` comes from a run made by an earlier version or another tool: run the model on that scene again with `--force`. If that gives the same error, the model's ego rule names no agent of the scene; leave the scene out by naming the others with `--scenes`, and say so beside the score. The scene gets no new result. If it was scored before, `eval report` still shows the earlier one, with a note.
 
+    An error `the boxes belong to another preparation of this scene` means that the scene was prepared again with other sensor data, poses, calibration or manifest entries after the model ran: run the model on it again with `--force`, or score against the scenes the run used.
+
 3. Compare two to four run ids with `coperceive eval compare`. The help text says two runs keep the b − a table.
 
 ## Score a model run in one step
@@ -73,6 +75,7 @@ coperceive eval run det-v1 --root /data/demo/scenes --preset coperceive-default-
 - The result records the preset's id and hash beside its config, in `evaluation.json` and in each scene's `metrics.json`, and `eval report` prints them under the protocol line.
 - `eval run` compares what the preset assumes with what `run.json` records and prints one line per assumption: `matches`, `contradicts`, or `not reported` when the run records nothing to compare with (today only the classes and the noise setting can be compared). A contradiction is a `warning:` and the run is still scored; add `--strict-requirements` to stop before scoring instead. `coperceive-default-v1` assumes nothing, so it suits any run; `opencood-style-v1` assumes a test split, the class `vehicle` and no noise, so name it only for a run that meets them.
 - `eval compare` prints a `warning:` when two runs were scored under different evaluation presets, or only one of them under a preset, and says to score both under one. Runs under different protocols or threshold lists are still refused.
+- It also prints a `warning:` when a scene was [prepared again](../eval.md#comparing-runs-of-a-scene-that-was-prepared-again) between the two runs, and names the scenes.
 - `--preset` together with a `--config` or `--protocol` that says something else is an error. The message names both values and says which flag to drop. A config file counts as a whole: a key it does not state takes its default, so a file that repeats only some of a preset's values is refused when the defaults of the others differ from the preset.
 - For rules of your own, keep using `--config`. The result then records no evaluation preset.
 

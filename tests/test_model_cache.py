@@ -28,6 +28,7 @@ from tests.fake_model_plugin import MANIFEST as FAKE
 CREATED = "2026-10-18T12:00:00Z"
 MD5 = "0123456789abcdef0123456789abcdef"
 ENV = {"python": "3.13", "checkpoint_md5": MD5}
+SCENE = {"sensors": "1" * 64, "labels": "2" * 64}
 
 
 def _env() -> dict[str, str]:
@@ -75,6 +76,7 @@ def test_put_get_round_trip(roots: tuple[Path, Path, Scene], tmp_path: Path) -> 
         key,
         manifest_sha256="a" * 64,
         options={"extra": False},
+        fingerprint=SCENE,
         environment=ENV,
         inputs=inputs,
         results=results,
@@ -84,9 +86,12 @@ def test_put_get_round_trip(roots: tuple[Path, Path, Scene], tmp_path: Path) -> 
     stored = json.loads((directory / "result.json").read_text(encoding="utf-8"))
     assert stored["inputs"] == [{"path": "points.bin", "size": 16, "mtime_ns": 1}]
     assert stored["environment"] == ENV
-    assert (
-        cache.get(key, scene=scene, manifest_sha256="a" * 64, options={"extra": False}) == results
-    )
+    asked = {"scene": scene, "manifest_sha256": "a" * 64, "options": {"extra": False}}
+    assert cache.get(key, **asked, fingerprint=SCENE) == results  # type: ignore[arg-type]
+    assert stored["scene"] == SCENE and cache.outdated == set()
+    for other in ({**SCENE, "sensors": "3" * 64}, {**SCENE, "labels": "3" * 64}):
+        assert cache.get(key, **asked, fingerprint=other) is None  # type: ignore[arg-type]
+    assert cache.outdated == {"coop"}
 
 
 def test_other_options_or_manifest_miss(roots: tuple[Path, Path, Scene], tmp_path: Path) -> None:
@@ -97,13 +102,19 @@ def test_other_options_or_manifest_miss(roots: tuple[Path, Path, Scene], tmp_pat
         key,
         manifest_sha256="a" * 64,
         options={"extra": False},
+        fingerprint=SCENE,
         environment=ENV,
         inputs=(),
         results=((0, _result(1)),),
         artifacts=None,
     )
-    assert cache.get(key, scene=scene, manifest_sha256="a" * 64, options={"extra": True}) is None
-    assert cache.get(key, scene=scene, manifest_sha256="b" * 64, options={"extra": False}) is None
+    for digest, extra in (("a" * 64, True), ("b" * 64, False)):
+        options = {"extra": extra}
+        found = cache.get(
+            key, scene=scene, manifest_sha256=digest, options=options, fingerprint=SCENE
+        )
+        assert found is None
+    assert cache.outdated == set()  # nothing to say about the scene: it is another request
     assert (cache.path_for(key) / "result.json").is_file()  # a stale entry stays until overwritten
 
 
@@ -114,7 +125,9 @@ def test_corrupt_entry_is_dropped(roots: tuple[Path, Path, Scene], tmp_path: Pat
     directory = cache.path_for(key)
     directory.mkdir(parents=True)
     (directory / "result.json").write_text("{", encoding="utf-8")
-    assert cache.get(key, scene=scene, manifest_sha256="a" * 64, options={}) is None
+    assert (
+        cache.get(key, scene=scene, manifest_sha256="a" * 64, options={}, fingerprint=SCENE) is None
+    )
     assert not directory.exists()
     # Well-formed JSON whose rows fail validation is dropped too.
     directory.mkdir(parents=True)
@@ -123,12 +136,15 @@ def test_corrupt_entry_is_dropped(roots: tuple[Path, Path, Scene], tmp_path: Pat
         key,
         manifest_sha256="a" * 64,
         options={},
+        fingerprint=SCENE,
         environment=ENV,
         inputs=(),
         results=((0, bad),),
         artifacts=None,
     )
-    assert cache.get(key, scene=scene, manifest_sha256="a" * 64, options={}) is None
+    assert (
+        cache.get(key, scene=scene, manifest_sha256="a" * 64, options={}, fingerprint=SCENE) is None
+    )
     assert not directory.exists()
 
 
