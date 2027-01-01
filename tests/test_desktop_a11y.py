@@ -1264,7 +1264,8 @@ def test_sweeps_score_a_finished_sweep_and_read_its_scores_by_keyboard(
     task states; the buttons work again only when both questions of a refresh have ended,
     also when the first one failed; a later refresh shows each cell's
     number with its metric, the metric can be changed, and every digit can be shown. The page
-    then says how the numbers were made. No serious axe finding."""
+    then says how the numbers were made. A chart of the same metric and its table follow both
+    choices, over the fault field chosen for it. No serious axe finding."""
     try:
         from playwright.sync_api import sync_playwright
     except Exception as exc:
@@ -1396,13 +1397,44 @@ def test_sweeps_score_a_finished_sweep_and_read_its_scores_by_keyboard(
                 assert f"mAP@0.5 {number}" in matrix.inner_text(), number
             note = "Protocol: ranking per_frame, ground truth connected_union (70 m)."
             assert note in followed.inner_text()
+
+            # The same numbers as lines over the first fault field, in words and in a table.
+            chart = followed.get_by_role("region", name="Chart of the scores")
+            line = "default, Pose noise (x, y) (m)"
+            words = (
+                f"mAP@0.5 against Latency (frames), 2 lines. {line} 0: 0.7123 at 0, 0.5000 at 1. "
+                f"{line} 1.5: 0.7124 at 0, 0.3750 at 1."
+            )
+            chart.get_by_role("img", name=words, exact=True).wait_for(timeout=5000)
+            assert "The vertical axis does not start at 0." in chart.inner_text()
+            numbers = chart.get_by_role("table", name="Numbers of the chart")
+
+            def row(at: int) -> list[str]:
+                cells = numbers.locator("tbody tr").nth(at).locator("th, td")
+                return cells.all_inner_texts()
+
+            assert row(1) == ["1", "0.5000", "0.3750"]
+            field = chart.get_by_label("Fault field on the horizontal axis")
+            field.focus()
+            field.select_option(label="Pose noise (x, y) (m)")
+            title = chart.get_by_text("mAP@0.5 against Pose noise (x, y) (m)", exact=True)
+            title.wait_for(timeout=5000)
+            assert row(1) == ["1.5", "0.7124", "0.3750"]
+            page.keyboard.press("Tab")
+            focused = page.evaluate("() => document.activeElement?.getAttribute('aria-label')")
+            assert focused == "Table of the chart"
+
             page.get_by_label("Show every digit").focus()
             page.keyboard.press("Space")
             matrix.get_by_text("mAP@0.5 0.7123456789012345").wait_for(timeout=5000)
+            assert row(0) == ["0", "0.7123456789012345", "0.5"]
             # The arrow keys open the list on some systems, so the choice is made by its name.
             page.get_by_label("Metric in the cells").select_option(label="mAP@0.7")
             matrix.get_by_text("No mAP@0.7: no class has ground truth").wait_for(timeout=5000)
             assert "mAP@0.7 0.125" in matrix.inner_text()
+            assert row(0) == ["0", "0.25", "No number"]
+            missing = "No point for default, Latency (frames) 1 at 0: its cell has no number."
+            assert missing in chart.inner_text()
             name = "Open run sweep-1790000000-0000000003 in the viewer"
             assert followed.get_by_role("button", name=name).is_enabled()
 
@@ -1700,6 +1732,14 @@ def test_sweeps_compare_models_by_keyboard(desktop_server_url: str) -> None:
             scores.get_by_text("Scores read for 2 of 4 cells: 1 metric.").wait_for(timeout=5000)
             assert "mAP@0.5 0.750" in matrix.inner_text()
             assert matrix.inner_text().count(f"No score when they were collected: {reason}") == 2
+            # A line per model; a cell without a score is a gap, named by its model and value.
+            chart = followed.get_by_role("region", name="Chart of the scores")
+            words = (
+                "mAP@0.5 against Pose noise (x, y) (m), 2 lines. "
+                "late: 0.750 at 0, no number at 0.5. early: 0.500 at 0, no number at 0.5."
+            )
+            assert chart.get_by_role("img", name=words, exact=True).count() == 1
+            assert "No point for early at 0.5: its cell has no number." in chart.inner_text()
             # The other two cells have not finished, so there is nothing more to collect.
             assert followed.get_by_role("button", name="Collect the scores…").count() == 0
             _no_axe_violations(page)

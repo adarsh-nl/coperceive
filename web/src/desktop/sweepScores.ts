@@ -113,15 +113,20 @@ export function metricNote(metric: ScoreMetric, preset: EvalPresetRef | null): s
 }
 
 /**
- * The numbers of one metric as text: three decimals, and more where two different numbers
- * would otherwise read the same. `exact` gives every digit coperceive wrote.
+ * How the numbers of one metric are written beside each other: three decimals, and more where
+ * two different numbers would otherwise read the same. `exact` gives every digit.
  */
-export function scoreTexts(values: readonly (number | null)[], exact: boolean): (string | null)[] {
+export function scoreFormat(values: readonly (number | null)[], exact: boolean): (value: number) => string {
   const numbers = values.filter((value): value is number => value !== null);
   const distinct = new Set(numbers).size;
   let decimals = 3;
   while (decimals < 17 && new Set(numbers.map((value) => value.toFixed(decimals))).size < distinct) decimals += 1;
-  const text = (value: number) => (exact || decimals === 17 ? String(value) : value.toFixed(decimals));
+  return (value) => (exact || decimals === 17 ? String(value) : value.toFixed(decimals));
+}
+
+/** The numbers of one metric as text (`scoreFormat`); `exact` gives them as coperceive wrote them. */
+export function scoreTexts(values: readonly (number | null)[], exact: boolean): (string | null)[] {
+  const text = scoreFormat(values, exact);
   return values.map((value) => (value === null ? null : text(value)));
 }
 

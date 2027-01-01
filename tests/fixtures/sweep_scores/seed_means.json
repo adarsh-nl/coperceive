@@ -1,0 +1,19 @@
+{
+  "about": "Invented scores of one sweep over three seeds, with the mean coperceive writes into sweep.json's aggregates and the number of seeds that had one. Read by tests/test_sweep_seed_means.py and web/src/desktop/sweepLines.test.ts.",
+  "cells": [
+    { "perturb": "pose_noise_xy=0,seed=0", "score": 0.7125 },
+    { "perturb": "pose_noise_xy=0,seed=1", "score": 0.725 },
+    { "perturb": "pose_noise_xy=0,seed=2", "score": 0.7381 },
+    { "perturb": "pose_noise_xy=0.5,seed=0", "score": 0.6012 },
+    { "perturb": "pose_noise_xy=0.5,seed=1", "score": 0.6431 },
+    { "perturb": "pose_noise_xy=0.5,seed=2", "score": 0.5877 },
+    { "perturb": "pose_noise_xy=1.5,seed=0", "score": 0.5 },
+    { "perturb": "pose_noise_xy=1.5,seed=1", "score": null },
+    { "perturb": "pose_noise_xy=1.5,seed=2", "score": 0.4625 }
+  ],
+  "aggregates": [
+    { "pose_noise_xy": "0", "mean": 0.7252000000000001, "n": 3 },
+    { "pose_noise_xy": "0.5", "mean": 0.6106666666666666, "n": 3 },
+    { "pose_noise_xy": "1.5", "mean": 0.48125, "n": 2 }
+  ]
+}

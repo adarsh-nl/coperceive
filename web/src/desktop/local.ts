@@ -104,7 +104,7 @@ export interface AppPersistentState {
   default_viewpoint?: string | null;
   /** Settings → Viewer → Edit boxes, main window only (default on). */
   annotation_editing?: boolean;
-  /** Settings → Viewer → Fault studio (preview), main window only (default off). */
+  /** Settings → Viewer → Fault studio, main window only (default on). */
   fault_studio?: boolean;
 }
 
@@ -124,7 +124,7 @@ export interface ViewerPreferences {
   default_viewpoint?: string | null;
   /** Edit boxes; the viewer window only reads it. */
   annotation_editing?: boolean;
-  /** Fault studio (preview); the viewer window only reads it. */
+  /** Fault studio; the viewer window only reads it. */
   fault_studio?: boolean;
 }
 

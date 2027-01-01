@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * "Fault studio (preview)" (Settings → Viewer, main window only): whether the viewer shows
- * the Fault studio block. Off by default while the studio is a preview. Stored in state.json
- * as `fault_studio`; the viewer window reads it (the Rust state layer refuses a write from
- * that window), applies a change made in this window at once and reads it again on focus.
+ * "Fault studio" (Settings → Viewer, main window only): whether the viewer shows the Fault
+ * studio block. On by default; the block starts with "Show fault studio" off and asks the
+ * server for nothing until it is turned on. A page in a browser cannot save the setting and always has the block. Stored in
+ * state.json as `fault_studio`; the viewer window reads it (the Rust state layer refuses a
+ * write from that window), applies a change made in this window at once and reads it again on
+ * focus.
  */
 import { useEffect, useState } from "react";
 import { getViewerPreferences, updatePersistentState } from "../desktop/local";
 
-export const DEFAULT_FAULT_STUDIO = false;
+export const DEFAULT_FAULT_STUDIO = true;
 
 /** Fired on window when the setting changes in this window; detail is the new value. */
 export const FAULT_STUDIO_EVENT = "coperceive-fault-studio";

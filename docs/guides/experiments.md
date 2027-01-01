@@ -439,7 +439,8 @@ fault field that has several values, with the server's own `coperceive experimen
    `grid-status` asks. **Collect the scores…** runs `grid-scores` once you confirm it, as soon
    as one task has completed; the cells then show their numbers, and a cell without one says
    why. Collect again when more tasks have completed. When tasks failed, the page says how many
-   and where their logs are.
+   and where their logs are. When a fault field has several values, a chart under the matrix
+   draws the metric against it, a line per model, with a table of the same numbers.
 7. **Open run** on a completed cell opens it in the viewer. It copies the files that **Open
    predictions** copies, with the cell's `contribution.json`
    ([agent contribution](agent-contribution.md#a-run-on-a-cluster)) and `capsule.json`

@@ -6,7 +6,8 @@
  * completed cell opens its run in the viewer, whose Failures section lists that run's
  * failure groups once the run is scored (the page says when it is not yet). Each cell shows
  * its score once the sweep is scored, and a finished sweep is scored from here
- * (`SweepScoresView.tsx`). Submitted sweeps are kept on this computer to be followed again.
+ * (`SweepScoresView.tsx`), with a chart of those scores under the matrix (`SweepChart.tsx`).
+ * Submitted sweeps are kept on this computer to be followed again.
  *
  * A sweep can also compare several models of one plugin (`SweepModelChoice.tsx`), and start
  * from the faults of the viewer's fault studio (`useStudioSweep.ts`).
@@ -54,6 +55,7 @@ import {
 } from "./sweepResults";
 import { CellScore, OpenRunButton, SavedSweepList, SweepMatrixTable } from "./SweepResultsView";
 import { SweepAgentFaults } from "./SweepAgentFaults";
+import { SweepChart } from "./SweepChart";
 import { SweepModelChoice } from "./SweepModelChoice";
 import { datasetWarning, newComparison, relistedComparison } from "./sweepModels";
 import { overModels } from "./sweepScores";
@@ -276,6 +278,15 @@ function FollowedArray({ entry }: { entry: Followed }) {
             onOpen={(id) => void open(id)}
             score={scores.text}
           />
+          {scores.answer?.scores ? (
+            <SweepChart
+              cells={plan.cells}
+              scores={scores.answer.scores}
+              metric={scores.metric}
+              exact={scores.exact}
+              model={entry.request.model}
+            />
+          ) : null}
         </>
       }
       openButton={

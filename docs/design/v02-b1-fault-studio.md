@@ -20,6 +20,7 @@ Design note for item B1 of v0.2: a studio in the viewer where faults of the faul
 | b1c2 (merged) | App side of `--repair`: the desktop shell's job builder, its parity case, and the repair fields of New experiment, the app's one form with a fault spec. The viewer still submits nothing. See section 11. | b1c |
 | b1d (merged) | Recompute: from the panel's state to a cluster job confirmed in New experiment, its progress in the panel, the finished run beside its clean run, the command for a page without the app, the user guide for these. See section 12. | b1c, b1c2, A3 |
 | b1d2 | "Make this a sweep" as a job array over cells, with the cell count shown before anything is written, faults of single agents and a repair in the app's sweeps, and the sweep half of the user guide. See section 14. Split from b1d because both together pass the size limit of one pull request (1,500 added lines without tests); b1d is useful alone. | b1d, A5 |
+| b1d2b | The chart of a sweep's scores under its results matrix, the Fault studio setting on by default, and what the panel says where no model plugin is installed. See section 15. Split from b1d2 for its size. | b1d2, a5f, a4c2 |
 
 ## 3. Local model for the studio
 
@@ -107,7 +108,7 @@ Two routes of `coperceive serve`, documented in [the viewer's HTTP section](../v
 
 A block of the viewer's left panel, `web/src/viewer/FaultStudioPanel.tsx`, documented in [the viewer's Fault studio section](../viewer.md#fault-studio). No model runs and nothing is written.
 
-- **Setting.** `fault_studio` in `state.json` (Settings → Viewer → "Fault studio (preview)"), off by default, changed only from the main window, read by the viewer window, as the other preview settings. The block is not rendered while it is off; in the block, **Show fault studio** is off until turned on and nothing is requested before.
+- **Setting.** `fault_studio` in `state.json` (Settings → Viewer → "Fault studio"), on by default since b1d2b (section 15) and off before it, changed only from the main window, read by the viewer window. The block is not rendered while it is off; in the block, **Show fault studio** is off until turned on and nothing is requested before.
 - **Spec.** The panel keeps what the user typed per field and sends the spec as one JSON object built from it (`faultStudio.ts` `buildSpec`); the server reads it with the loader of `--perturb` and answers with the canonical text, which the panel shows and copies but never writes itself. An empty field is off. Zero is off in an agent's own faults, as the spec states for them; in the version 1 fields a 0 is sent as typed, because a version 1 spec keeps it and a set field makes its random draws even at 0. A field outside the bound the spec states stops the request and is named. A block is sent only for an agent of the scene on screen and names only that agent's sensors there; the panel keeps one draft per scene, so faults typed on one scene are never sent for another. Number fields, not sliders: the spec gives the pose offsets and the calibration values no bound, and a slider would need one the spec does not give.
 - **Ego.** Decided by the server only: the first request for a scene and model carries no agent block (a block that names the ego is refused), its answer names the ego, and from then on the ego's block is left out. The agent picker shows the ego disabled with the answer's `ego_rule`, kept with the ego while later requests are pending or refused. The panel never sends `ego_agent`, so a model whose ego option is required cannot be previewed in this part (the route refuses it with the reason).
 - **Overlay.** For each sent sweep the panel reads the recorded sweep of `data_time_us` through the viewer's own point cache (`GET /api/scenes/{id}/points`) and applies the answer's `move` (`R · p + t`), so the faulted points are exactly what b1b's test holds `move` to. In "As sent" the recorded points are hidden only once the preview of the sample is drawn. Pose marks: a dashed line from the recorded pose to the sent pose and a solid 2 m heading. A stage group keyed by scene and sample, shown only over the boxes of that sample, as the disagreement and contribution marks.
@@ -165,7 +166,7 @@ The clean run has neither faults nor repair and the same model string (with its 
 
 **Live ROS 2 session.** The viewer does not show the panel, and so not this block either, for a live session, although a detector's boxes are drawn there as predictions. They are no run with a `run.json` that a faulted run could be held against, and a job reads a prepared scene from disk, which a session has only once it is recorded.
 
-**Without the app.** `coperceive model run` with the spec and the repair, each value quoted as one shell word by the helper the sweep screen has, and words in capitals for what the page cannot know. A page without the app has no job button. Such a page does not show the panel at all, since the setting is the app's.
+**Without the app.** `coperceive model run` with the spec and the repair, each value quoted as one shell word by the helper the sweep screen has, and words in capitals for what the page cannot know. A page without the app has no job button. Since b1d2b such a page shows the panel (section 15); before, the setting that was off hid it there.
 
 **Parity.** No new shape of request: the panel's request makes the input of the cases `experiment_fault_v2` and `experiment_fault_repair` (a test holds it to them).
 
@@ -205,3 +206,23 @@ Written on 2026-12-31. The panel could hand one job over; a robustness curve nee
 **Beside several models** other faults can hold one value each. The rule counts fields with several values, because a studio state normally has more than one fault.
 
 **Not built here.** Following a sweep in the panel: Sweeps follows it, and a second list would be a second truth. A cell is found, like any run, once its predictions are opened.
+
+## 15. The chart, and the studio on by default (b1d2b)
+
+Written on 2026-12-31. A sweep's scores could be read only cell by cell, and the studio was hidden behind a setting although all its parts are there.
+
+**Where the numbers come from.** Options: (a) read the `aggregates` of `sweep.json` over SSH as well; (b) the page takes the mean of the cells' scores it already holds. Chosen: (b). It needs no new read, it also works for a sweep over models, whose collected scores have no aggregates, and the points cannot differ from the matrix above them. `tests/fixtures/sweep_scores/seed_means.json` holds both sides to each other: the Python test to the function that writes `aggregates`, the web test to 1e-12. A mean is rounded to 12 significant digits, because two sums of the same numbers in another order differ in their last digits and would then be written out in full.
+
+**A seed without a number.** Options: the mean of the others, as `aggregates` has it with its `n`; no point. Chosen: no point, and a sentence that names it. A mean of two seeds beside means of three looks the same in a chart. The line has a gap there and is not drawn across.
+
+**Lines.** One per combination of the model and the other varied fields; the seed never makes one. The horizontal axis is a fault field that the user can choose, with its values in number order, whatever order they were typed in. The bar is the lowest and the highest seed, not a standard deviation: with the usual three seeds a deviation says less than the two numbers. Nothing is ranked, and the page says that nothing was measured between the points and when the vertical axis does not start at 0.
+
+**One ink.** Options: a colour per line, or dash and mark. Chosen: dash and mark, four of each, in the text's colour. It holds in both themes and in print, and for a reader who does not tell colours apart. They tell 8 lines apart; a sweep with more has no picture, and the page then says that the table has the numbers and, where another field can go on the horizontal axis, that it may give fewer lines. The picture's label says the same numbers in words, up to those 8 lines.
+
+**The frame** is the one of a training's curves (`ChartFrame.tsx`), moved out of `TrainingCurves.tsx` with the name of the horizontal axis as a parameter. The markup of those curves is the same as before.
+
+**On by default.** The block starts with **Show fault studio** off and asks the server for nothing until it is turned on, so a viewer that nobody uses it in works as before. A settings file without the key, as v0.1 writes it, gets it on. A file with `false` stays off, also when only the default of a development build was saved: the app cannot tell the two apart, and the settings page of the documentation says what to do. A page that `coperceive serve` serves has no settings and now always has the block; it has no job or sweep button, as section 12 says. The experiment builder keeps its own setting, which is off: a job then gets the refusal that names it, as before.
+
+**No model in the list.** The packaged app has no model plugin beside it, so the list was empty without a word, and the note under Repair asked to choose a model that was not there. The panel now says why the list is empty, that the preview works without a model, and, in the app only, that the main window has the cluster's list. A server with plugins of its own can list one that it cannot read: the panel names it with the server's reason. Wherever the list has no model that can be chosen, the note under Repair says so.
+
+**Not built here.** An export of the chart as a picture, and lines through more than one field at once. The numbers can be copied from the table.

@@ -117,7 +117,7 @@ pub fn allowed(fault_studio: bool, experiment_builder: bool, sweep: bool) -> Res
     if !fault_studio {
         return Err(
             "No job was set up: the fault studio is turned off. Turn on Settings → Viewer → \
-             Fault studio (preview)."
+             Fault studio."
                 .to_string(),
         );
     }
@@ -399,7 +399,10 @@ mod tests {
         assert_eq!(allowed(true, false, true), Ok(()));
         for sweep in [false, true] {
             let studio = allowed(false, true, sweep).unwrap_err();
-            assert!(studio.contains("Fault studio (preview)"), "{studio}");
+            assert!(
+                studio.ends_with("Turn on Settings → Viewer → Fault studio."),
+                "{studio}"
+            );
         }
         let builder = allowed(true, false, false).unwrap_err();
         assert!(
