@@ -904,6 +904,12 @@ fn run_document(
     }
 }
 
+/// The line sent over SSH for a dataset command, every word quoted. A dialog that shows
+/// such a command shows this text.
+fn document_command(profile: &ServerProfile, args: &[String]) -> String {
+    quote_remote_argv(&coperceive_argv(profile, args))
+}
+
 /// One wall clock of `timeout` (the command prints its document at the end),
 /// with the pipes drained while it runs; `cancel` stops it (Cancel, or a
 /// reply nobody waits for).
@@ -915,7 +921,7 @@ fn run_document_once(
     expected_schema: &str,
     cancel: &AtomicBool,
 ) -> Result<Value, DocumentError> {
-    let command = quote_remote_argv(&coperceive_argv(profile, args));
+    let command = document_command(profile, args);
     // One wall clock: every line counts.
     let result = runner.run_streaming(&command, StreamLimits::wall(timeout), cancel, &mut |_| true)?;
     read_document(&result, &result.stdout, expected_schema).map_err(DocumentError::Failed)
@@ -1020,14 +1026,8 @@ pub fn stream_argv(
     argv
 }
 
-/// Disk used by camera previews in this profile's cache; with `remove`, delete
-/// them (only them). Called with `remove` only after the user confirms.
-pub fn previews(
-    runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
-    versions: &VersionCheck<'_>,
-    remove: bool,
-) -> Result<Value, String> {
+/// The `dataset previews` arguments for this profile's cache.
+fn previews_args(profile: &ServerProfile, remove: bool) -> Result<Vec<String>, String> {
     let results = crate::hpc::normalise_path(&profile.results_root, "results_root")?;
     let mut args = vec![
         "dataset".to_string(),
@@ -1038,6 +1038,34 @@ pub fn previews(
     if remove {
         args.push("--remove".to_string());
     }
+    Ok(args)
+}
+
+/// The command that deletes this profile's camera previews, as the confirmation dialog shows
+/// it and [`previews`] runs it. Contacts nothing.
+pub fn remove_previews_command(profile: &ServerProfile) -> Result<String, String> {
+    Ok(document_command(profile, &previews_args(profile, true)?))
+}
+
+/// Disk used by camera previews in this profile's cache; with `remove`, delete
+/// them (only them). `remove` is the command the user confirmed: another text than
+/// [`remove_previews_command`]'s is refused and nothing runs.
+pub fn previews(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    versions: &VersionCheck<'_>,
+    remove: Option<&str>,
+) -> Result<Value, String> {
+    if let Some(confirmed) = remove {
+        if remove_previews_command(profile)? != confirmed {
+            return Err(
+                "The command changed after it was shown (the server profile was edited). Nothing \
+                 was removed. Open the dialog again to see the new command."
+                    .to_string(),
+            );
+        }
+    }
+    let args = previews_args(profile, remove.is_some())?;
     run_document(runner, profile, versions, &args, INDEX_TIMEOUT, PREVIEWS_SCHEMA, &AtomicBool::new(false))
 }
 
@@ -1473,6 +1501,66 @@ mod tests {
         let scenes_only = stream_argv("/usr/bin/ssh", &target, &profile(), "/r/cache", "");
         let remote = scenes_only.last().unwrap();
         assert!(remote.ends_with("dataset stream --root /r/cache"), "{remote}");
+    }
+
+    const PREVIEWS_DOCUMENT: &str =
+        r#"{"schema":"coperceive-cluster-previews-1","status":"ok","bytes":0,"scenes":0}"#;
+
+    fn cluster_actions() -> Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/plan_parity/cluster_actions.json"
+        )))
+        .expect("cluster_actions.json")
+    }
+
+    /// tests/test_cluster_actions_parity.py gives the same text to the command line's parser.
+    #[test]
+    fn the_shown_previews_removal_is_the_command_that_runs() {
+        let fixture = cluster_actions();
+        let profile: ServerProfile =
+            serde_json::from_value(fixture["profile"].clone()).expect("the fixture's profile");
+        let words: Vec<String> =
+            serde_json::from_value(fixture["previews"]["app_argv"].clone()).expect("app_argv");
+        let args = previews_args(&profile, true).expect("arguments");
+        assert_eq!(coperceive_argv(&profile, &args), words);
+        let shown = remove_previews_command(&profile).expect("command");
+        assert_eq!(shown, fixture["previews"]["command"].as_str().unwrap());
+
+        let runner = FakeRunner::new(PREVIEWS_DOCUMENT);
+        previews(&runner, &profile, &versions(), Some(&shown)).expect("removed");
+        assert_eq!(*runner.calls.lock().unwrap(), vec![shown]);
+    }
+
+    #[test]
+    fn an_edited_profile_or_an_unconfirmed_text_removes_no_previews() {
+        let runner = FakeRunner::new(PREVIEWS_DOCUMENT);
+        let shown = remove_previews_command(&profile()).expect("command");
+        let mut edited = profile();
+        edited.results_root = "/data/other-results".to_string();
+        let without_remove = shown.trim_end_matches(" --remove").to_string();
+        for (profile, confirmed) in [
+            (edited, shown.as_str()),
+            (profile(), ""),
+            (profile(), without_remove.as_str()),
+        ] {
+            let error = previews(&runner, &profile, &versions(), Some(confirmed))
+                .expect_err(confirmed);
+            assert!(error.contains("Nothing was removed"), "{error}");
+            assert!(error.contains("Open the dialog again"), "{error}");
+        }
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reading_the_previews_usage_never_removes_them() {
+        let runner = FakeRunner::new(PREVIEWS_DOCUMENT);
+        let usage = previews(&runner, &profile(), &versions(), None).expect("usage");
+        assert_eq!(usage["bytes"], 0);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(" dataset previews --cache-root "), "{}", calls[0]);
+        assert!(!calls[0].contains("--remove"), "{}", calls[0]);
     }
 
     #[test]

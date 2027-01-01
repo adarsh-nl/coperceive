@@ -6,7 +6,7 @@ Rule it implements: anything that runs on the cluster from the app needs an expl
 
 ## What exists at the base
 
-- No cluster action has a modal confirmation. Every flow is an inline panel: the script in a `<pre>`, a checkbox, and a button that stays disabled until the box is ticked (see "Flows still to convert").
+- No cluster action has a modal confirmation. Every flow is an inline panel: the script in a `<pre>`, a checkbox, and a button that stays disabled until the box is ticked (the list under "Flows still to convert").
 - The modal dialogs that do exist (`DiagnosticsDialog.tsx`, the delete-scene dialog in `LibraryScreen.tsx`, `viewer/ExportDialog.tsx`) are hand-rolled per screen. None sets the initial focus, traps Tab or returns the focus. `web/src/desktop/components/` has no dialog.
 - The backend already binds a submission to what was shown (`src-tauri/src/job_submit.rs`, `submit_saved_plan`): it refuses `confirmed == false`, reads the saved plan again, renders the script again and refuses when its hash differs from the hash of the preview. This part does not change it.
 
@@ -46,22 +46,35 @@ Rules for callers:
 
 Planned callers: training runs, ablation grids (pass the cell count, throttle and GPU-hour bound as `details`), bring-your-own-model, "Rerun on cluster" from a capsule, the fault studio's cluster runs, and the cluster update.
 
-## Flows still to convert (not in this part)
+## Which actions need the dialog
 
-Lines are at the base of this part. The owning part is a proposal for the plan, not a decision made here.
+**A dialog** is needed when the command changes files or jobs on the server, or when the user starts a computation there beyond reading and listing. So the capsule build and the config override check have one although they change nothing: each starts a program that works through the run's files or loads the model plugin.
 
-| Flow | Where | Proposed part |
+**No dialog** for these:
+
+- **Bounded reads.** The connection test, the version check, detecting and indexing a dataset, the state of its scenes, the disk use of the previews, browsing folders, the checks and option lists of a plan, job states, logs, metrics and curves, run history, the summary a capsule build starts from, and the stream a dataset or run is viewed through. None of them writes on the server. Opening a built-in run or a sweep's cell copies files to this computer and is a read too.
+- **Saving a plan.** It writes one small JSON file, `<results_root>/plans/<plan id>.json`, in the user's results folder and starts nothing. New evaluation saves on a click; New experiment and "Run again from a capsule" save on their own before they show the script. Read strictly, the rule at the top covers this file; leaving it without a dialog is a decision, made because the job that uses the plan is confirmed in full.
+- **What happens only on this computer**: the library, maps, the viewing cache, the saved servers.
+
+A confirmed submission also makes the run's log folder and writes its job spec file before it calls `sbatch`. The dialog shows the job script and the job spec, but not the `mkdir` of the log folder.
+
+## Flows still to convert
+
+None. The flows that asked in another way at the base of this part, and one that did not ask, were converted in v0.2:
+
+| Flow | Where | What is shown, and what holds the run to it |
 |---|---|---|
-| Re-submit a saved plan from run history (checkbox "I reviewed the script and want to submit it") | `web/src/desktop/RunHistory.tsx:481-496` | Capsule in the UI ("Rerun on cluster", B6) |
-| Cancel a job from job watch (checkbox "I want to cancel this job") | `web/src/desktop/JobWatch.tsx:305-324` | Experiment builder, the tracking part (A3) |
-| Cancel a job from run history ("Cancel job" then "Confirm cancel") | `web/src/desktop/RunHistory.tsx:401-411` | Same part as job watch |
-| Remove previews on the server (inline `role="alertdialog"` row, destructive button first) | `web/src/desktop/ClusterDatasetSettings.tsx:167-184` | Cluster update (F4), which adds its own dialog on the same screens |
-| Prepare a whole split as a job array (checkbox) | `web/src/desktop/hpc/DatasetView.tsx:1380-1392` | Ablation grids (A5), which adds the array limits to the dialog |
-| Prepare one scene (checkbox "Confirm preparing scene …") | `web/src/desktop/hpc/DatasetView.tsx:1436-1449` | Same part as the whole split |
+| Re-submit a saved plan, and run again from a capsule | Run history | The job script; the backend renders it again and compares the hash. |
+| Cancel a job (was a tick box in Job watch and two buttons in Run history) | Job watch, Run history | `scancel <job id>` from `cancel_run_job_command`; `cancel_run_job` takes that text and refuses any other before it asks the server anything. |
+| Remove previews on the server (was an inline row, destructive button first) | Settings, Cluster datasets | The `coperceive dataset previews ... --remove` command from `dataset_previews_command`; `dataset_previews` removes only when it gets that text, and only reads without one. |
+| Prepare a whole split or the rest of it, and prepare one scene (were tick boxes) | Dataset view | The job script of the preview; `dataset_prepare_submit` takes the preview's hash and sends the stored script. |
+| Open predictions of a custom pipeline's run (did not ask) | Job watch, Run history | The `coperceive predictions import ... --force` command from `open_predictions_command`, which replaces an earlier import of the run. `open_predictions` refuses such a run without that text. A built-in run is only read, so it opens at once. |
 
-Not a cluster action, so not this dialog's job: removing a saved server from the app uses `window.confirm` (`web/src/desktop/HpcServers.tsx:335`).
+For a command that is not a job, one Rust function writes the text. The dialog shows it, the confirm sends it back, and the backend writes it again and compares before it runs anything that changes the server. An edit of the server profile in between that changes the command (the results folder, the coperceive command) is therefore refused, not run with other words. An edit of only the SSH destination is not noticed, because the text does not name it: the command then runs on the new destination. There a cancel still asks Slurm first whether the job is this plan's, and an import still reads the run's saved plan first; the removal of the previews has no such check. The command line has the same actions (`coperceive experiment cancel`, `coperceive dataset previews --remove`, `coperceive predictions import`), and `tests/fixtures/plan_parity/cluster_actions.json` holds both sides to one text.
 
-The backend's refusal for an unconfirmed submission still says "tick the confirmation" (`src-tauri/src/job_submit.rs:929`). The app never sends an unconfirmed submission, and run history still has a tick box, so the text changes when that flow is converted.
+The Training and Sweeps pages have no button that cancels a job. `cancel_run_job` finds a job by the name the app gave its plan, which those jobs do not have; cancel them on the cluster with `scancel <job id>`, or a training with `coperceive experiment cancel`.
+
+Not a cluster action, so not this dialog's job: removing a saved server from the app uses `window.confirm` (`web/src/desktop/HpcServers.tsx`).
 
 ## Risks and limits
 

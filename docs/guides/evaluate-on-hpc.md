@@ -149,7 +149,7 @@ A job that loads environment modules first checks that its shell has the `module
 After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) opens inline and polls `squeue`/`sacct` every 10 s while `pending` or `running`:
 
 - Shows `Job <job_id>`, state (`PENDING — waiting in the queue...`, `RUNNING · <elapsed> · <left>`), `on <node>`, `AP protocol: <label>`, and for a scored run `Evaluation preset: <id>` (or `None: scored under the AP protocol alone`), as the plan names it.
-- Controls: **Refresh now**, **Tail stdout (50 lines)**, **Tail stderr (50 lines)**, and **Cancel job** (requires checking **I want to cancel this job**).
+- Controls: **Refresh now**, **Tail stdout (50 lines)**, **Tail stderr (50 lines)**, and **Cancel job…** while the job is pending or running. A dialog shows the exact command, `scancel <job_id>`, with the focus on **Cancel**; Esc or **Cancel** leaves the job alone. **Stop job** first asks Slurm whether this is still your active job of this plan, then runs the command once. When that is refused, the dialog stays open with the reason.
 - While active, **Live output** counts streamed predictions (`<N> new prediction(s)`).
 - When ended:
   - **Custom pipelines**: **Run report** reads `metrics.json` or shows `"The pipeline wrote no metrics.json, so the run is incomplete or partial. The contract requires metrics.json before a successful exit."` On failure (`state === "failed"`), shows **Run failed.**, the last 50 stderr lines, and `"Next action: Open the stderr tail above, fix the reported cause (checkpoint, environment, or split), then submit a new run from this plan."`
@@ -165,7 +165,7 @@ After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) o
 - **Open predictions** (`PR #247` / `PR #250`):
   - Opens the run directly in the app's SSH stream viewer (`#/viewer?predictions=<plan>&scene=<first scene>`) with no Slurm viewer job and no separate remote session. If the dataset is already open in the viewer, that stream server is reused; otherwise the app starts one for the run's scenes.
   - Copies only `run.json`, `perturbation.json`, `contribution.json`, `capsule.json` and per-scene `boxes.parquet`, `metrics.json`, `matches.parquet`, `outcomes.json` and `transmitted.json` over SSH (capped at `512 MiB`). Each copy replaces `contribution.json` (the [agent contribution](agent-contribution.md#a-run-on-a-cluster) report) and `capsule.json` on this computer, or removes them when the cluster has none, so write them on the cluster.
-  - For a custom pipeline (`predictions.jsonl`), the plan does not record which dataset it ran on: open that dataset in **Datasets** first so **Open predictions** can import `predictions.jsonl` into `<output_dir>/viewer-predictions` on the cluster before streaming. On success, shows `"Opened the viewer on run <run_id>."`
+  - For a custom pipeline (`predictions.jsonl`), the plan does not record which dataset it ran on: open that dataset in **Datasets** first so **Open predictions** can import `predictions.jsonl` into `<output_dir>/viewer-predictions` on the cluster before streaming. The import writes on the cluster and replaces an earlier import of the run, so a dialog shows the exact `coperceive predictions import` command first, with the focus on **Cancel**, and nothing is imported until you confirm it. A built-in run is only read and opens at once. On success, shows `"Opened the viewer on run <run_id>."`
 
 ### Notifications when a job ends
 
@@ -210,7 +210,7 @@ Open **Run history** (`RunHistory.tsx`) in the sidebar to inspect jobs from `sac
   - **Show capsule** (for `completed` or `failed` jobs with a saved plan; see [Show a run's capsule](#show-a-runs-capsule))
   - **Re-run with same plan** (for a job that ended before every scene was done: submits the saved plan again into the same run folder, after the confirmation dialog; see [Run a job again](#run-a-job-again))
   - **Export bundle…** (creates a `.cpbundle` archive)
-  - **Cancel job** / **Confirm cancel** (for active jobs)
+  - **Cancel job…** (for active jobs; the same dialog as in [Job watch](#5-job-watch))
 
 ### Show a run's capsule
 
@@ -364,7 +364,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"This saved plan runs model run with <flag> <value>, but the plan's <what> is <expected>. Rebuild this plan before submitting."`
 - `"This saved plan runs model run without <flag>. Rebuild this plan before submitting."`
 - `"The scheduler returned <stdout>, which is not a job id. Nothing was submitted by coperceive."`
-- `"Read the full job script and tick the confirmation before submitting. Nothing was submitted."`
+- `"Confirm the full job script in the confirmation dialog before submitting. Nothing was submitted."`
 - `"The rendered script changed since you reviewed it. Preview it again before submitting. Nothing was submitted."`
 - `"Could not make the log folder <logs>: <stderr>. Nothing was submitted."`
 - `"The scheduler rejected the submission: <stderr_or_stdout>"`
@@ -382,7 +382,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The job log path <normalised> escapes its log folder <root>; refusing to read it."`
 - `"Ask for between 10 and 200 log lines, got <lines>."`
 - `"No log lines yet. The scheduler may not have created the file; try again once the job starts."`
-- `"Tick the confirmation before cancelling the job. Nothing was cancelled."`
+- `"The command that cancels job <job_id> was not confirmed. Nothing was cancelled. Open the confirmation dialog again and confirm the command it shows."`
 - `"Job <job_id> is <state>, so there is nothing to cancel."`
 - `"Slurm refused the cancellation: <detail>"`
 - `"The run output directory <output_dir> escapes results_root <root>."`
@@ -406,6 +406,8 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"predictions.jsonl is empty or missing. Wait for the run to write its first predictions, then try again."`
 - `"predictions.jsonl has no scene_id and metrics.json is not written yet. Wait for the run to finish, then open predictions."`
 - `"predictions.jsonl has no scene_id and the run covers several scenes. Ask the pipeline to include a scene_id key; coperceive will not guess."`
+- `"Opening this run first imports its predictions on the server, and that command was not confirmed. Nothing was imported. Choose Open predictions again and confirm the command in the dialog."`
+- `"The command changed after it was shown (the server profile, the open dataset or the run's output changed). Nothing was imported. Choose Open predictions again to see the new command."`
 - `"coperceive predictions import failed: <detail>"`
 - `"The plans directory escapes results_root."`
 - `"The scheduler did not return the run history. Check that sacct is available on this server."`

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::hpc::{is_under, normalise_path, ServerProfile};
 use crate::slurm_adapter::RemoteRunner;
-use crate::ssh::shell_quote;
+use crate::ssh::{quote_remote_argv, shell_quote};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -426,27 +426,19 @@ fn validate_data_root(profile: &ServerProfile, data_root: &str) -> Result<String
     Ok(root)
 }
 
-/// Imports the finished/streaming `predictions.jsonl` as a stored prediction run
-/// under `<data_root>/predictions`, then returns the link for the viewer.
-///
-/// The importer is the documented coperceive command (the profile's
-/// `coperceive_command`); it runs on the login node with a bounded timeout and
-/// only touches the run output and the predictions root.
-pub fn import_predictions(
-    runner: &dyn RemoteRunner,
+/// The folders of an import against one of the profile's data roots: the checked root and
+/// its predictions store, `<data_root>/predictions`.
+pub fn data_root_store(
     profile: &ServerProfile,
-    plan_id: &str,
-    output_dir: &str,
     data_root: &str,
-) -> Result<ImportedPredictions, String> {
-    crate::run_plan::validate_plan_id(plan_id)?;
+) -> Result<(String, String), String> {
     let data_root = validate_data_root(profile, data_root)?;
     let predictions_root = format!("{}/predictions", data_root.trim_end_matches('/'));
     let predictions_root = normalise_path(&predictions_root, "predictions root")?;
     if !is_under(&predictions_root, &data_root) {
         return Err("The predictions root escapes the data root.".to_string());
     }
-    import_predictions_into(runner, profile, plan_id, output_dir, &data_root, &predictions_root)
+    Ok((data_root, predictions_root))
 }
 
 /// The run's predictions store for a custom pipeline viewed over the stream path:
@@ -456,20 +448,29 @@ pub fn viewer_predictions_root(profile: &ServerProfile, output_dir: &str) -> Res
     output_path(profile, output_dir, "viewer-predictions")
 }
 
-/// [`import_predictions`] with the scenes root and the predictions store chosen by the
-/// caller, which has validated both: `predictions import <run output>/predictions.jsonl
-/// --run <plan> --root <scenes_root> --predictions <predictions_root>`.
-pub fn import_predictions_into(
+/// The command that imports a run's predictions, and the scenes its metrics report names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportCommand {
+    pub command: String,
+    pub scenes: Vec<String>,
+}
+
+/// The line that imports the finished/streaming `predictions.jsonl` as a stored prediction
+/// run, as the confirmation dialog shows it and [`import_predictions_into`] runs it:
+/// `predictions import <run output>/predictions.jsonl --run <plan> --root <scenes_root>
+/// --predictions <predictions_root> --force`. The caller has validated both roots.
+///
+/// The importer is the documented coperceive command (the profile's `coperceive_command`).
+/// Only small bounded reads of the run's output happen here; nothing is written.
+pub fn import_command(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
     plan_id: &str,
     output_dir: &str,
     scenes_root: &str,
     predictions_root: &str,
-) -> Result<ImportedPredictions, String> {
+) -> Result<ImportCommand, String> {
     crate::run_plan::validate_plan_id(plan_id)?;
-    let data_root = scenes_root.to_string();
-    let predictions_root = predictions_root.to_string();
     let predictions_file = output_path(profile, output_dir, "predictions.jsonl")?;
     let nonempty = runner
         .run(
@@ -495,16 +496,16 @@ pub fn import_predictions_into(
     let scene_id_row = head.success && first_line_has_scene_id(head.stdout.trim_end());
     let metrics = read_metrics(runner, profile, output_dir)?;
     let scenes = metrics.as_ref().map(run_scenes).unwrap_or_default();
-    let mut subcommand = vec![
+    let subcommand = [
         "predictions".to_string(),
         "import".to_string(),
-        predictions_file.clone(),
+        predictions_file,
         "--run".to_string(),
         plan_id.to_string(),
         "--root".to_string(),
-        data_root.clone(),
+        scenes_root.to_string(),
         "--predictions".to_string(),
-        predictions_root.clone(),
+        predictions_root.to_string(),
         "--force".to_string(),
         "--model".to_string(),
         "coperceive-desktop".to_string(),
@@ -534,13 +535,40 @@ pub fn import_predictions_into(
             }
         }
     }
-    let line = command
-        .iter()
-        .map(|part| shell_quote(part))
-        .collect::<Vec<_>>()
-        .join(" ");
+    Ok(ImportCommand { command: quote_remote_argv(&command), scenes })
+}
+
+/// Runs the confirmed import once on the login node, with a bounded timeout; it only touches
+/// the run output and the predictions root. `confirmed` is the command the user confirmed:
+/// without one nothing is read or run, and when [`import_command`] now gives another text
+/// nothing is imported.
+pub fn import_predictions_into(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    plan_id: &str,
+    output_dir: &str,
+    scenes_root: &str,
+    predictions_root: &str,
+    confirmed: Option<&str>,
+) -> Result<ImportedPredictions, String> {
+    let confirmed = confirmed.ok_or_else(|| {
+        "Opening this run first imports its predictions on the server, and that command was not \
+         confirmed. Nothing was imported. Choose Open predictions again and confirm the command \
+         in the dialog."
+            .to_string()
+    })?;
+    let ImportCommand { command, scenes } =
+        import_command(runner, profile, plan_id, output_dir, scenes_root, predictions_root)?;
+    if command != confirmed {
+        return Err(
+            "The command changed after it was shown (the server profile, the open dataset or the \
+             run's output changed). Nothing was imported. Choose Open predictions again to see \
+             the new command."
+                .to_string(),
+        );
+    }
     let imported = runner
-        .run(&line, IMPORT_TIMEOUT, None)
+        .run(&command, IMPORT_TIMEOUT, None)
         .map_err(|error| format!("Could not import the predictions: {error}"))?;
     if !imported.success {
         let detail = if imported.stderr.trim().is_empty() {
@@ -555,7 +583,7 @@ pub fn import_predictions_into(
     Ok(ImportedPredictions {
         run_id: plan_id.to_string(),
         scenes,
-        predictions_root,
+        predictions_root: predictions_root.to_string(),
         url: String::new(),
     })
 }
@@ -809,6 +837,20 @@ mod tests {
         assert!(error.contains("schema"), "{error}");
     }
 
+    /// The import into a data root as the e2e seam makes it: the command first, then its run.
+    fn import_predictions(
+        runner: &FakeRunner,
+        profile: &ServerProfile,
+        plan_id: &str,
+        output_dir: &str,
+        data_root: &str,
+    ) -> Result<ImportedPredictions, String> {
+        let (root, store) = data_root_store(profile, data_root)?;
+        let shown = import_command(runner, profile, plan_id, output_dir, &root, &store)?.command;
+        let confirmed = Some(shown.as_str());
+        import_predictions_into(runner, profile, plan_id, output_dir, &root, &store, confirmed)
+    }
+
     #[test]
     fn imports_a_single_scene_predictions_file_with_the_profile_command() {
         let runner = FakeRunner::default()
@@ -849,12 +891,80 @@ mod tests {
             .with("metrics.json", r#"{"schema":"coperceive-pipeline-metrics","version":1,"run":{"scenes":["Town03-000"]},"outputs":[],"metrics":{}}"#)
             .with("predictions import", "");
         let cache = "/data/results/coperceive-cache/opv2v/0123456789ab/test";
-        let imported = import_predictions_into(&runner, &profile(), PLAN_ID, output, cache, &store).expect("import");
+        let shown = import_command(&runner, &profile(), PLAN_ID, output, cache, &store)
+            .expect("command")
+            .command;
+        let run = |confirmed: Option<&str>| {
+            import_predictions_into(&runner, &profile(), PLAN_ID, output, cache, &store, confirmed)
+        };
+        let imports = || {
+            let calls = runner.calls();
+            let calls = calls.lock().unwrap();
+            calls.iter().filter(|cmd| cmd.contains("predictions import")).cloned().collect::<Vec<_>>()
+        };
+        // Showing the command imports nothing, and neither does any other text.
+        let keeping = shown.replace(" --force", "");
+        for other in ["", "coperceive predictions import", keeping.as_str()] {
+            let error = run(Some(other)).expect_err(other);
+            assert!(error.contains("changed after it was shown"), "{error}");
+            assert!(error.contains("Nothing was imported"), "{error}");
+        }
+        assert!(imports().is_empty(), "{:?}", imports());
+        let imported = run(Some(&shown)).expect("import");
         assert_eq!(imported.predictions_root, store);
-        let calls = runner.calls();
-        let calls = calls.lock().unwrap();
-        let command = calls.iter().find(|cmd| cmd.contains("predictions import")).expect("import call");
-        assert!(command.contains(&format!("--root {cache} --predictions {store}")), "{command}");
+        assert_eq!(imports(), vec![shown.clone()]);
+        assert!(shown.contains(&format!("--root {cache} --predictions {store}")), "{shown}");
+    }
+
+    #[test]
+    fn an_import_without_a_confirmed_command_contacts_nothing() {
+        let runner = FakeRunner::default();
+        let output = "/data/results/runs/plan-1793222864-c5af819dbd2b";
+        let store = viewer_predictions_root(&profile(), output).expect("store");
+        let error =
+            import_predictions_into(&runner, &profile(), PLAN_ID, output, "/data/scenes", &store, None)
+                .expect_err("not confirmed");
+        assert!(error.contains("not confirmed"), "{error}");
+        assert!(error.contains("Nothing was imported"), "{error}");
+        assert!(runner.calls().lock().unwrap().is_empty());
+    }
+
+    /// tests/test_cluster_actions_parity.py gives the same text to the command line's parser.
+    #[test]
+    fn the_import_command_is_the_fixtures_word_for_word() {
+        let fixture: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/plan_parity/cluster_actions.json"
+        )))
+        .expect("cluster_actions.json");
+        let profile: ServerProfile =
+            serde_json::from_value(fixture["profile"].clone()).expect("the fixture's profile");
+        let case = &fixture["predictions_import"];
+        let text = |key: &str| case[key].as_str().expect(key).to_string();
+        let words: Vec<String> = serde_json::from_value(case["app_argv"].clone()).expect("app_argv");
+        let metrics = serde_json::json!({
+            "schema": "coperceive-pipeline-metrics",
+            "version": 1,
+            "run": {"scenes": [text("scene")]},
+        });
+        let runner = FakeRunner::default()
+            .with("test -s", "")
+            .with("head -n 1", r#"{"source":"bev","agent_id":"vehicle"}"#)
+            .with("metrics.json", &metrics.to_string());
+        let output = text("output_dir");
+        assert_eq!(viewer_predictions_root(&profile, &output), Ok(text("predictions_root")));
+        let found = import_command(
+            &runner,
+            &profile,
+            &text("plan_id"),
+            &output,
+            &text("scenes_root"),
+            &text("predictions_root"),
+        )
+        .expect("command");
+        assert_eq!(found.command, text("command"));
+        assert_eq!(found.command, quote_remote_argv(&words));
+        assert_eq!(found.scenes, vec![text("scene")]);
     }
 
     #[test]

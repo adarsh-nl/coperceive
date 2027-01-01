@@ -48,7 +48,7 @@ The **Settings** modal (`web/src/desktop/SettingsView.tsx`) stores app-wide pref
 
 Shown in the main window (`ClusterDatasetSettings.tsx`):
 
-- **Camera images when preparing**: select **Every server** or a specific server profile (**Same as for every server**, **Read originals from the dataset** *(default)*, or **Save previews in my results folder**). Note: `"Applies to the next prepare; prepared scenes keep theirs. You can still change it in each prepare preview."` When a server is selected, also shows existing preview disk usage and **Remove previews…**.
+- **Camera images when preparing**: select **Every server** or a specific server profile (**Same as for every server**, **Read originals from the dataset** *(default)*, or **Save previews in my results folder**). Note: `"Applies to the next prepare; prepared scenes keep theirs. You can still change it in each prepare preview."` When a server is selected, also shows existing preview disk usage and **Remove previews…**, which opens a dialog with the exact command, the space the previews use and the focus on **Cancel**; only the previews are deleted, and the scenes stay viewable from the originals.
 - **Viewing cache** (default: **2 GB**; choices: `1 GB`, `2 GB`, `5 GB`, `10 GB`, `20 GB`): local cache of sweeps and images streamed over SSH, with **Clear cache**.
 
 ## Model runs

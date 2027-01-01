@@ -2742,6 +2742,10 @@ main > .tab-panel:not([hidden]) {
 .dv.has-inspector {
   grid-template-columns: minmax(0, 1fr) clamp(300px, 22vw, 380px);
 }
+/* The view takes the focus once a scene's prepare job is submitted; it fills the window, so its ring goes inside. */
+.dv:focus-visible {
+  outline-offset: -2px;
+}
 .dv-main {
   display: flex;
   flex-direction: column;
@@ -2891,13 +2895,6 @@ main > .tab-panel:not([hidden]) {
 .dv-script.is-small {
   font-size: 11px;
   max-height: 180px;
-}
-.dv-confirm {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 12.5px;
-  cursor: pointer;
 }
 .dv-path {
   color: var(--primary);

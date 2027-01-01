@@ -461,7 +461,9 @@ server, with no Slurm job and no remote viewer session:
   must lie inside the profile's data, code or results folders. A custom pipeline's
   plan names no dataset: open the dataset first. Its `predictions.jsonl` is then
   imported on the cluster against the open dataset into
-  `<run output>/viewer-predictions` (never into a dataset root).
+  `<run output>/viewer-predictions` (never into a dataset root). The import
+  command is shown in the confirmation dialog first and runs only as shown;
+  nothing is imported without that confirmation.
 - **What crosses the link.** The run is a prediction store at `<run output>/<plan>`
   (`model run --out <run output> --run-id <plan>`). One SSH command
   (`# coperceive-predictions-copy`, the paths as arguments) sends the files the
@@ -633,12 +635,18 @@ the paired comparisons as the result. No real-cluster measurement is claimed.
 | --- | --- | --- |
 | `get_camera_images_setting` | `{ "profileId"?: string }` | `{ "default": "originals"\|"previews", "profile": "originals"\|"previews" \| null, "effective": "originals"\|"previews" }` |
 | `set_camera_images_setting` | `{ "profileId"?: string, "mode": "originals"\|"previews"\|null }` | the same document |
-| `dataset_previews` | `{ "profileId": string, "remove": boolean }` | the `coperceive-cluster-previews-1` document (after removal when `remove`) |
+| `dataset_previews_command` | `{ "profileId": string }` | `string`: the command that removes the previews, as the confirmation dialog shows it; contacts nothing |
+| `dataset_previews` | `{ "profileId": string, "removeCommand"?: string }` | the `coperceive-cluster-previews-1` document (after removal when `removeCommand` is given) |
 
 The setting is stored in `state.json` (`camera_images_default`, and
 `camera_images_by_profile` keyed by profile id). Changing it never touches
 prepared scenes; it only sets what the next prepare preview starts with.
-`dataset_previews` with `remove: true` is called only after the user confirms.
+Without `removeCommand`, `dataset_previews` only reads. It removes the previews
+only when `removeCommand` is exactly the text `dataset_previews_command` gives
+for the profile as it is now, so the command that runs is the one the user
+confirmed. After an edit of the profile that changes the command (the results
+folder, the coperceive command) it is refused and nothing is removed. An edit of
+only the SSH destination does not change the text, so it is not noticed.
 
 ## Desktop prepare/status/open commands (frozen)
 

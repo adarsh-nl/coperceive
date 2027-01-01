@@ -11,6 +11,8 @@ import type React from "react";
 import { updateServer, type ServerEntry, type UpdateServer } from "../hpc";
 import { PrepareOutcome, type PrepareNotice } from "./PrepareOutcome";
 import { ClusterUpdate } from "./ClusterUpdate";
+import { ConfirmCommandDialog } from "../components/ConfirmCommandDialog";
+import { useFocusAfterDialog } from "../components/useFocusAfterDialog";
 import {
   canPrepareWholeDataset,
   indexingLabel,
@@ -31,6 +33,7 @@ import {
   type ClusterRawCheck,
   type ClusterSceneStatusEntry,
   type DatasetPreparePreview,
+  type DatasetPrepareSubmitResult,
   type CameraImagesMode,
   cameraImageChoices,
   datasetPrepareJobStatus,
@@ -65,7 +68,7 @@ import { datasetJobs, publishDatasetJobs, setViewerOpen, subscribeDatasetJobs } 
 import { getPersistentState } from "../local";
 import { isJobActive } from "../runPlan";
 import { getModifierKey } from "../platform";
-import { errorDetails, errorText } from "../errors";
+import { errorDetails, errorSentence, errorText } from "../errors";
 import {
   STATE_LABEL,
   groupScenes,
@@ -77,6 +80,16 @@ import {
   type SceneRowState,
 } from "./grouping";
 import { useDatasetGrouping } from "./groupingSetting";
+
+/**
+ * The prepare job the confirmation dialog asks about, fixed when it opens: the script shown
+ * and the hash sent are those of one preview, whatever the panel shows meanwhile.
+ */
+interface PrepareToConfirm {
+  /** The one scene to prepare and view, or null for the whole dataset. */
+  sceneId: string | null;
+  preview: DatasetPreparePreview;
+}
 
 export interface SubmittedJob {
   jobId: string;
@@ -165,13 +178,11 @@ function CameraImagesChoice({
   name,
   value,
   previewBytes,
-  disabled,
   onChange,
 }: {
   name: string;
   value: CameraImagesMode;
   previewBytes: number;
-  disabled?: boolean;
   onChange: (mode: CameraImagesMode) => void;
 }) {
   return (
@@ -194,13 +205,34 @@ function CameraImagesChoice({
           name={name}
           value={choice.mode}
           checked={value === choice.mode}
-          disabled={disabled}
           title={choice.label}
           description={choice.detail}
           onChange={() => onChange(choice.mode)}
         />
       ))}
     </fieldset>
+  );
+}
+
+/** The time a reply arrived; only read in callbacks, never while rendering. */
+function clockTime(): number {
+  return Date.now();
+}
+
+/** What to check with the script before a prepare job is submitted. */
+function PrepareFacts({ preview }: { preview: DatasetPreparePreview }) {
+  const tasks = preview.array_tasks ?? preview.cpus_per_task;
+  const images = cameraImageChoices(preview.estimated_preview_bytes).find((choice) => choice.mode === preview.images);
+  return (
+    <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+      <li>
+        {tasks} task{tasks === 1 ? "" : "s"} of 1 CPU, at most {preview.throttle} at once · no GPU · partition {preview.partition} ·
+        walltime {preview.walltime}
+      </li>
+      <li>{prepareEstimateLine(preview)}</li>
+      <li>Cache root: {preview.cache_root}</li>
+      <li>Camera images: {images?.label ?? preview.images}</li>
+    </ul>
   );
 }
 
@@ -394,8 +426,6 @@ export default function DatasetView({
   // Prepare Whole Dataset state
   const [showPrepareModal, setShowPrepareModal] = useState(false);
   const [preparePreview, setPreparePreview] = useState<DatasetPreparePreview | null>(null);
-  const [prepareConfirmed, setPrepareConfirmed] = useState(false);
-  const [prepareBusy, setPrepareBusy] = useState(false);
   const [prepareOutcome, setPrepareOutcome] = useState<PrepareNotice | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [throttleDraft, setThrottleDraft] = useState<string | null>(null);
@@ -404,9 +434,25 @@ export default function DatasetView({
   // Single scene prepare modal/state
   const [singleScenePrepare, setSingleScenePrepare] = useState<string | null>(null);
   const [singlePreparePreview, setSinglePreparePreview] = useState<DatasetPreparePreview | null>(null);
-  const [singleConfirmed, setSingleConfirmed] = useState(false);
   const [singlePrepareError, setSinglePrepareError] = useState<string | null>(null);
-  const [autoOpenSceneId, setAutoOpenSceneId] = useState<string | null>(null);
+  // The scene the panel is for now: a preview that arrives for another one is not shown.
+  // Written with the state and not during a render: a reply can arrive before the next render.
+  const singleSceneRef = useRef<string | null>(null);
+  const showScenePanel = (sceneId: string | null) => {
+    singleSceneRef.current = sceneId;
+    setSingleScenePrepare(sceneId);
+  };
+  // The scene to open once it is ready. A ref: the poll timer keeps the first render's functions.
+  const autoOpenSceneRef = useRef<string | null>(null);
+
+  const [confirming, setConfirming] = useState<PrepareToConfirm | null>(null);
+  const confirmsWhole = useRef(false);
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const focusOutcome = useFocusAfterDialog(
+    confirming !== null,
+    () => (confirmsWhole.current ? outcomeRef.current : null) ?? sectionRef.current,
+  );
 
   // Filter & Selection
   const [filterQuery, setFilterQuery] = useState("");
@@ -625,11 +671,11 @@ export default function DatasetView({
         nextMap.set(entry.scene_id, entry);
       }
       setStatuses(nextMap);
-      setLastStatusAt(Date.now());
+      setLastStatusAt(clockTime());
 
-      if (autoOpenSceneId && nextMap.get(autoOpenSceneId)?.state === "ready") {
-        const idToOpen = autoOpenSceneId;
-        setAutoOpenSceneId(null);
+      const idToOpen = autoOpenSceneRef.current;
+      if (idToOpen && nextMap.get(idToOpen)?.state === "ready") {
+        autoOpenSceneRef.current = null;
         void openSceneInViewerRef.current(idToOpen);
       }
 
@@ -845,9 +891,10 @@ export default function DatasetView({
       return;
     }
 
-    setSingleScenePrepare(sceneId);
-    setSingleConfirmed(false);
+    showScenePanel(sceneId);
+    setSinglePreparePreview(null);
     setSinglePrepareError(null);
+    setOpenError(null);
     try {
       const preview = await datasetPrepare(profile.id, {
         adapter: dataset.adapter || "opv2v",
@@ -855,6 +902,7 @@ export default function DatasetView({
         split: dataset.split,
         scenes: [sceneId],
       });
+      if (singleSceneRef.current !== sceneId) return;
       if (preview.cache_root) {
         setServerCacheRoot(preview.cache_root);
       }
@@ -877,54 +925,20 @@ export default function DatasetView({
     return () => unlisten?.();
   }, [initialStatuses]);
 
-  const handleConfirmSingleScenePrepare = async () => {
-    if (!singleScenePrepare || !singlePreparePreview) return;
-    try {
-      const submitted = await datasetPrepareSubmit(profile.id, singlePreparePreview.preview_hash, true);
-      trackJob(submitted, singlePreparePreview.job_name, [singleScenePrepare]);
-      setAutoOpenSceneId(singleScenePrepare);
-      setSingleScenePrepare(null);
-      setSinglePreparePreview(null);
-      setSinglePrepareError(null);
-      startPolling();
-    } catch (err) {
-      const recovery = await recoverFromRefusedPrepareSubmit(
-        profile.id,
-        {
-          adapter: dataset.adapter || "opv2v",
-          rawRoot: dataset.raw_root || dataset.path,
-          split: dataset.split,
-          scenes: [singleScenePrepare],
-          images: singlePreparePreview.images,
-        },
-        err,
-      );
-      setSinglePrepareError(recovery.error);
-      setSingleConfirmed(recovery.confirmed);
-      if (recovery.newPreview) {
-        if (recovery.newPreview.cache_root) {
-          setServerCacheRoot(recovery.newPreview.cache_root);
-        }
-        setSinglePreparePreview(recovery.newPreview);
-      }
-    }
-  };
-
   const handleSingleImagesChange = async (images: CameraImagesMode) => {
-    if (!singleScenePrepare) return;
-    setSingleConfirmed(false);
+    const sceneId = singleScenePrepare;
+    if (!sceneId) return;
     setSinglePrepareError(null);
     setSingleImagesPending(images);
     try {
-      setSinglePreparePreview(
-        await datasetPrepare(profile.id, {
-          adapter: dataset.adapter || "opv2v",
-          rawRoot: dataset.raw_root || dataset.path,
-          split: dataset.split,
-          scenes: [singleScenePrepare],
-          images,
-        }),
-      );
+      const preview = await datasetPrepare(profile.id, {
+        adapter: dataset.adapter || "opv2v",
+        rawRoot: dataset.raw_root || dataset.path,
+        split: dataset.split,
+        scenes: [sceneId],
+        images,
+      });
+      if (singleSceneRef.current === sceneId) setSinglePreparePreview(preview);
     } catch (err) {
       setSinglePrepareError(errorDetails(err) || errorText(err));
     } finally {
@@ -936,7 +950,6 @@ export default function DatasetView({
     const value = Number(throttleDraft);
     setThrottleDraft(null);
     if (!preparePreview || !Number.isInteger(value) || value < 1 || value === preparePreview.throttle) return;
-    setPrepareConfirmed(false);
     setPrepareError(null);
     setWholeThrottlePending(true);
     try {
@@ -959,7 +972,6 @@ export default function DatasetView({
 
   const handleWholeImagesChange = async (images: CameraImagesMode) => {
     if (!preparePreview || images === preparePreview.images) return;
-    setPrepareConfirmed(false);
     setPrepareError(null);
     setWholeImagesPending(images);
     try {
@@ -982,9 +994,11 @@ export default function DatasetView({
 
   const handlePrepareWholeDatasetClick = async () => {
     setShowPrepareModal(true);
-    setPrepareConfirmed(false);
+    // An earlier preview may be used up by its submit: nothing to confirm until the new one is here.
+    setPreparePreview(null);
     setPrepareError(null);
     setPrepareOutcome(null);
+    setOpenError(null);
 
     try {
       const preview = await datasetPrepare(profile.id, {
@@ -1002,14 +1016,59 @@ export default function DatasetView({
     }
   };
 
-  const handleConfirmWholeDatasetSubmit = async () => {
-    if (!preparePreview || !prepareConfirmed) return;
-    setPrepareBusy(true);
-    setPrepareError(null);
+  const askToPrepare = (opener: HTMLButtonElement, asked: PrepareToConfirm) => {
+    // Some webviews do not focus a button on a mouse click; the dialog gives the focus back to it.
+    opener.focus();
+    confirmsWhole.current = asked.sceneId === null;
+    setConfirming(asked);
+  };
 
+  /**
+   * A refused submit used up its preview: make the script again and show it in the panel,
+   * where it has to be confirmed in a new dialog. Returns what the open dialog says.
+   */
+  const prepareAgain = async ({ sceneId, preview }: PrepareToConfirm, submitError: unknown): Promise<string> => {
+    const { error, newPreview } = await recoverFromRefusedPrepareSubmit(
+      profile.id,
+      {
+        adapter: dataset.adapter || "opv2v",
+        rawRoot: dataset.raw_root || dataset.path,
+        split: dataset.split,
+        scenes: sceneId === null ? wholeDatasetScenes(statuses.size) : [sceneId],
+        images: preview.images,
+        workers: sceneId === null ? preview.throttle : undefined,
+      },
+      submitError,
+    );
+    const reason = errorSentence(error);
+    if (newPreview?.cache_root) setServerCacheRoot(newPreview.cache_root);
+    if (sceneId === null) {
+      setPreparePreview(newPreview);
+      setPrepareError(error);
+      setShowPrepareModal(newPreview !== null);
+    } else {
+      setSinglePreparePreview(newPreview);
+      setSinglePrepareError(error);
+      showScenePanel(newPreview ? sceneId : null);
+    }
+    if (newPreview) return `${reason} The script was made again; read it in the page.`;
+    // The old script cannot be submitted any more, so its panel does not stay.
+    const message = `${reason} The script could not be made again, so its panel was closed. Start the preparation again from this page.`;
+    setOpenError(message);
+    return message;
+  };
+
+  // Called by the dialog once confirmed; a failure is thrown so the dialog says what happened.
+  const submitPrepare = async (asked: PrepareToConfirm) => {
+    const { sceneId, preview } = asked;
+    let submitted: DatasetPrepareSubmitResult;
     try {
-      const res = await datasetPrepareSubmit(profile.id, preparePreview.preview_hash, true);
-      trackJob(res, preparePreview.job_name, "all");
+      submitted = await datasetPrepareSubmit(profile.id, preview.preview_hash, true);
+    } catch (err) {
+      throw new Error(await prepareAgain(asked, err));
+    }
+    trackJob(submitted, preview.job_name, sceneId === null ? "all" : [sceneId]);
+    if (sceneId === null) {
       const settings = await getPersistentState().catch(() => null);
       if (settings?.open_first_ready_scene !== false) {
         openFirstReadyRef.current = new Set(
@@ -1020,34 +1079,21 @@ export default function DatasetView({
       }
       setPrepareOutcome({
         tone: "ok",
-        text: `Submitted preparation job ${res.job_id}. Scenes show Queued until it reaches them.`,
+        text: `Submitted preparation job ${submitted.job_id}. Scenes show Queued until it reaches them.`,
       });
+      setPrepareError(null);
       setShowPrepareModal(false);
-      startPolling();
-    } catch (err) {
-      const recovery = await recoverFromRefusedPrepareSubmit(
-        profile.id,
-        {
-          adapter: dataset.adapter || "opv2v",
-          rawRoot: dataset.raw_root || dataset.path,
-          split: dataset.split,
-          scenes: wholeDatasetScenes(statuses.size),
-          images: preparePreview.images,
-          workers: preparePreview.throttle,
-        },
-        err,
-      );
-      setPrepareError(recovery.error);
-      setPrepareConfirmed(recovery.confirmed);
-      if (recovery.newPreview) {
-        if (recovery.newPreview.cache_root) {
-          setServerCacheRoot(recovery.newPreview.cache_root);
-        }
-        setPreparePreview(recovery.newPreview);
+    } else {
+      autoOpenSceneRef.current = sceneId;
+      if (singleSceneRef.current === sceneId) {
+        showScenePanel(null);
+        setSinglePreparePreview(null);
+        setSinglePrepareError(null);
       }
-    } finally {
-      setPrepareBusy(false);
     }
+    focusOutcome();
+    setConfirming(null);
+    startPolling();
   };
 
   // -- the rows: only what the index, the status and this install's own jobs say --
@@ -1154,7 +1200,6 @@ export default function DatasetView({
   };
 
   // Keyboard: ↑↓ select, ↵ open or prepare, "/" filter (⌘\ is the shell's sidebar toggle).
-  const sectionRef = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const onGridKeyDown = (event: React.KeyboardEvent) => {
     if (ordered.length === 0) return;
@@ -1242,6 +1287,7 @@ export default function DatasetView({
   return (
     <section
       ref={sectionRef}
+      tabIndex={-1}
       aria-label="Dataset view"
       className={`dv${showInspector ? " has-inspector" : ""}`}
     >
@@ -1363,7 +1409,11 @@ export default function DatasetView({
                 <ErrorLines text={openError} />
               </div>
             ) : null}
-            {prepareOutcome ? <PrepareOutcome notice={prepareOutcome} /> : null}
+            {prepareOutcome ? (
+              <div ref={outcomeRef} tabIndex={-1}>
+                <PrepareOutcome notice={prepareOutcome} />
+              </div>
+            ) : null}
             {showPrepareModal ? (
               <div className="dv-prepare-panel">
                 <h2 style={{ margin: "0 0 4px", fontSize: "14px", color: "var(--text)" }}>
@@ -1398,7 +1448,7 @@ export default function DatasetView({
                         max={16}
                         aria-label="Scenes at once"
                         value={throttleDraft ?? String(preparePreview.throttle)}
-                        disabled={prepareBusy || wholeThrottlePending}
+                        disabled={wholeThrottlePending}
                         onChange={(event) => setThrottleDraft(event.target.value)}
                         onBlur={() => void handleWholeThrottleCommit()}
                         onKeyDown={(event) => {
@@ -1418,7 +1468,6 @@ export default function DatasetView({
                       name="whole-camera-images"
                       value={wholeImagesPending ?? preparePreview.images}
                       previewBytes={preparePreview.estimated_preview_bytes}
-                      disabled={prepareBusy}
                       onChange={(mode) => void handleWholeImagesChange(mode)}
                     />
                     {wholeImagesPending || wholeThrottlePending ? (
@@ -1433,19 +1482,19 @@ export default function DatasetView({
                     >
                       {preparePreview.script}
                     </pre>
-                    <label className="dv-confirm">
-                      <input type="checkbox" checked={prepareConfirmed} onChange={(e) => setPrepareConfirmed(e.target.checked)} />
-                      I have read the full job script above and confirm this preparation submission.
-                    </label>
                     <div style={{ display: "flex", gap: "8px", marginTop: "10px" }}>
                       <button
                         type="button"
                         className="c-button btn-primary"
-                        disabled={!prepareConfirmed || prepareBusy || wholeImagesPending !== null || wholeThrottlePending}
-                        onClick={() => void handleConfirmWholeDatasetSubmit()}
+                        disabled={wholeImagesPending !== null || wholeThrottlePending}
+                        onClick={(event) => {
+                          // A typed "Scenes at once" first makes its own script, which is then the one to confirm.
+                          if (throttleDraft !== null) void handleWholeThrottleCommit();
+                          else askToPrepare(event.currentTarget, { sceneId: null, preview: preparePreview });
+                        }}
                         style={{ padding: "5px 12px", borderRadius: "6px", fontSize: "12.5px" }}
                       >
-                        {prepareBusy ? "Submitting…" : "Confirm and submit prepare job"}
+                        Submit prepare job…
                       </button>
                       <button
                         type="button"
@@ -1458,7 +1507,21 @@ export default function DatasetView({
                     </div>
                   </>
                 ) : (
-                  <div style={{ fontSize: "12px", color: "var(--text-tertiary)" }}>Generating submission script preview…</div>
+                  <>
+                    {prepareError === null ? (
+                      <div style={{ fontSize: "12px", color: "var(--text-tertiary)" }}>Generating submission script preview…</div>
+                    ) : null}
+                    <div style={{ display: "flex", gap: "8px", marginTop: "10px" }}>
+                      <button
+                        type="button"
+                        className="c-button btn-secondary"
+                        onClick={() => setShowPrepareModal(false)}
+                        style={{ padding: "5px 12px", borderRadius: "6px", fontSize: "12.5px" }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </>
                 )}
               </div>
             ) : null}
@@ -1489,25 +1552,23 @@ export default function DatasetView({
                 <pre aria-label="Prepare scene script" aria-busy={singleImagesPending !== null} className="dv-script is-small">
                   {singlePreparePreview.script}
                 </pre>
-                <label className="dv-confirm">
-                  <input type="checkbox" checked={singleConfirmed} onChange={(e) => setSingleConfirmed(e.target.checked)} />
-                  Confirm preparing scene {singleScenePrepare}
-                </label>
                 <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
                   <button
                     type="button"
                     className="c-button btn-primary"
-                    disabled={!singleConfirmed || singleImagesPending !== null}
-                    onClick={() => void handleConfirmSingleScenePrepare()}
+                    disabled={singleImagesPending !== null}
+                    onClick={(event) =>
+                      askToPrepare(event.currentTarget, { sceneId: singleScenePrepare, preview: singlePreparePreview })
+                    }
                     style={{ padding: "5px 12px", borderRadius: "6px", fontSize: "12px" }}
                   >
-                    Start preparation & view
+                    Prepare and view…
                   </button>
                   <button
                     type="button"
                     className="c-button btn-secondary"
                     onClick={() => {
-                      setSingleScenePrepare(null);
+                      showScenePanel(null);
                       setSinglePrepareError(null);
                     }}
                     style={{ padding: "5px 12px", borderRadius: "6px", fontSize: "12px" }}
@@ -1863,6 +1924,24 @@ export default function DatasetView({
             </section>
           ) : null}
         </aside>
+      ) : null}
+      {confirming ? (
+        <ConfirmCommandDialog
+          title={confirming.sceneId === null ? "Submit this prepare job?" : `Prepare scene ${confirming.sceneId}?`}
+          serverName={profile.profile.name || "the server"}
+          effect={
+            confirming.sceneId === null
+              ? "this sends the script below to the scheduler as one batch job, which writes the prepared scenes into the cache root"
+              : "this sends the script below to the scheduler as one batch job, which writes the prepared scene into the cache root; the viewer opens once the scene is ready"
+          }
+          details={<PrepareFacts preview={confirming.preview} />}
+          command={{ state: "ready", text: confirming.preview.script }}
+          commandLabel="Job script"
+          confirmLabel={confirming.sceneId === null ? "Submit prepare job" : "Prepare and view"}
+          busyLabel="Submitting…"
+          onConfirm={() => submitPrepare(confirming)}
+          onCancel={() => setConfirming(null)}
+        />
       ) : null}
     </section>
   );

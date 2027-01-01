@@ -27,6 +27,12 @@ export function errorText(error: unknown, fallback = "Something went wrong. Try 
   return first.replace(/^(?:Error|TypeError):\s*/, "");
 }
 
+/** The whole message, ending its sentence, for a text that goes on after it (the confirmation dialog). */
+export function errorSentence(error: unknown): string {
+  const text = errorDetails(error) || errorText(error);
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 /** True when the message has more than its first line (worth a "Details" toggle). */
 export function hasMoreDetails(error: unknown): boolean {
   return errorDetails(error).split("\n").filter((line) => line.trim()).length > 1;

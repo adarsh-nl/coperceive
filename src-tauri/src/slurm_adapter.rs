@@ -808,9 +808,10 @@ impl SchedulerAdapter for SlurmAdapter {
 
     fn cancel(&self, job_id: &str) -> Result<(), String> {
         validate_job_id(job_id)?;
+        let command = crate::job_watch::cancel_command(job_id)?;
         let result = self
             .runner
-            .run(&format!("scancel {job_id}"), Duration::from_secs(10), None)
+            .run(&command, Duration::from_secs(10), None)
             .map_err(|e| self.plain_error("cancel the job", &e))?;
         if !result.success {
             return Err(self.plain_error(

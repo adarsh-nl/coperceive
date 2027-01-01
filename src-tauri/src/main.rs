@@ -1251,6 +1251,19 @@ fn open_stream_dataset(state: &AppState) -> Option<(String, String, String)> {
         })
 }
 
+/// That dataset for Open predictions, when it is on this server.
+fn open_run_dataset(
+    state: &AppState,
+    profile_id: &str,
+) -> Option<coperceive_desktop::run_predictions::RunDataset> {
+    open_stream_dataset(state)
+        .filter(|(profile, _, _)| profile == profile_id)
+        .map(|(_, scenes, raw_root)| coperceive_desktop::run_predictions::RunDataset {
+            scenes,
+            raw_root,
+        })
+}
+
 /// That dataset for the fault studio's notes: Open predictions may give it another raw root.
 fn open_studio_dataset(state: &AppState) -> Option<studio_job::StudioDataset> {
     open_stream_dataset(state)
@@ -4108,18 +4121,25 @@ async fn job_watch_logs(
     .map_err(|error| format!("Could not read the job log: {error}"))?
 }
 
-/// Cancels a running/pending job this app submitted, after an explicit confirm.
+/// The command that cancels a job, as the confirmation dialog shows it. Contacts nothing.
+#[tauri::command]
+fn cancel_run_job_command(job_id: String) -> Result<String, String> {
+    job_watch::cancel_command(&job_id)
+}
+
+/// Cancels a running/pending job this app submitted; `command` is the confirmed text of
+/// `cancel_run_job_command`.
 #[tauri::command]
 async fn cancel_run_job(
     profile_id: String,
     plan_id: String,
     job_id: String,
-    confirmed: bool,
+    command: String,
 ) -> Result<JobCancelResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        job_watch::cancel_job(&runner, &entry.profile, &plan_id, &job_id, confirmed)
+        job_watch::cancel_job(&runner, &entry.profile, &plan_id, &job_id, &command)
     })
     .await
     .map_err(|error| format!("Could not cancel the job: {error}"))?
@@ -4181,53 +4201,78 @@ async fn run_evaluation(
     .map_err(|error| format!("Could not read the scoring record: {error}"))?
 }
 
+/// The command "Open predictions" runs on the server for this run, as the confirmation
+/// dialog shows it: the import of a custom pipeline's predictions. None for a built-in
+/// model's run, which is only read. Reads the saved plan and the run's output, nothing else.
+#[tauri::command]
+async fn open_predictions_command(
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    plan_id: String,
+) -> Result<Option<String>, String> {
+    use coperceive_desktop::run_predictions::find_run;
+    let entry = find_server_entry(&profile_id)?;
+    let open_dataset = open_run_dataset(&state, &profile_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let runner = plan_runner(&entry)?;
+        let run = find_run(&runner, &entry.profile, &plan_id, open_dataset)?;
+        let Some(output_dir) = &run.import_from else {
+            return Ok(None);
+        };
+        job_report::import_command(
+            &runner,
+            &entry.profile,
+            &plan_id,
+            output_dir,
+            &run.dataset.scenes,
+            &run.store,
+        )
+        .map(|import| Some(import.command))
+    })
+    .await
+    .map_err(|error| format!("Could not read the run: {error}"))?
+}
+
 /// Job watch's and Run history's "Open predictions": opens the run's predictions in
 /// the app's stream viewer, the server `dataset_open` uses (same reuse, same token,
 /// no remote viewer session). A built-in model's run is already a prediction store
 /// (`<output_dir>/<plan>`) on the scenes its run line read. A custom pipeline's
 /// `predictions.jsonl` is first imported on the cluster against the open dataset into
-/// `<output_dir>/viewer-predictions`. The run's viewer files are then copied into the
-/// server's local predictions root and the viewer opens on the run's first scene.
+/// `<output_dir>/viewer-predictions`; `command` is that import's confirmed text
+/// (`open_predictions_command`), without which a custom run is refused. The run's viewer
+/// files are then copied into the server's local predictions root and the viewer opens on
+/// the run's first scene.
 #[tauri::command]
 async fn open_predictions(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     plan_id: String,
+    command: Option<String>,
 ) -> Result<ImportedPredictions, String> {
-    use coperceive_desktop::run_predictions::{self, RunSource};
+    use coperceive_desktop::run_predictions::find_run;
     let entry = find_server_entry(&profile_id)?;
     // The dataset the live stream server reads, for a custom pipeline's run.
-    let open_dataset = open_stream_dataset(&state).filter(|(profile, _, _)| profile == &profile_id);
+    let open_dataset = open_run_dataset(&state, &profile_id);
     // Read the saved plan; for a custom pipeline, import against the open dataset.
     let (cache, raw_root, store) = {
         let entry = entry.clone();
         let plan_id = plan_id.clone();
         tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, String), String> {
             let runner = plan_runner(&entry)?;
-            let plan = job_submit::load_saved_plan(&runner, &entry.profile, &plan_id)?;
-            match run_predictions::run_source(&plan, &entry.profile)? {
-                RunSource::Builtin { dataset, store } => Ok((dataset.scenes, dataset.raw_root, store)),
-                RunSource::Custom { output_dir } => {
-                    let (_, cache, raw_root) = open_dataset.ok_or_else(|| {
-                        "This run is from a custom pipeline, whose plan does not record the \
-                         dataset it ran on. Open that dataset in Datasets first, then Open \
-                         predictions again."
-                            .to_string()
-                    })?;
-                    let cache = run_predictions::check_stream_root(&entry.profile, &cache, "dataset")?;
-                    let store = job_report::viewer_predictions_root(&entry.profile, &output_dir)?;
-                    job_report::import_predictions_into(
-                        &runner,
-                        &entry.profile,
-                        &plan_id,
-                        &output_dir,
-                        &cache,
-                        &store,
-                    )?;
-                    Ok((cache, raw_root, store))
-                }
+            let run = find_run(&runner, &entry.profile, &plan_id, open_dataset)?;
+            if let Some(output_dir) = &run.import_from {
+                job_report::import_predictions_into(
+                    &runner,
+                    &entry.profile,
+                    &plan_id,
+                    output_dir,
+                    &run.dataset.scenes,
+                    &run.store,
+                    command.as_deref(),
+                )?;
             }
+            Ok((run.dataset.scenes, run.dataset.raw_root, run.store))
         })
         .await
         .map_err(|error| format!("Could not read the run: {error}"))??
@@ -5100,13 +5145,22 @@ async fn set_camera_images_setting(
     .map_err(|error| format!("Could not save the setting: {error}"))
 }
 
-/// Disk used by camera previews in a profile's cache; `remove` deletes only the
-/// previews (the UI asks for confirmation first).
+/// The command that deletes a profile's camera previews, as the confirmation dialog shows
+/// it. Contacts nothing.
+#[tauri::command]
+async fn dataset_previews_command(profile_id: String) -> Result<String, String> {
+    let entry = find_server_entry(&profile_id)?;
+    coperceive_desktop::cluster_datasets::remove_previews_command(&entry.profile)
+}
+
+/// Disk used by camera previews in a profile's cache; with `remove_command`, the confirmed
+/// text of `dataset_previews_command`, delete the previews (only them). Without it this
+/// only reads.
 #[tauri::command]
 async fn dataset_previews(
     app: tauri::AppHandle,
     profile_id: String,
-    remove: bool,
+    remove_command: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (app_version, state) = cluster_versions(&app);
     tauri::async_runtime::spawn_blocking(move || {
@@ -5117,6 +5171,7 @@ async fn dataset_previews(
             profile_id: &profile_id,
             cache: &state.cluster_versions,
         };
+        let remove = remove_command.as_deref();
         coperceive_desktop::cluster_datasets::previews(&runner, &entry.profile, &versions, remove)
     })
     .await
@@ -5564,11 +5619,22 @@ fn run_dataset_flow_probe(
                     ),
                 )
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
-                "dataset_previews" => tauri::async_runtime::block_on(dataset_previews(
-                    app.clone(),
-                    arg_text(&args, "profileId")?,
-                    args.get("remove").and_then(serde_json::Value::as_bool).unwrap_or(false),
-                )),
+                // A step's `remove: true` confirms the command the UI would show.
+                "dataset_previews" => {
+                    let profile_id = arg_text(&args, "profileId")?;
+                    let remove = args.get("remove").and_then(serde_json::Value::as_bool);
+                    let command = if remove == Some(true) {
+                        let shown = dataset_previews_command(profile_id.clone());
+                        Some(tauri::async_runtime::block_on(shown)?)
+                    } else {
+                        None
+                    };
+                    tauri::async_runtime::block_on(dataset_previews(
+                        app.clone(),
+                        profile_id,
+                        command,
+                    ))
+                }
                 "dataset_open" => tauri::async_runtime::block_on(dataset_open(
                     app.clone(),
                     state,
@@ -5582,16 +5648,27 @@ fn run_dataset_flow_probe(
                 .and_then(|payload| {
                     serde_json::to_value(payload).map_err(|error| error.to_string())
                 }),
-                // Job watch's and Run history's "Open predictions" (the same command).
-                "open_predictions" => tauri::async_runtime::block_on(open_predictions(
-                    app.clone(),
-                    state,
-                    arg_text(&args, "profileId")?,
-                    arg_text(&args, "planId")?,
-                ))
-                .and_then(|payload| {
-                    serde_json::to_value(payload).map_err(|error| error.to_string())
-                }),
+                // Job watch's and Run history's "Open predictions" (the same commands: the
+                // import's text first, which the step confirms when there is one).
+                "open_predictions" => {
+                    let profile_id = arg_text(&args, "profileId")?;
+                    let plan_id = arg_text(&args, "planId")?;
+                    let shown = tauri::async_runtime::block_on(open_predictions_command(
+                        app.state::<Arc<AppState>>(),
+                        profile_id.clone(),
+                        plan_id.clone(),
+                    ))?;
+                    tauri::async_runtime::block_on(open_predictions(
+                        app.clone(),
+                        state,
+                        profile_id,
+                        plan_id,
+                        shown,
+                    ))
+                    .and_then(|payload| {
+                        serde_json::to_value(payload).map_err(|error| error.to_string())
+                    })
+                }
                 other => Err(format!("{other:?} is not a dataset command.")),
             }
         })();
@@ -5982,6 +6059,7 @@ fn main() {
             remember_cluster_dataset,
             last_cluster_dataset,
             dataset_prepare_job_status,
+            dataset_previews_command,
             dataset_previews,
             build_run_plan,
             save_run_plan,
@@ -5993,10 +6071,12 @@ fn main() {
             diagnostics_copy_text,
             diagnostics_startup_crash,
             diagnostics_save_zip,
+            cancel_run_job_command,
             cancel_run_job,
             prediction_stream,
             run_metrics,
             run_evaluation,
+            open_predictions_command,
             open_predictions,
             list_run_history,
             preview_repro_card,
@@ -6284,16 +6364,22 @@ fn main() {
                                 Ok(serde_json::json!({"ok": true, "logs": tail}))
                             }
                             "cancel" => {
+                                // `confirmed: true` confirms the command the UI would show.
                                 let confirmed = payload
                                     .get("confirmed")
                                     .and_then(serde_json::Value::as_bool)
                                     .unwrap_or(false);
+                                let command = if confirmed {
+                                    job_watch::cancel_command(&job_id)?
+                                } else {
+                                    String::new()
+                                };
                                 let cancelled = job_watch::cancel_job(
                                     &runner,
                                     &entry.profile,
                                     &plan_id,
                                     &job_id,
-                                    confirmed,
+                                    &command,
                                 )?;
                                 Ok(serde_json::json!({"ok": true, "cancel": cancelled}))
                             }
@@ -6346,12 +6432,24 @@ fn main() {
                                     .ok_or_else(|| {
                                         "The profile has no data root to import into.".to_string()
                                     })?;
-                                let imported = job_report::import_predictions(
+                                let (root, store) =
+                                    job_report::data_root_store(&entry.profile, &data_root)?;
+                                let shown = job_report::import_command(
                                     &runner,
                                     &entry.profile,
                                     &plan_id,
                                     &plan.output_dir,
-                                    &data_root,
+                                    &root,
+                                    &store,
+                                )?;
+                                let imported = job_report::import_predictions_into(
+                                    &runner,
+                                    &entry.profile,
+                                    &plan_id,
+                                    &plan.output_dir,
+                                    &root,
+                                    &store,
+                                    Some(&shown.command),
                                 )?;
                                 Ok(serde_json::json!({"ok": true, "imported": imported}))
                             }

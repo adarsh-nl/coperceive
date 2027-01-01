@@ -1184,10 +1184,21 @@ export async function setCameraImagesSetting(
   return { default: "originals", profile: mode, effective: mode ?? "originals" };
 }
 
-/** Disk used by camera previews in a server's cache; `remove` deletes only them. */
-export async function datasetPreviews(profileId: string, remove: boolean): Promise<CameraPreviewsUsage> {
+/** The command that removes the camera previews on this server, as the app would run it. */
+export async function datasetPreviewsCommand(profileId: string): Promise<string> {
   if (isTauriEnvironment()) {
-    return await tauriInvoke<CameraPreviewsUsage>("dataset_previews", { profileId, remove });
+    return await tauriInvoke<string>("dataset_previews_command", { profileId });
+  }
+  throw new Error("Removing previews is only available in the desktop app.");
+}
+
+/**
+ * Disk used by camera previews in a server's cache. With `removeCommand`, the text the user
+ * confirmed, it deletes them (and only them); with null it only reads.
+ */
+export async function datasetPreviews(profileId: string, removeCommand: string | null): Promise<CameraPreviewsUsage> {
+  if (isTauriEnvironment()) {
+    return await tauriInvoke<CameraPreviewsUsage>("dataset_previews", { profileId, removeCommand });
   }
   return { schema: "coperceive-cluster-previews-1", bytes: 0, files: 0, scenes: 0 };
 }
@@ -1279,18 +1290,15 @@ export async function datasetOpen(
 
 export interface PrepareSubmissionRecovery {
   error: string;
-  confirmed: boolean;
   newPreview: DatasetPreparePreview | null;
-  submitDisabled: boolean;
 }
 
 /**
  * Recovers from a refused prepare submission:
  * When submit returns an error:
  * 1. Shows the error in plain words.
- * 2. Calls datasetPrepare again to regenerate preview and show the new script.
- * 3. Resets the confirm checkbox so the user confirms the new preview.
- * 4. Never resubmits automatically (submitDisabled is true until reconfirmed).
+ * 2. Calls datasetPrepare again to regenerate preview and show the new script (null when that fails too).
+ * 3. Never resubmits: the user confirms the new preview in a new dialog.
  */
 export async function recoverFromRefusedPrepareSubmit(
   profileId: string,
@@ -1313,8 +1321,6 @@ export async function recoverFromRefusedPrepareSubmit(
   }
   return {
     error: errorMsg,
-    confirmed: false,
     newPreview,
-    submitDisabled: true,
   };
 }

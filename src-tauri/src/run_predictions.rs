@@ -8,6 +8,7 @@
 //! - [`run_dataset`]: which prepared scenes (and raw root) a saved plan ran on, so
 //!   the viewer streams the right dataset;
 //! - [`run_store`]: where the run's prediction store is on the cluster;
+//! - [`find_run`]: both for a run of either kind, and whether it must be imported first;
 //! - [`copy_run`]: a bounded, byte-exact copy of the files the viewer reads from
 //!   `<store>/<run>` into the local predictions root the server was started with.
 //!
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::hpc::{is_under, normalise_path, ServerProfile};
 use crate::run_plan::RunPlan;
+use crate::slurm_adapter::RemoteRunner;
 use crate::ssh::{shell_quote, SshTarget};
 
 /// The files of a run the viewer reads (`coperceive/evaluation/predictions.py`
@@ -157,6 +159,48 @@ pub fn run_source(plan: &RunPlan, profile: &ServerProfile) -> Result<RunSource, 
         return Ok(RunSource::Custom { output_dir });
     }
     Ok(RunSource::Builtin { dataset: run_dataset(plan, profile)?, store: output_dir })
+}
+
+/// Where a saved run's predictions are on the cluster, and the dataset they are on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundRun {
+    pub dataset: RunDataset,
+    pub store: String,
+    /// The output directory of a custom pipeline's run, whose `predictions.jsonl` must be
+    /// imported into `store` first ([`crate::job_report::import_command`]); None for a
+    /// built-in model's run, which is only read.
+    pub import_from: Option<String>,
+}
+
+/// Reads the saved plan of a run and says where its predictions are. A custom pipeline's run
+/// is imported against `open_dataset`, the dataset the live stream server reads. Writes
+/// nothing.
+pub fn find_run(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    plan_id: &str,
+    open_dataset: Option<RunDataset>,
+) -> Result<FoundRun, String> {
+    let plan = crate::job_submit::load_saved_plan(runner, profile, plan_id)?;
+    match run_source(&plan, profile)? {
+        RunSource::Builtin { dataset, store } => {
+            Ok(FoundRun { dataset, store, import_from: None })
+        }
+        RunSource::Custom { output_dir } => {
+            let RunDataset { scenes, raw_root } = open_dataset.ok_or_else(|| {
+                "This run is from a custom pipeline, whose plan does not record the \
+                 dataset it ran on. Open that dataset in Datasets first, then Open \
+                 predictions again."
+                    .to_string()
+            })?;
+            let scenes = check_stream_root(profile, &scenes, "dataset")?;
+            Ok(FoundRun {
+                dataset: RunDataset { scenes, raw_root },
+                store: crate::job_report::viewer_predictions_root(profile, &output_dir)?,
+                import_from: Some(output_dir),
+            })
+        }
+    }
 }
 
 /// The prepared scenes a built-in plan's run line reads (`model run … --scenes <dir>`)
@@ -606,6 +650,52 @@ mod tests {
             run_source(&plan("custom", &["python", "infer.py"], ""), &p).unwrap(),
             RunSource::Custom { output_dir: format!("/data/results/runs/{RUN}") }
         );
+    }
+
+    /// Answers every command with a saved plan.
+    struct SavedPlan(RunPlan);
+
+    impl RemoteRunner for SavedPlan {
+        fn run(
+            &self,
+            _: &str,
+            _: Duration,
+            _: Option<&str>,
+        ) -> Result<crate::ssh::CommandResult, String> {
+            Ok(crate::ssh::CommandResult {
+                success: true,
+                stdout: serde_json::to_string(&self.0).unwrap(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    /// Only an import has a command to confirm, so a built-in run must not ask for one.
+    #[test]
+    fn only_a_custom_run_is_imported_first_and_into_its_own_output() {
+        let p = profile();
+        let builtin = SavedPlan(plan("builtin", &builtin_argv("/data/scenes/griffin"), ""));
+        let found = find_run(&builtin, &p, RUN, None).unwrap();
+        assert_eq!(found.import_from, None);
+        assert_eq!(found.dataset.scenes, "/data/scenes/griffin");
+
+        let custom = SavedPlan(plan("custom", &["python", "infer.py"], ""));
+        let output = format!("/data/results/runs/{RUN}");
+        let open = |scenes: &str| {
+            Some(RunDataset { scenes: scenes.to_string(), raw_root: "/data/raw/opv2v".into() })
+        };
+        let cache = "/data/results/coperceive-cache/opv2v/0123456789ab/test";
+        assert_eq!(
+            find_run(&custom, &p, RUN, open(cache)).unwrap(),
+            FoundRun {
+                dataset: open(cache).unwrap(),
+                store: format!("{output}/viewer-predictions"),
+                import_from: Some(output),
+            }
+        );
+        let error = find_run(&custom, &p, RUN, None).unwrap_err();
+        assert!(error.contains("Open that dataset in Datasets first"), "{error}");
+        assert!(find_run(&custom, &p, RUN, open("/etc")).is_err());
     }
 
     #[test]

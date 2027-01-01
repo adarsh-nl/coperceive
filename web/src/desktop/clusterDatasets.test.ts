@@ -340,7 +340,7 @@ test("in Tauri mode, a rejected invoke throws an error and returns no job id (no
   }
 });
 
-test("a mock submit error → preview regenerated → confirm unchecked → Submit disabled", async () => {
+test("a mock submit error → its reason and a regenerated preview", async () => {
   const profileId = "profile-mock-submit";
   const params = {
     adapter: "opv2v",
@@ -353,11 +353,6 @@ test("a mock submit error → preview regenerated → confirm unchecked → Subm
   const initialPreview = await datasetPrepare(profileId, params);
   assert.ok(initialPreview.preview_hash.length > 0);
   assert.ok(initialPreview.script.length > 0);
-
-  // User confirms preview
-  let confirmed = true;
-  let submitDisabled = !confirmed || !initialPreview;
-  assert.strictEqual(submitDisabled, false, "Submit should be enabled once confirmed");
 
   // 2. Mock submit error (refused submit from backend e.g. stale hash or unconfirmed)
   const submitError = new Error("dataset_prepare_submit refused: stale preview hash; pending preview discarded");
@@ -374,25 +369,21 @@ test("a mock submit error → preview regenerated → confirm unchecked → Subm
     recovery.error,
     "dataset_prepare_submit refused: stale preview hash; pending preview discarded",
   );
-  // - Confirm unchecked
-  assert.strictEqual(recovery.confirmed, false);
-  confirmed = recovery.confirmed;
   // - Preview regenerated with new script and new preview hash
   assert.ok(recovery.newPreview !== null);
   assert.ok(recovery.newPreview!.script.length > 0);
   assert.notStrictEqual(recovery.newPreview!.preview_hash, initialPreview.preview_hash);
-  // - Submit disabled
-  submitDisabled = !confirmed || !recovery.newPreview;
-  assert.strictEqual(submitDisabled, true, "Submit must be disabled until user confirms new preview");
-  assert.strictEqual(recovery.submitDisabled, true);
+  // That the new script needs a new confirmation is held on the screen: "refused prepare" in
+  // clusterActionDialogs.test.ts.
 });
 
-test("in Tauri mode: refused submit regenerates preview and keeps submit disabled until re-confirmed", async () => {
+test("in Tauri mode: a refused submit regenerates the preview and is not sent again", async () => {
   (globalThis as unknown as { window?: { __TAURI_INTERNALS__?: unknown } }).window = {
     __TAURI_INTERNALS__: {},
   };
 
   let prepareCalls = 0;
+  let submitCalls = 0;
   _setInvokeForTesting(async (cmd) => {
     if (cmd === "dataset_prepare") {
       prepareCalls++;
@@ -414,6 +405,7 @@ test("in Tauri mode: refused submit regenerates preview and keeps submit disable
       };
     }
     if (cmd === "dataset_prepare_submit") {
+      submitCalls++;
       throw new Error("Tauri IPC: sbatch refused submit for stale hash");
     }
     throw new Error(`Unexpected command: ${cmd}`);
@@ -426,10 +418,6 @@ test("in Tauri mode: refused submit regenerates preview and keeps submit disable
     const firstPreview = await datasetPrepare(profileId, params);
     assert.strictEqual(firstPreview.preview_hash, "hash-v1");
 
-    let confirmed = true;
-    let submitDisabled = !confirmed || !firstPreview;
-    assert.strictEqual(submitDisabled, false);
-
     let caughtError: unknown = null;
     try {
       await datasetPrepareSubmit(profileId, firstPreview.preview_hash, true);
@@ -440,10 +428,9 @@ test("in Tauri mode: refused submit regenerates preview and keeps submit disable
 
     const recovery = await recoverFromRefusedPrepareSubmit(profileId, params, caughtError);
     assert.strictEqual(recovery.error, "Tauri IPC: sbatch refused submit for stale hash");
-    assert.strictEqual(recovery.confirmed, false);
     assert.strictEqual(recovery.newPreview?.preview_hash, "hash-v2");
     assert.strictEqual(recovery.newPreview?.script, "#!/bin/bash\n# regenerated script v2");
-    assert.strictEqual(recovery.submitDisabled, true);
+    assert.strictEqual(submitCalls, 1, "the recovery never submits by itself");
   } finally {
     _setInvokeForTesting(null);
     delete (globalThis as unknown as { window?: unknown }).window;
