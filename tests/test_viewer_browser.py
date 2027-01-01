@@ -2995,6 +2995,113 @@ def test_a_click_selects_as_before_and_measure_mode_leaves_the_selection_alone(
     measuring.wait_for(lambda: title.text_content() == "Car8", "car 8 selected")
 
 
+# Camera view. Its own scene and server: two vehicles whose front cameras look along +x.
+SCENE_THROUGH = "Through-000"
+THROUGH_CAR_7 = (20.0, 0.0, 1.5)  # 20 m in front of the camera of `ego`
+THROUGH_CAR_8 = (36.0, 8.0, 1.5)  # 22 m in front of the camera of `other`
+
+
+def _through_scene() -> Scene:
+    """A camera's pick plane is 12 m in front of it, 23.04 m wide and 12.96 m high. `ego`'s eye
+    is at (0, 0, 1.5), so its plane is at x = 12 and car 7 (x from 18 to 22) is behind it.
+    `other`'s eye is at (14, 8, 1.5), past that plane; its own is at x = 26 (y from -3.52 to
+    19.52) and car 8 (x from 34 to 38) is behind it."""
+    times = (0, 100_000)
+    mount = SE3.from_rpy_deg(-90.0, 0.0, -90.0).translation(0.0, 0.0, 1.5)  # +z looks along +x
+    places = {"ego": SE3.identity(), "other": SE3.identity().translation(14.0, 8.0, 0.0)}
+
+    def camera(agent_id: str) -> Sensor:
+        size = (1920, 1080)
+        lens = (1000.0, 1000.0, 960.0, 540.0)
+        return Sensor("front", agent_id, Modality.CAMERA, mount, *size, *lens)
+
+    def car(time_us: int, track: str, center: tuple[float, float, float]) -> Annotation:
+        size = (4.0, 2.0, 1.6)
+        pose = SE3.identity()
+        return Annotation("ego", time_us, track, "car", center, size, pose, None, BoxFrame.WORLD)
+
+    return Scene(
+        schema_version=SCHEMA_VERSION,
+        scene_id=SCENE_THROUGH,
+        world_frame="ENU",
+        clock=Clock("us", "camera view fixture, 10 Hz"),
+        agents=display_names(
+            tuple(
+                Agent(name, AgentType.VEHICLE, tuple(StampedPose(t, pose) for t in times))
+                for name, pose in places.items()
+            )
+        ),
+        sensors=tuple(camera(name) for name in places),
+        annotations=tuple(
+            car(t, track, center)
+            for t in times
+            for track, center in (("7", THROUGH_CAR_7), ("8", THROUGH_CAR_8))
+        ),
+        objects=(),
+    )
+
+
+@pytest.fixture
+def through(browser: Browser, tmp_path: Path) -> Iterator[_Session]:
+    """A page on the two-camera scene. Reduced motion, as in `measuring`."""
+    scenes = tmp_path / "scenes"
+    write_scene(_through_scene(), scenes / SCENE_THROUGH)
+    (scenes / SCENE_THROUGH / "COMPLETE.json").write_text("{}\n", encoding="utf-8")
+    for viewer in _serve_scenes(scenes, SCENE_THROUGH):
+        page = browser.new_page(viewport={"width": 1400, "height": 900}, reduced_motion="reduce")
+        try:
+            session = _Session(page, viewer.url)
+            page.goto(f"{session.base}/#/viewer", wait_until="networkidle")
+            session.wait_status(f"{SCENE_THROUGH} at 0 µs")
+            yield session
+            assert session.errors == [], session.errors
+        finally:
+            page.close()
+
+
+def test_a_box_beyond_the_cameras_own_frustum_is_selected_in_the_camera_view(
+    through: _Session,
+) -> None:
+    """In the Camera viewpoint the eye stands in that camera's frustum, whose plane fills the
+    view 12 m ahead. A click selects the box behind it and leaves the Frustum images choice
+    alone; another camera's frustum still takes clicks, and after a switch to that camera its
+    own frustum is the one left out."""
+    page = through.page
+    title = page.locator("section[aria-label='Selected object'] .sel-title")
+
+    def selected(text: str) -> bool:
+        return title.count() == 1 and title.text_content() == text
+
+    def images() -> tuple[object, object]:
+        stored = _stored_view(through)
+        return stored.get("frustumImages"), stored.get("frustumImageCameras")
+
+    page.keyboard.press("5")
+    view = page.locator("button[aria-label='Camera viewpoint (5)']")
+    through.wait_for(lambda: view.get_attribute("aria-pressed") == "true", "the Camera viewpoint")
+    before = images()
+    assert before[0] is False, before
+    ahead = _on_screen(through, THROUGH_CAR_7)
+    _click_world(through, THROUGH_CAR_7)
+    through.wait_for(lambda: selected("Car7"), "car 7 selected")
+    assert images() == before
+
+    # A free part of the other camera's plane: the ray crosses ego's own plane at
+    # (12, 2.3, 2.2) and passes beside car 7.
+    _click_world(through, (26.0, 5.0, 3.0))
+    through.wait_for(lambda: images() == (True, ["other/front"]), "the other camera's image alone")
+
+    # Through the other camera car 8 is straight ahead, where car 7 was, behind its plane.
+    _set_hash(page, f"scene={SCENE_THROUGH}&viewpoint=camera&camera=other%2Ffront")
+    through.wait_for(
+        lambda: _on_screen(through, THROUGH_CAR_8) == pytest.approx(ahead, abs=1.0),
+        "the view through the other camera",
+    )
+    _click_world(through, THROUGH_CAR_8)
+    through.wait_for(lambda: selected("Car8"), "car 8 selected")
+    assert images() == (True, ["other/front"])
+
+
 def test_a_measurement_follows_two_tracks_and_clears_without_one(measuring: _Session) -> None:
     """T3: two tracked boxes are followed across a time change (new numbers at the next
     sample, a gap where a track has no box, back again); a measurement with an end that has

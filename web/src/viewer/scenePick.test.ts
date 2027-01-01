@@ -103,6 +103,33 @@ test("a frustum plane in front of a box wins when frustums are offered, and is i
   assert.equal(pickAt({ boxes: above, frustums: [plane], points: null }, 0, 0)?.kind, "box");
 });
 
+function frustumPlane(cameraKey: string, z: number): THREE.Mesh {
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  plane.position.set(0, 0, z);
+  plane.userData.cameraKey = cameraKey;
+  plane.updateMatrixWorld();
+  return plane;
+}
+
+test("the frustum of the camera looked through is left out: the box behind it is picked, or nothing", () => {
+  const frustums = [frustumPlane("v1/front", 10)];
+  const boxes = [proxy([0, 0, 0], { pick: record })];
+  const hit = pickAt({ boxes, frustums, through: "v1/front", points: null }, 0, 0);
+  assert.equal(hit?.kind === "box" ? hit.pick : null, record);
+  assert.equal(pickAt({ boxes: [], frustums, through: "v1/front", points: null }, 0, 0), null);
+  // Without a camera looked through, the same plane takes the click.
+  assert.equal(pickAt({ boxes, frustums, through: null, points: null }, 0, 0)?.kind, "frustum");
+});
+
+test("another camera's frustum stays pickable, just behind the own plane or just in front of it", () => {
+  const boxes = [proxy([0, 0, 0], { pick: record })];
+  for (const own of [10.1, 9.7]) {
+    const frustums = [frustumPlane("v1/front", own), frustumPlane("v1/left", 9.9)];
+    const hit = pickAt({ boxes, frustums, through: "v1/front", points: null }, 0, 0);
+    assert.deepEqual(hit, { kind: "frustum", cameraKey: "v1/left" }, `own plane at ${own}`);
+  }
+});
+
 test("a lidar point is picked only when points are offered, within 8 px, by its world position", () => {
   const points = cloud([20, 10, 0, -30, -12, 0]);
   const layers: PickLayers = { boxes: [proxy([0, 0, 0], { pick: record })], frustums: [], points };
