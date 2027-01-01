@@ -461,8 +461,6 @@ def test_a_fused_run_counts_the_ego_of_every_scene_it_finished(
         parent_env=_env(),
     )
     assert report.completed == tuple(egos) and report.boxes == found
-    for scene_id, ego in egos.items():
-        assert get_record(out, "r1", scene_id) == {"outputs": [[ego, "fused"]]}
     evaluated = evaluate_run(scenes, out, "r1", DEFAULT_CONFIG, created_utc=CREATED)
     assert evaluated.evaluated == tuple(egos) and evaluated.errors == ()
     rows = collect(scenes, out, "r1")
@@ -470,6 +468,8 @@ def test_a_fused_run_counts_the_ego_of_every_scene_it_finished(
     total = aggregate(rows, DEFAULT_CONFIG.thresholds)
     assert (total["gt"], total["tp"], total["miss"]) == (2, found, 2 - found)
     assert total["recall"] == found / 2 and total["mAP@0.5 all"] == pytest.approx(found / 2)
+    for scene_id, ego in egos.items():
+        assert get_record(out, "r1", scene_id) == {"outputs": [[ego, "fused"]]}
 
 
 def test_a_cached_scene_records_the_same_outputs(

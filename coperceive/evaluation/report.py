@@ -186,24 +186,19 @@ def _collect(names: Sequence[str], predictions_root: Path, run_id: str) -> tuple
             values["thresholds"] = thresholds
             agent_id = str(output.get("agent_id"))
             source = str(output.get("source"))
-            partial = pools.get((agent_id, source))
-            pool = None
-            if partial is not None:
-                first = _dict(ap.get(threshold_key(thresholds[0]))) if thresholds else {}
-                categories = tuple(
-                    sorted(key for key in first if key not in {"mean", "mean_model"})
-                )
-                pool = ApPool(
-                    ranking_scope=str(config.get("ranking_scope", LEGACY_RANKING_SCOPE)),
-                    categories=categories,
-                    n_gt=partial.n_gt,
-                    records={
-                        index: {
-                            category: tuple(records) for category, records in by_category.items()
-                        }
-                        for index, by_category in partial.records.items()
-                    },
-                )
+            # An output with neither ground truth nor a prediction here has no row in the match
+            # table. Its categories still belong to the pooled table (spec A.8).
+            partial = pools.get((agent_id, source), _PartialPool(n_gt={}, records={}))
+            first = _dict(ap.get(threshold_key(thresholds[0]))) if thresholds else {}
+            pool = ApPool(
+                ranking_scope=str(config.get("ranking_scope", LEGACY_RANKING_SCOPE)),
+                categories=tuple(sorted(key for key in first if key not in {"mean", "mean_model"})),
+                n_gt=partial.n_gt,
+                records={
+                    index: {category: tuple(records) for category, records in by_category.items()}
+                    for index, by_category in partial.records.items()
+                },
+            )
             rows.append(
                 Row(
                     scene_id=name,

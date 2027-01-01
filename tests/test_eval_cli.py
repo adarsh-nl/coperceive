@@ -145,7 +145,7 @@ def test_import_of_an_empty_scene_records_the_output_it_is_certain_of(
     path = root / "predictions" / "synthetic" / "two" / "metrics.json"
     (output,) = json.loads(path.read_text(encoding="utf-8"))["outputs"]
     assert (output["agent_id"], output["source"]) == ("ego", "single")
-    assert [(s["gt"], s["miss"]) for s in output["samples"]] == [(1, 1)]
+    assert (output["totals"]["gt"], output["totals"]["miss"]) == (1, 1)
 
 
 @pytest.mark.parametrize(
