@@ -8,20 +8,21 @@ The engine instantiates the class named by the checkpoint config's ``fusion.core
 overrides only ``retrieve_base_data``. This fake keeps the same shape *and the same input
 types* as upstream: ``__getitem__`` consumes ``lidar_np`` with ``.shape`` and
 ``np.random.permutation`` and the 4×4 matrices as ndarrays (a list-shaped batch fails exactly
-where upstream would), and ``post_process`` returns one fixed ego-frame prediction as corner
-boxes, transcribed from upstream ``boxes_to_corners_3d``.
+where upstream would), and ``post_process`` returns one fixed ego-frame prediction as the
+eight corners of a box (``opencood/box_corners.py``, this repository's own geometry).
 
-The box is the chain test's contract: ``[x, y, z, d0, d1, d2, yaw]`` =
-``(8.0, 2.0, -1.5, l=4.0, w=2.0, h=1.5, 90°)``. Upstream reorders the 7-vector for a ``hwl``
-config (``[:, [0, 1, 2, 5, 4, 3, 6]]``) and then always uses the l, w, h corner template.
-Reflected through the worker's conversion and the cooperative scene's identity-rotation ego
-pose at 100_000 us (translation (10, 0, 0)), that becomes the schema-1 world box the chain
-test asserts: centre ``(18.0, -2.0, -1.5)``, size ``(4.0, 2.0, 1.5)``, yaw -90 degrees.
+The box is the chain test's contract: centre ``(8.0, 2.0, -1.5)``, length 4.0, width 2.0,
+height 1.5, yaw 90 degrees, whatever size order the config names. Reflected through the
+worker's conversion and the cooperative scene's identity-rotation ego pose at 100_000 us
+(translation (10, 0, 0)), that becomes the schema-1 world box the chain test asserts: centre
+``(18.0, -2.0, -1.5)``, size ``(4.0, 2.0, 1.5)``, yaw -90 degrees.
 """
 
 from __future__ import annotations
 
 import numpy as np
+
+from ...box_corners import box_corners
 
 COM_RANGE = 70
 
@@ -31,58 +32,13 @@ HEADING_DEG = 90.0
 SCORE = 0.9
 BOX_ORDER = "hwl"
 
-# Upstream opencood/utils/box_utils.py boxes_to_corners_3d template, for the l, w, h axes.
-_TEMPLATE = (
-    np.array(
-        [
-            [1.0, -1.0, -1.0],
-            [1.0, 1.0, -1.0],
-            [-1.0, 1.0, -1.0],
-            [-1.0, -1.0, -1.0],
-            [1.0, -1.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [-1.0, 1.0, 1.0],
-            [-1.0, -1.0, 1.0],
-        ]
-    )
-    / 2.0
-)
-
 
 def _corners(order):
-    """``boxes_to_corners_3d`` for one box, transcribed from upstream (incl. the hwl reorder).
-
-    The model/post-processor 7-vector is in the config's order, so a ``hwl`` config publishes
-    ``[x, y, z, h, w, l, yaw]``; upstream reorders that to ``[x, y, z, l, w, h, yaw]`` with
-    ``[:, [0, 1, 2, 5, 4, 3, 6]]`` and then uses the l, w, h template.
-    """
-    height, width, length = SIZE_LWH[2], SIZE_LWH[1], SIZE_LWH[0]
-    values = [CENTER[0], CENTER[1], CENTER[2], length, width, height, HEADING_DEG]
-    if order == "hwl":
-        values = [
-            CENTER[0],
-            CENTER[1],
-            CENTER[2],
-            height,
-            width,
-            length,
-            HEADING_DEG,
-        ]
-    box = np.array([values], dtype=np.float64)
-    if order == "hwl":
-        box = box[:, [0, 1, 2, 5, 4, 3, 6]]
-    corners = _TEMPLATE[None, :, :] * box[:, None, 3:6]  # (1, 8, 3)
-    angle = np.deg2rad(box[:, 6])  # upstream headings are radians
-    cos, sin = np.cos(angle), np.sin(angle)
-    rotation = np.zeros((box.shape[0], 3, 3), dtype=np.float64)
-    rotation[:, 0, 0] = cos
-    rotation[:, 0, 1] = -sin
-    rotation[:, 1, 0] = sin
-    rotation[:, 1, 1] = cos
-    rotation[:, 2, 2] = 1.0
-    corners = np.einsum("nij,nkj->nki", rotation, corners)  # rotate each point about z
-    corners = corners + box[:, None, 0:3]
-    return corners[0].tolist()
+    """The prediction as eight corners. The box is the same for both values of ``order``, which
+    names only the order of the three sizes in a 7-vector; any other value is refused."""
+    if order not in ("lwh", "hwl"):
+        raise ValueError(f"postprocess order must be lwh or hwl, got {order!r}")
+    return box_corners(CENTER, SIZE_LWH, HEADING_DEG)
 
 
 class IntermediateFusionDataset:

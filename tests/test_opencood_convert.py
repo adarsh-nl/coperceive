@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 
+from tests.fake_opencood.opencood.box_corners import box_corners
 from tests.opencood_plugin import load
 
 convert = load("convert")
@@ -267,16 +268,14 @@ def test_centre_box_in_hwl_and_lwh_orders() -> None:
 
 @pytest.mark.parametrize("order", ["lwh", "hwl"])
 def test_corner_box_round_trip_keeps_positive_volume(order: str) -> None:
-    """The corner template is always l, w, h, so the parser is order-independent.
+    """A box given as corners is the same box for both size orders.
 
-    Upstream ``boxes_to_corners_3d`` reorders the 7-vector for ``hwl`` and then always uses
-    the l, w, h corner template, and ``corner_to_center`` takes the two horizontal edges and
-    the height from z for both orders. ``postprocess.order`` therefore cannot swap length
-    and height on the corner path.
+    ``postprocess.order`` names the order of the three sizes in a 7-vector. Corners carry no
+    sizes, so it cannot swap length and height on the corner path.
     """
     center = (8.0, 2.0, -1.5)
     size = (4.0, 2.0, 1.5)
-    corners = convert.opencood_corners(center, size, 30.0)
+    corners = box_corners(center, size, 30.0)
     for some_order in ("lwh", "hwl"):
         parsed = convert.boxes_from_opencood([corners], some_order, [0.5])[0]
         assert parsed["center"] == pytest.approx(center, abs=1e-12)
@@ -287,37 +286,10 @@ def test_corner_box_round_trip_keeps_positive_volume(order: str) -> None:
         assert length * width * height == pytest.approx(4.0 * 2.0 * 1.5)
 
 
-def _upstream_hwl_corners(box7: list[float]) -> list[list[float]]:
-    """A transcription of upstream ``boxes_to_corners_3d`` for a hwl 7-vector.
-
-    ``box7`` is ``[x, y, z, h, w, l, yaw]``; upstream reorders it with
-    ``[:, [0, 1, 2, 5, 4, 3, 6]]`` to ``[x, y, z, l, w, h, yaw]`` and then uses the l, w, h
-    template, ``Rz(yaw)`` and the centre. Written out here so a test does not depend on the
-    plugin's own corner helper.
-    """
-    x, y, z, height, width, length, yaw = box7
-    cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    signs = (
-        (1.0, -1.0, -1.0),
-        (1.0, 1.0, -1.0),
-        (-1.0, 1.0, -1.0),
-        (-1.0, -1.0, -1.0),
-        (1.0, -1.0, 1.0),
-        (1.0, 1.0, 1.0),
-        (-1.0, 1.0, 1.0),
-        (-1.0, -1.0, 1.0),
-    )
-    out: list[list[float]] = []
-    for sx, sy_, sz in signs:
-        lx, ly, lz = sx * length / 2.0, sy_ * width / 2.0, sz * height / 2.0
-        out.append([x + cy * lx - sy * ly, y + sy * lx + cy * ly, z + lz])
-    return out
-
-
 def test_hwl_corners_carry_length_and_height_apart() -> None:
     """The audit bug: hwl must not publish size_lwh=(h, w, l) (a 1.56 m long, 3.9 m high car)."""
-    # A long, low car in upstream's hwl 7-vector order [x, y, z, h, w, l, yaw].
-    corners = _upstream_hwl_corners([8.0, 2.0, -1.5, 1.5, 2.0, 4.0, 90.0])
+    # A long, low car: 4 m long, 2 m wide, 1.5 m high.
+    corners = box_corners((8.0, 2.0, -1.5), (4.0, 2.0, 1.5), 90.0)
     center, size, heading = convert.center_from_corners(corners)
     assert center == pytest.approx([8.0, 2.0, -1.5], abs=1e-12)
     assert size == pytest.approx([4.0, 2.0, 1.5], abs=1e-12)
