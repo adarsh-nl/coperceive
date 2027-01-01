@@ -3108,7 +3108,13 @@ mod f2_coalesced_state_writer_tests {
         let mut s1 = AppPersistentState::default();
         s1.last_scene_id = Some("write-1".to_string());
         writer.request_save(s1);
-        std::thread::sleep(Duration::from_millis(120));
+        // Wait for the first write itself: on a busy machine the writer thread can start so late
+        // that a fixed pause ends before it, and both requests then rightly become one write.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while writer.write_count() == 0 {
+            assert!(Instant::now() < deadline, "the first save was not written within 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         let mut s2 = AppPersistentState::default();
         s2.last_scene_id = Some("write-2".to_string());
