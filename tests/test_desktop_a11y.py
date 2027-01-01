@@ -700,6 +700,61 @@ def _open_rerun_page(p: Any, url: str) -> tuple[Any, Any, Any]:
     return browser, ctx, page
 
 
+HISTORY_FAILS_INIT_JS = r"""
+(() => {
+  window.__historyFails = true;
+  const base = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    if (cmd === "list_run_history" && window.__historyFails) throw "The server did not answer";
+    return base(cmd, args);
+  };
+})();
+"""
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_run_history_that_cannot_be_read_says_so_and_is_read_again_by_keyboard(
+    desktop_server_url: str, theme: Literal["dark", "light"]
+) -> None:
+    """A failed read of the runs gives the reason instead of "Loading submitted runs…" for
+    good, without a serious axe finding; Try again reads the list once more."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 840}, color_scheme=theme)
+        ctx.add_init_script(f"window.__AUDIT_THEME__ = {json.dumps(theme)};")
+        ctx.add_init_script(TAURI_INIT_JS)
+        ctx.add_init_script(HISTORY_FAILS_INIT_JS)
+        page = ctx.new_page()
+        try:
+            page.goto(f"{desktop_server_url}/#/connect", wait_until="networkidle")
+            page.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme)};")
+            page.get_by_role("button", name=re.compile(r"^Run\s*history", re.I)).first.click()
+            alert = page.get_by_role("alert").filter(has_text="The server did not answer")
+            alert.wait_for(timeout=10000)
+            assert page.get_by_text("Loading submitted runs").count() == 0
+            assert alert.inner_text() == (
+                "The runs on synthetic-hpc could not be read. The server did not answer. "
+                "You can try again, or check the server under Servers."
+            )
+            violations = _axe_serious_violations(page)
+            assert violations == [], f"axe serious/critical violations ({theme}): {violations}"
+
+            page.evaluate("window.__historyFails = false")
+            page.get_by_role("button", name="Try again").focus()
+            page.keyboard.press("Enter")
+            page.get_by_text("No submitted runs in the last 30 days").wait_for(timeout=5000)
+            assert alert.count() == 0
+        finally:
+            ctx.close()
+            browser.close()
+
+
 def _calls(page: Any, name: str) -> list[dict[str, Any]]:
     found = cast(list[dict[str, Any]], page.evaluate("() => window.__rerunCalls"))
     return [call for call in found if call["cmd"] == name]

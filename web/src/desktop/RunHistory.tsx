@@ -21,7 +21,7 @@ import {
   type SubmitOptions,
 } from "./runPlan";
 import { runCodeFacts } from "./runCode";
-import { errorText } from "./errors";
+import { errorSentence, errorText } from "./errors";
 import BundlePanel from "./BundlePanel";
 import CapsulePanel from "./CapsulePanel";
 import CapsuleRerunPanel from "./CapsuleRerunPanel";
@@ -101,10 +101,40 @@ function TimeUsed({ entry }: { entry: RunHistoryEntry }) {
   );
 }
 
+/** What could not be read and why, with a button that reads it again. */
+function NotRead({ text, reading, onRetry }: { text: string; reading: boolean; onRetry: () => void }) {
+  return (
+    <div className="c-page-note" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px" }}>
+      <span role="alert" style={{ color: "var(--danger)" }}>{text}</span>
+      {/* Not disabled while it reads, so that it keeps the focus when the read fails again; a
+          press during a read is dropped. */}
+      <button
+        type="button"
+        className="c-secondary"
+        aria-busy={reading}
+        onClick={() => {
+          if (!reading) onRetry();
+        }}
+      >
+        {reading ? "Trying again…" : "Try again"}
+      </button>
+    </div>
+  );
+}
+
 export default function RunHistory() {
   const [profiles, setProfiles] = useState<ServerEntry[]>([]);
   const [profileId, setProfileId] = useState("");
-  const [entries, setEntries] = useState<RunHistoryEntry[] | null>(null);
+  // The runs last read and the server they are on: another server's runs are never shown.
+  const [listed, setListed] = useState<{ profileId: string; entries: RunHistoryEntry[] } | null>(null);
+  const entries = listed?.profileId === profileId ? listed.entries : null;
+  // Why the last read failed. Apart from `error`, which every action on a run clears and sets.
+  const [readProblem, setReadProblem] = useState<{ profileId: string; reason: string } | null>(null);
+  const notRead = readProblem?.profileId === profileId ? readProblem.reason : null;
+  const [serversProblem, setServersProblem] = useState("");
+  // From Try again for the servers until the runs are read, for the focus.
+  const [serversRetried, setServersRetried] = useState(false);
+  const reads = useRef(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   // The job the cancel dialog asks about, and the last one that was cancelled.
@@ -117,7 +147,8 @@ export default function RunHistory() {
     onError: setError,
   });
   const focusOutcome = useFocusAfterDialog(
-    cancelling !== null || predictions.dialog !== null,
+    // Try again goes away like a dialog's button does, once the runs are read.
+    cancelling !== null || predictions.dialog !== null || (entries === null && (notRead !== null || serversRetried)),
     () => cancelledRef.current ?? document.querySelector<HTMLElement>('[role="grid"][aria-label="Runs"]'),
   );
   const [bundleOpen, setBundleOpen] = useState(false);
@@ -137,29 +168,43 @@ export default function RunHistory() {
   } | null>(null);
   const [fromCapsule, setFromCapsule] = useState(false);
 
+  const loadServers = async () => {
+    setBusy("servers");
+    try {
+      const loaded = await listServerProfiles();
+      if (seeded.current) return;
+      setServersProblem("");
+      setProfiles(loaded);
+      if (loaded.length > 0) setProfileId((current) => current || loaded[0]?.id || "");
+    } catch (e) {
+      if (!seeded.current) setServersProblem(errorSentence(errorText(e)));
+    } finally {
+      setBusy((current) => (current === "servers" ? null : current));
+    }
+  };
   useEffect(() => {
-    void (async () => {
-      try {
-        const loaded = await listServerProfiles();
-        if (seeded.current) return;
-        setProfiles(loaded);
-        if (loaded.length > 0) setProfileId((current) => current || loaded[0]?.id || "");
-      } catch (e) {
-        setError(errorText(e));
-      }
-    })();
+    void loadServers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Only the latest read counts: the answer of an earlier one, for example for the server
+  // chosen before, is dropped.
   const load = async (id = profileId) => {
     if (!id) return;
+    reads.current += 1;
+    const mine = reads.current;
     setBusy("load");
     setError("");
     try {
-      setEntries(await listRunHistory(id, 50));
+      const read = await listRunHistory(id, 50);
+      if (mine !== reads.current) return;
+      setListed({ profileId: id, entries: read });
+      setReadProblem(null);
+      setServersRetried(false);
     } catch (e) {
-      setError(errorText(e));
+      if (mine === reads.current) setReadProblem({ profileId: id, reason: errorSentence(errorText(e)) });
     } finally {
-      setBusy(null);
+      if (mine === reads.current) setBusy(null);
     }
   };
 
@@ -171,7 +216,11 @@ export default function RunHistory() {
       seeded.current = true;
       setProfiles(detail.profiles);
       setProfileId(detail.profiles[0]?.id ?? "");
-      setEntries(detail.entries ?? []);
+      setListed({ profileId: detail.profiles[0]?.id ?? "", entries: detail.entries ?? [] });
+      reads.current += 1; // a read under way does not replace the seeded runs
+      setBusy(null);
+      setReadProblem(null);
+      setServersProblem("");
       setError("");
     };
     window.addEventListener("coperceive-test-run-history-seed", handleSeed);
@@ -479,9 +528,9 @@ export default function RunHistory() {
         <button type="button" className="c-secondary" disabled={!profileId} onClick={() => setFromCapsule(true)}>
           Run again from a capsule…
         </button>
-        {profiles.length === 0 ? null : <div role="group" aria-label="Filter runs by state" className="c-chips">
+        {entries === null ? null : <div role="group" aria-label="Filter runs by state" className="c-chips">
           {FILTERS.map((item) => {
-            const count = (entries ?? []).filter(item.match).length;
+            const count = entries.filter(item.match).length;
             if (item.key !== "all" && count === 0) return null;
             return (
               <button
@@ -503,6 +552,27 @@ export default function RunHistory() {
           {error}
         </p>
       ) : null}
+      {serversProblem ? (
+        <NotRead
+          text={`The saved servers could not be read. ${serversProblem} Nothing was changed.`}
+          reading={busy === "servers"}
+          onRetry={() => {
+            setServersRetried(true);
+            void loadServers();
+          }}
+        />
+      ) : null}
+      {notRead === null ? null : entries === null ? (
+        <NotRead
+          text={`The runs on ${serverName || "this server"} could not be read. ${notRead} You can try again, or check the server under Servers.`}
+          reading={busy === "load"}
+          onRetry={() => void load()}
+        />
+      ) : (
+        <p role="alert" className="c-page-note" style={{ color: "var(--danger)" }}>
+          The list could not be refreshed. {notRead} The runs below are shown as they were last read.
+        </p>
+      )}
       {fromCapsule && profileId ? (
         <CapsuleRerunPanel
           profileId={profileId}
@@ -527,10 +597,12 @@ export default function RunHistory() {
           {opened}
         </p>
       ) : null}
-      {profiles.length === 0 && !error && !testRepro ? (
-        <p className="c-page-note">Add a server in Servers; runs you submit there are listed here.</p>
+      {profiles.length === 0 && !testRepro ? (
+        serversProblem ? null : (
+          <p className="c-page-note">Add a server in Servers; runs you submit there are listed here.</p>
+        )
       ) : entries === null && !testRepro ? (
-        <p className="c-page-note">Loading submitted runs…</p>
+        notRead === null ? <p className="c-page-note">Loading submitted runs…</p> : null
       ) : (
         <GridTable
           label="Runs"
