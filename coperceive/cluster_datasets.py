@@ -30,7 +30,12 @@ from coperceive.adapters.ingest import ingest, manifest_changed, manifest_sha256
 from coperceive.adapters.prefetch import collecting
 from coperceive.adapters.readers.numpy_yaml import yaml_loader_kind
 from coperceive.adapters.registry import RegistryError, resolve_adapter
-from coperceive.adapters.scene_paths import safe_scene_id, scene_path
+from coperceive.adapters.scene_paths import (
+    replace_scene,
+    restore_set_aside,
+    safe_scene_id,
+    scene_path,
+)
 from coperceive.adapters.spec import SpecError
 from coperceive.errors import CoperceiveError
 from coperceive.remote.recognise import (
@@ -617,6 +622,7 @@ def _claim_and_prepare_scene(
     previews_s = 0.0
     with collecting() as stats:
         try:
+            restore_set_aside(cache, scene_id)
             ingest(
                 adapter,
                 raw,
@@ -634,17 +640,7 @@ def _claim_and_prepare_scene(
             staged = time.perf_counter()
             stage_images(produced, raw, images)
             previews_s = time.perf_counter() - staged
-            destination = scene_path(cache, scene_id)
-            old = scene_path(cache, f".old-{scene_id}")
-            if old.is_symlink():
-                raise DatasetError("unsafe scene path: symlink")
-            if old.exists():
-                shutil.rmtree(old)
-            if destination.exists():
-                destination.rename(old)
-            os.replace(produced, destination)
-            if old.exists():
-                shutil.rmtree(old)
+            replace_scene(produced, cache, scene_id)
             state = "ready"
             prepared = int(time.time())
         except Exception as exc:  # noqa: BLE001 - one bad scene must not abort the dataset
@@ -745,7 +741,7 @@ def prepare_cluster_dataset(
     split: str | None = None,
     images: str = "originals",
 ) -> dict[str, Any]:
-    """Prepare selected scenes in parallel, with per-scene atomic staging.
+    """Prepare selected scenes in parallel, with per-scene staging.
 
     ``images`` is the camera-image mode, ``originals`` or ``previews``
     (docs/datasets/cluster-datasets.md, "Camera images").

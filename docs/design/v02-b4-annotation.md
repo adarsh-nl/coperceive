@@ -15,7 +15,7 @@ part 1 (the data model and the geometry, no UI and no HTTP route) is described i
   (`coperceive/assoc.py`) and the shared-id table rule (`coperceive/diagnostics.py`, `shared_objects`; the writer refuses a scene whose
   `objects` table is not exactly that rule's result).
 - Nothing for editing: no patch format, no edit mode, no undo stack, no keyframes, and no writer for any dataset's own format. Preparing
-  a scene again deletes its folder first when the scene is incomplete or its adapter changed (`coperceive/adapters/ingest.py`, `ingest_one`),
+  a scene again replaces its folder when the scene is incomplete or its adapter changed (`coperceive/adapters/ingest.py`, `ingest_one`),
   and the viewer lists as scenes only folders that hold `manifest.json` (`coperceive/viewdata.py`, `scene_directories`).
 
 ## 2. Decisions that hold for every part

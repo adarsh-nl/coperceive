@@ -53,8 +53,12 @@ split it used, and the Dataset view shows that one.
   is the release root).
 - `<split>` is the adapter split parameter, or `all` when the adapter has none.
 - A scene directory is exactly what `coperceive adapters ingest` writes
-  (`manifest.json`, `COMPLETE.json`, …), moved into place atomically after it is
-  complete.
+  (`manifest.json`, `COMPLETE.json`, …), moved into place after it is complete.
+  An earlier version of the scene is set aside as `.old-<scene_id>/` for that
+  moment and then removed. If the move fails it gets its name back at once, and
+  if the job is killed there, at the start of the scene's next preparation. If
+  `.old-<scene_id>/` cannot be removed, the next time the scene is replaced fails
+  with the folder's path and keeps the scene: delete that folder by hand first.
 - The cache path must not resolve inside `raw_root`; preparation refuses that.
 
 ## Camera images — `--images originals|previews`
@@ -262,7 +266,7 @@ Written inside every cache split directory. Atomically replaced (temp + rename).
 | `not_prepared` | index knows the scene; no completed cache directory. |
 | `preparing` | a prepare job is running (or was started) for it. |
 | `ready` | complete schema-1 scene is in the cache. |
-| `failed` | preparation failed; `reason` is the plain error. |
+| `failed` | the last preparation failed; `reason` is the plain error. If the scene was prepared before, that version is still in the cache. |
 | `stale` | the raw fingerprint or the adapter manifest changed since `ready`; it must be re-prepared. |
 
 A scene is `ready` only when the cache directory contains both `manifest.json`
@@ -338,7 +342,8 @@ on every poll.
   GRES), `--cpus-per-task=1`, at most `%N` tasks at once (the preview's
   "Scenes at once", editable), a per-task scratch subdirectory, the existing
   preview/confirm hash, and a per-scene temporary directory moved into the
-  cache atomically. Tasks on different nodes update `dataset.json` under
+  cache when it is complete (see [Cache layout](#cache-layout)). Tasks on
+  different nodes update `dataset.json` under
   `flock` plus an atomic `mkdir` lock (`flock` can be node-local on Lustre); a
   scene's claim records `<array job>_<task>`. See
   [prepare-profile.md](prepare-profile.md) for where the time goes.

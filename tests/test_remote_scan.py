@@ -103,6 +103,22 @@ def test_scan_marks_a_scene_root(tmp_path: Path) -> None:
     assert folders[0]["has_complete"] is True
 
 
+@pytest.mark.parametrize("shallow", [False, True])
+def test_an_old_scene_set_aside_by_a_preparation_is_not_a_scene(
+    tmp_path: Path, shallow: bool
+) -> None:
+    root = tmp_path / "data"
+    _scene(root / "s1", "s1")
+    _scene(root / ".old-s1", "s1")
+
+    result = scan_tree(root, ".", shallow=shallow)
+
+    assert [scene["path"] for scene in result["scenes"]] == ["s1"]
+    folders = {folder["path"]: folder for folder in result["folders"]}
+    assert folders["."]["scene_count"] == 1
+    assert folders[".old-s1"]["is_scene"] is False  # the folder itself is still listed
+
+
 def test_scan_falls_back_to_the_folder_name_for_a_bad_manifest(tmp_path: Path) -> None:
     root = tmp_path / "data"
     folder = root / "broken"
