@@ -247,11 +247,12 @@ line writes.
 6. **Evaluate…** beside a checkpoint shows the `coperceive model package --reuse` command that
    puts it into an archive in `<results folder>/training-packages`; Cancel has the focus. It
    runs on the login node and takes the checkpoint's size again on disk, so a checkpoint over
-   1 GiB is refused with the command to run in a job. Then **New experiment** opens (**New
-   evaluation** where New experiment is not offered) with the server, the model, the archive
-   and the training's interpreter (the server's default if the training named none). New
-   experiment fills in the model once you have chosen the dataset; a model it does not list
-   goes through **Use New evaluation instead**. The ticked scenes, the config overrides and the
+   1 GiB is refused with the command to run in a job. Then **New experiment** opens with the
+   server, the model, the archive and the training's interpreter (the server's default if the
+   training named none). New experiment fills in the model once you have chosen the dataset.
+   **Use New evaluation instead** takes the checkpoint to New evaluation: for a model New
+   experiment does not list, and for a server with no dataset or no prepared scenes to choose
+   in New experiment. The ticked scenes, the config overrides and the
    faults that are already in New experiment stay there, and the page says so: a request from
    the Fault studio leaves one scene ticked, so tick the others for a full evaluation. The
    config that an opened experiment file names is left out. A request from the

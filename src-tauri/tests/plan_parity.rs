@@ -710,7 +710,7 @@ fn render_rerun_noted(
     let cluster = fake_cluster(cases, case);
     let pipeline = case_pipeline(&cluster, case, entry)?;
     let capsule = rerun_capsule(cases, job, &pipeline.name, case["checkpoint"].is_string());
-    let rerun = plan_capsule_rerun(&cluster, entry, &capsule, &rerun_paths(case, job), true)?;
+    let rerun = plan_capsule_rerun(&cluster, entry, &capsule, &rerun_paths(case, job))?;
     if rerun.plan_id == text(job, "run_id") || rerun.rerun_of != text(job, "run_id") {
         return Err(format!("the rerun's plan id {} is not a new one", rerun.plan_id));
     }
@@ -925,6 +925,35 @@ fn the_app_reruns_a_task_of_a_job_array_as_a_single_job() {
     }
 }
 
+/// A capsule whose job selects scenes, applies a fault spec and names the default protocol is
+/// planned again without any setting: `plan_capsule_rerun` takes the capsule and its paths
+/// only, and all three stand on the run line, the protocol and the scenes on the scoring line.
+#[test]
+fn the_app_reruns_a_job_with_selected_scenes_a_fault_and_a_protocol_without_a_setting() {
+    let cases = read_cases();
+    let name = "experiment_fault_v2";
+    let case = find_case(&cases, name);
+    let mut job = read_parity("rerun_app_jobs.json")["jobs"][name].clone();
+    job["flags"]["eval_protocol"] = json!("default");
+    let script = render_rerun(&cases, case, &entry_for(&cases, case, true), &job)
+        .unwrap_or_else(|refusal| panic!("the app refused the rerun: {refusal}"));
+    let scenes = strings(&job["scene_ids"]).join(",");
+    let line = |command: &str| {
+        script
+            .lines()
+            .find(|line| line.contains(command))
+            .unwrap_or_else(|| panic!("no {command} line in {script}"))
+    };
+    let selected = format!(
+        " --protocol default --scene-ids {scenes} --perturb {}",
+        shell_quote(text(&job, "perturbation"))
+    );
+    let run_line = line(" -m coperceive model run ");
+    assert!(run_line.contains(&selected), "{run_line}");
+    let scoring = line(" -m coperceive eval run ");
+    assert!(scoring.contains(&format!(" --scenes {scenes} --protocol default")), "{scoring}");
+}
+
 /// A path you type reaches the job as one quoted word, whatever it holds (spaces, both
 /// quotes, `$`, a backtick command, a `-x` inside and non-ASCII): nothing in it expands. A
 /// path that starts with `-` (so not absolute) or lies outside the profile's folders is
@@ -941,7 +970,7 @@ fn a_typed_path_is_one_quoted_word_and_a_bad_one_is_refused_before_anything_is_s
     let hostile = "/data/v2xset/te st/it's \"q\" $HOME `id` -x \u{e9}/cobevt.zip";
     let mut paths = rerun_paths(case, &job);
     paths.insert("option-checkpoint".to_string(), hostile.to_string());
-    let rerun = plan_capsule_rerun(&cluster, &entry, &capsule, &paths, true)
+    let rerun = plan_capsule_rerun(&cluster, &entry, &capsule, &paths)
         .unwrap_or_else(|refusal| panic!("the app refused the rerun: {refusal}"));
     let word = shell_quote(&format!("checkpoint={hostile}"));
     assert_eq!(word, "'checkpoint=/data/v2xset/te st/it'\\''s \"q\" $HOME `id` -x \u{e9}/cobevt.zip'");
@@ -960,7 +989,7 @@ fn a_typed_path_is_one_quoted_word_and_a_bad_one_is_refused_before_anything_is_s
         let cluster = fake_cluster(&cases, case);
         let mut paths = rerun_paths(case, &job);
         paths.insert("option-checkpoint".to_string(), path.to_string());
-        let error = plan_capsule_rerun(&cluster, &entry, &capsule, &paths, true).unwrap_err();
+        let error = plan_capsule_rerun(&cluster, &entry, &capsule, &paths).unwrap_err();
         assert!(error.contains(refusal), "{path}: {error}");
         assert!(cluster.written.lock().unwrap().is_none(), "{path}: a plan was saved");
     }

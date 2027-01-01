@@ -29,7 +29,7 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewEvaluation } = await import("./NewEvaluation.tsx");
-const { evaluationPage, handOver } = await import("./evaluationHandover.ts");
+const { handOver } = await import("./evaluationHandover.ts");
 const { emptyProfile } = await import("./hpc.ts");
 const { emptyEnvironmentOverride } = await import("./runPlan.ts");
 import type { PipelineEntry } from "./runPlan.ts";
@@ -47,12 +47,11 @@ const plugin = (name: string): PipelineEntry => ({
 });
 
 const calls: string[] = [];
-let saved: Record<string, unknown> | null = {};
 let defaultPython: () => Promise<string | null> = async () => "/envs/default/bin/python";
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   invoke: async (command: string) => {
     calls.push(command);
-    if (command === "get_persistent_state") return saved;
+    if (command === "get_persistent_state") return {};
     if (command === "list_server_profiles") return [server("server-1", "Cluster A"), server("server-2", "Cluster B")];
     if (command === "get_plugin_python_setting") return await defaultPython();
     if (command === "list_pipeline_options") return [plugin("other"), plugin("faketrain")];
@@ -149,15 +148,4 @@ test("a server without the training's plugin says so, and no other plugin is giv
   assert.equal(value("#plan-pipeline"), "other");
   assert.notEqual(value("#plan-checkpoint"), ARCHIVE);
   await unmount();
-});
-
-test("New experiment is used where the app offers it, New evaluation where it is switched off", async () => {
-  saved = { notify_job_finished: false };
-  assert.equal(await evaluationPage(), "experiment");
-  saved = { experiment_builder: true };
-  assert.equal(await evaluationPage(), "experiment");
-  saved = { experiment_builder: false };
-  assert.equal(await evaluationPage(), "evaluation");
-  saved = null;
-  assert.equal(await evaluationPage(), "evaluation");
 });

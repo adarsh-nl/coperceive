@@ -362,7 +362,9 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
   where the results folder is itself reached through a link, the archive is refused, and the
   message names the folder and what to do. A sweep over several models
   (part a5g) keeps the old rule: its checkpoints must lie in a data or code folder.
-- **Evaluate opens New experiment** when the app offers that page, New evaluation otherwise. It
+- **Evaluate opens New experiment**, and its note has **Use New evaluation instead**: New
+  experiment lists only models with a `zoo` block, and only for a dataset the app has indexed.
+  (While New experiment had a setting, Evaluate opened New evaluation where it was off.) It
   fills in the server, the model, the archive and the training's interpreter (the server's
   default where the training named none) and starts nothing. The consent to unpickle the
   checkpoint is never filled in. New experiment lists models once a dataset is chosen, which

@@ -177,26 +177,6 @@ struct Seeds {
 pub const TRAINING_REFUSED: &str = "The experiment trains a model (it has a train block), and \
      an evaluation plan cannot run a training. Plan it with 'coperceive experiment train'.";
 
-/// What the app says while the experiment builder setting is off, as it is by default.
-pub const EXPERIMENT_BUILDER_OFF: &str = "The experiment builder is turned off in this app, so \
-     it plans no experiment and no plan with a scene selection, a fault spec, a repair method \
-     or a recorded protocol. Plan the experiment on the cluster with coperceive experiment plan \
-     instead, or with coperceive model run --slurm when it has a repair method.";
-
-/// Refuses the plan request fields only an experiment sets (a scene selection, a fault spec,
-/// a repair, a recorded protocol) while the experiment builder is off, so that no request
-/// reaches them before the builder is turned on.
-pub fn experiment_fields_allowed(request: &RunPlanRequest, builder_on: bool) -> Result<(), String> {
-    let set = !request.scene_ids.is_empty()
-        || !request.perturb.is_empty()
-        || request.repair.is_some()
-        || request.record_protocol;
-    if set && !builder_on {
-        return Err(EXPERIMENT_BUILDER_OFF.to_string());
-    }
-    Ok(())
-}
-
 impl ExperimentInput {
     /// The experiment block and its recorded fault spec text: from the capsule when one is
     /// given, otherwise as given.
@@ -229,8 +209,8 @@ impl ExperimentInput {
         if !same_overrides(&text, rows.map(Vec::as_slice).unwrap_or_default()) {
             return Err(
                 "The overrides text of the run does not say what the experiment's \
-                 config.overrides says, so the app plans neither. Enter the overrides in the \
-                 experiment builder, or plan this experiment with coperceive experiment plan."
+                 config.overrides says, so the app plans neither. Enter the overrides in New \
+                 experiment, or plan this experiment with coperceive experiment plan."
                     .to_string(),
             );
         }
@@ -1083,13 +1063,6 @@ const PROFILE_BINDINGS: [(&str, &str); 6] = [
     ),
 ];
 
-/// What the app says when a capsule's job needs the plan fields that only the experiment
-/// builder turns on (a scene selection, a fault spec or a named default protocol).
-pub const RERUN_BUILDER_OFF: &str = "This capsule's job selects scenes, applies a fault spec \
-     or names its protocol, which the app plans only while its experiment builder is turned \
-     on, and it is off. Run it again on the cluster with coperceive repro rerun and the same \
-     paths instead.";
-
 const NO_JOB: &str = "The capsule records no job, so there is no job script to write again. \
      The common cause is a run an earlier version of the desktop app submitted: plan such a \
      run again in New evaluation, or finish one that stopped part-way with Re-run with same plan \
@@ -1327,10 +1300,6 @@ fn app_words(card: &Value, text: String) -> String {
         return text;
     }
     [
-        (
-            " Run it again on the cluster with coperceive repro rerun and the same paths instead.",
-            " Turn it on in Settings (General, Experiment builder), then open the capsule again.",
-        ),
         (", or run it again on the cluster with coperceive repro rerun.", "."),
         (
             "; run it again on the cluster with coperceive repro rerun, which asks for the \
@@ -1872,9 +1841,8 @@ pub fn plan_capsule_rerun(
     entry: &ServerEntry,
     card: &Value,
     bindings: &BTreeMap<String, String>,
-    builder_on: bool,
 ) -> Result<CapsuleRerun, String> {
-    plan_job_again(runner, entry, card, bindings, builder_on)
+    plan_job_again(runner, entry, card, bindings)
         .map_err(|error| app_words(card, error))
 }
 
@@ -1883,7 +1851,6 @@ fn plan_job_again(
     entry: &ServerEntry,
     card: &Value,
     bindings: &BTreeMap<String, String>,
-    builder_on: bool,
 ) -> Result<CapsuleRerun, String> {
     let (job, block, capsule_id) = capsule_job(card)?;
     let profile = &entry.profile;
@@ -1907,8 +1874,6 @@ fn plan_job_again(
         bindings: bindings.clone(),
     };
     let rerun = rerun_plan_request(&entry.id, &pipeline, &presets, &input)?;
-    experiment_fields_allowed(&rerun.request, builder_on)
-        .map_err(|_| RERUN_BUILDER_OFF.to_string())?;
     let built = build_run_plan(runner, entry, &rerun.request)?;
     if let Some(failed) = built.checks.iter().find(|check| !check.ok) {
         return Err(format!(
@@ -2888,36 +2853,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_fields_only_an_experiment_sets_are_refused_while_the_builder_is_off() {
-        let request = plan(&input(experiment())).unwrap().request;
-        assert_eq!(
-            experiment_fields_allowed(&request, false),
-            Err(EXPERIMENT_BUILDER_OFF.to_string())
-        );
-        assert_eq!(experiment_fields_allowed(&request, true), Ok(()));
-        let mut plain = request.clone();
-        plain.scene_ids.clear();
-        assert_eq!(
-            experiment_fields_allowed(&plain, false),
-            Ok(()),
-            "New evaluation's"
-        );
-        let changes: [fn(&mut RunPlanRequest); 3] = [
-            |r| r.perturb = "seed=0".to_string(),
-            |r| r.repair = Some(RepairChoice::default()),
-            |r| r.record_protocol = true,
-        ];
-        for change in changes {
-            let mut one = plain.clone();
-            change(&mut one);
-            assert_eq!(
-                experiment_fields_allowed(&one, false),
-                Err(EXPERIMENT_BUILDER_OFF.to_string())
-            );
-        }
-    }
-
     // --- Rerun from a capsule (b6c) ---
 
     /// A job spec as `coperceive experiment plan` writes one for the A3d experiment's job
@@ -3165,8 +3100,11 @@ mod tests {
         let (mut profile, _) = rerun_profile_and_plan();
         profile.scratch_template = "/work/alice".to_string();
         let plan = RunPlan::default();
-        let mut texts = vec![app_words(&card, RERUN_BUILDER_OFF.to_string())];
-        texts.extend(of_app.notes.iter().map(|note| app_words(&card, note.clone())));
+        let mut texts: Vec<String> = of_app
+            .notes
+            .iter()
+            .map(|note| app_words(&card, note.clone()))
+            .collect();
         // Nothing of an empty script is what the job asked for: every problem is listed.
         let problems = rerun_plan_problems(&card, &profile, &plan, "#!/bin/bash\n");
         assert_eq!(problems.len(), 9, "{problems:?}");
@@ -3190,8 +3128,14 @@ mod tests {
             assert!(!text.contains("repro rerun"), "{text}");
         }
         // The CLI's job keeps its words.
-        let cli = app_words(&rerun_card(), RERUN_BUILDER_OFF.to_string());
-        assert_eq!(cli, RERUN_BUILDER_OFF);
+        let of_cli = rerun_plan_problems(&rerun_card(), &profile, &plan, "#!/bin/bash\n");
+        assert!(
+            of_cli.iter().any(|text| text.contains("repro rerun")),
+            "{of_cli:?}"
+        );
+        for text in of_cli {
+            assert_eq!(app_words(&rerun_card(), text.clone()), text);
+        }
     }
 
     #[test]
@@ -3280,25 +3224,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_jobs_scene_selection_is_held_back_while_the_experiment_builder_is_off() {
-        let request = rerun_of(&rerun_card(), rerun_paths()).unwrap().request;
-        assert!(experiment_fields_allowed(&request, false).is_err());
-        let mut card = rerun_card();
-        card["job"]["scene_ids"] = Value::Null;
-        let request = rerun_of(&card, rerun_paths()).unwrap().request;
-        assert!(request.scene_ids.is_empty());
-        assert_eq!(
-            experiment_fields_allowed(&request, false),
-            Ok(()),
-            "a plain model run"
-        );
-    }
-
     /// A rerun repeats the recorded job, so the config overrides it carries run again as the
-    /// same text, in the job's place, also while the experiment builder is off. A new plan
-    /// from the same capsule's experiment is another run, which the app still refuses until
-    /// its overrides passed the check against the checkpoint's own config.
+    /// same text, in the job's place. A new plan from the same capsule's experiment is
+    /// another run, which the app refuses until its overrides passed the check against the
+    /// checkpoint's own config.
     #[test]
     fn a_jobs_config_overrides_run_again_unchanged_and_a_new_plan_with_them_is_refused() {
         // Spaces, both quotes, `$`, backticks, commas, brackets and braces, `=`, a leading
@@ -3326,7 +3255,6 @@ mod tests {
             planned.request.option_order,
             ["checkpoint", "config_overrides", "trust_checkpoint_pickle"]
         );
-        assert_eq!(experiment_fields_allowed(&planned.request, false), Ok(()));
         // One note more than the same job without overrides: what was not checked, and what
         // checks it.
         let (last, others) = planned.notes.split_last().unwrap();

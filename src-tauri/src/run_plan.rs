@@ -3728,7 +3728,7 @@ pub const EVAL_PRESET_LIST_FORMAT: &str = "coperceive-eval-preset-list";
 pub const EVAL_PRESETS_TOO_OLD: &str = "No evaluation preset can be chosen: the cluster's \
      coperceive is too old to list them (it has no `coperceive eval presets list --json`), so \
      the run is scored under the AP protocol alone. To choose one, update coperceive on the \
-     cluster (the profile's coperceive command) to v0.2 or later, then open New evaluation again.";
+     cluster (the profile's coperceive command) to v0.2 or later, then try again.";
 
 /// One built-in evaluation preset as the chooser shows it. `ranking_scope` and `gt_scope`
 /// are the preset's locked protocol keys: the job passes `--protocol legacy` for a legacy
@@ -3813,13 +3813,12 @@ pub fn read_eval_presets(
             .unwrap_or("");
         return Err(if detail.is_empty() {
             "Could not list the evaluation presets on the cluster: the command failed without \
-             printing a message. Check the profile's coperceive command, then open New \
-             evaluation again."
+             printing a message. Check the profile's coperceive command, then try again."
                 .to_string()
         } else {
             format!(
                 "Could not list the evaluation presets on the cluster: {detail}. Check the \
-                 profile's coperceive command, then open New evaluation again."
+                 profile's coperceive command, then try again."
             )
         });
     }
@@ -6189,14 +6188,12 @@ mod tests {
         assert_eq!(
             read_eval_presets(&Fails(traceback), &entry().profile).expect_err("traceback"),
             "Could not list the evaluation presets on the cluster: ModuleNotFoundError: No \
-             module named 'coperceive'. Check the profile's coperceive command, then open New \
-             evaluation again."
+             module named 'coperceive'. Check the profile's coperceive command, then try again."
         );
         assert_eq!(
             read_eval_presets(&Fails(" \n"), &entry().profile).expect_err("silent"),
             "Could not list the evaluation presets on the cluster: the command failed without \
-             printing a message. Check the profile's coperceive command, then open New \
-             evaluation again."
+             printing a message. Check the profile's coperceive command, then try again."
         );
     }
 

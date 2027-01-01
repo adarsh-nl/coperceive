@@ -165,6 +165,19 @@ const ownCodeFacts: CodeFacts = {
   allow_partial_weights: false,
   trust_checkpoint_pickle: true,
 };
+// A new user's state: other saved servers than the two, or their list not read, no scene
+// prepared, no model listed, the presets not read.
+let servers = [server, otherServer];
+let serversFail = false;
+let nothingPrepared = false;
+let noModels = false;
+let presetsFail = false;
+// One model the server's list lacks beside its others, and whether scene s4 is prepared by now.
+let notListed = "";
+let fourthReady = false;
+const PRESETS_ERROR =
+  "Could not list the evaluation presets on the cluster: the command failed without printing a message. " +
+  "Check the profile's coperceive command, then try again.";
 // A test's own plan and server default; the plain ones otherwise.
 let planned = plan;
 let pythonSetting: string | null = null;
@@ -211,15 +224,27 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
     calls.push({ command, args });
     switch (command) {
       case "list_server_profiles":
-        return [server, otherServer];
+        if (serversFail) throw "The saved servers could not be read.";
+        return servers;
       case "get_plugin_python_setting":
         if (holdPython) await holdPython;
         return pythonSetting;
       case "model_code_list":
         return [ownModel];
       case "list_pipeline_options":
-        return [pipeline];
+        if (noModels) return [];
+        if (notListed === "") return [pipeline];
+        return [
+          {
+            ...pipeline,
+            builtin: {
+              ...listing.plugins[0],
+              models: Object.fromEntries(Object.entries(listing.plugins[0].models).filter(([key]) => key !== notListed)),
+            },
+          },
+        ];
       case "list_eval_presets":
+        if (presetsFail) throw PRESETS_ERROR;
         return {
           presets: [
             {
@@ -237,6 +262,7 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
         };
       case "dataset_status":
         if (holdScenes) await holdScenes;
+        if (nothingPrepared) return { scenes: [] };
         return {
           schema: "coperceive-cluster-scene-status-1",
           cache_root: `/home/tester/results/${RELATIVE}`,
@@ -248,7 +274,7 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
             { scene_id: "s1", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s1" },
             { scene_id: "s2", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s2" },
             { scene_id: "s3", state: "ready", reason: null, job_id: null, prepared_unix: 1, scene_dir: "s3" },
-            { scene_id: "s4", state: "stale", reason: "raw changed", job_id: null, prepared_unix: 1, scene_dir: "s4" },
+            { scene_id: "s4", state: fourthReady ? "ready" : "stale", reason: fourthReady ? null : "raw changed", job_id: null, prepared_unix: 1, scene_dir: "s4" },
           ],
         };
       case "experiment_plan_request":
@@ -536,6 +562,123 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     assert.ok(watched.length > 0);
     assert.deepEqual([...new Set(watched.map((call) => call.args.profileId))], ["server-1"]);
   } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a new user is told what to do first, and what was done meanwhile is found without starting over", async () => {
+  servers = [];
+  nothingPrepared = true;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const stepText = (name: string) => document.querySelector(`[aria-label="Step ${name}"]`)?.textContent ?? "";
+  const settle = (step: () => void = () => {}) =>
+    act(async () => {
+      step();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  const reads = () => called("list_pipeline_options").length + called("list_eval_presets").length;
+  // Servers in front saves or removes one and sends the new list; then this screen is opened again.
+  const underServers = async (profiles: ServerEntry[]) => {
+    const before = reads();
+    await settle(() => root.render(React.createElement(NewExperiment, { inFront: false })));
+    await settle(() => {
+      dom.window.dispatchEvent(new dom.window.CustomEvent("coperceive-hpc-profiles-updated", { detail: { profiles } }));
+    });
+    assert.equal(reads(), before, "no server is read while Servers is in front");
+    await settle(() => root.render(React.createElement(NewExperiment, { inFront: true })));
+    await until("the lists of the server then shown", () => reads() === before + 2);
+    await settle();
+  };
+  const shown = () => field<HTMLSelectElement>('select[aria-label="Server"]').value;
+  const modelList = () => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]');
+  try {
+    await until("the first step", () => (document.body.textContent ?? "").includes("Add a server first in Servers"));
+    await underServers([otherServer]);
+    assert.equal(shown(), "server-2", "the server saved meanwhile is chosen");
+    assert.match(stepText("2: Dataset and split"), /No dataset of this server is indexed.*choose Look again/);
+    // The lists were read well: Look again looks for datasets only.
+    const listed = reads();
+    await click(button("Look again"));
+    assert.equal(reads(), listed, "a good list is kept, also with no dataset chosen");
+    noModels = true;
+    presetsFail = true;
+    await underServers([server]);
+    assert.equal(shown(), "server-1", "a removed server is not kept");
+
+    // No scene prepared: the step says where to prepare them, and Look again finds them.
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the reason", () => stepText("3: Scenes").includes("No scene of this split is prepared"));
+    assert.match(stepText("3: Scenes"), /choose Look again in step 2\./);
+    nothingPrepared = false;
+    await click(button("Look again"));
+    await until("the scenes", () => document.querySelectorAll("fieldset input[type=checkbox]").length === 3);
+
+    // No model read: Look again asks the cluster once more and keeps the dataset.
+    await until("the reason", () => stepText("4: Model").includes("The app found no model on this server"));
+    assert.match(stepText("4: Model"), /install a model plugin .* Then choose Look again in step 2\./);
+    assert.equal(modelList(), null);
+    const read = called("list_pipeline_options").length;
+    noModels = false;
+    await click(button("Look again"));
+    await until("the model list", () => modelList() !== null);
+    assert.equal(called("list_pipeline_options").length, read + 1);
+    assert.equal(field<HTMLSelectElement>('select[aria-label="Dataset"]').value, "v2xset|/data/v2xset");
+
+    // The presets not read: the step says why and how to read them again, and the model stays.
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await until("the reason", () => stepText("7: Evaluation").includes(`${PRESETS_ERROR} Look again in step 2 reads the presets again.`));
+    const presetReads = called("list_eval_presets").length;
+    presetsFail = false;
+    await click(button("Look again"));
+    await until("the presets", () => document.querySelector<HTMLSelectElement>("#experiment-preset")?.options.length === 2);
+    assert.ok(!stepText("7: Evaluation").includes(PRESETS_ERROR));
+    assert.equal(called("list_pipeline_options").length, read + 1, "the good model list is kept");
+
+    // With both read, Look again reads the scenes only and keeps the model.
+    const statuses = called("dataset_status").length;
+    await click(button("Look again"));
+    await until("the scenes again", () => called("dataset_status").length === statuses + 1 && modelList() !== null);
+    assert.equal(modelList()?.value, "opencood/cobevt-lidar-v2xset");
+    assert.equal(called("list_pipeline_options").length, read + 1);
+    assert.equal(called("list_eval_presets").length, presetReads + 1);
+  } finally {
+    servers = [server, otherServer];
+    nothingPrepared = false;
+    noModels = false;
+    presetsFail = false;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("the reason why the saved servers could not be read stays when the screen is opened again", async () => {
+  serversFail = true;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const show = (inFront: boolean) =>
+    act(async () => {
+      root.render(React.createElement(NewExperiment, { inFront }));
+    });
+  const said = () => document.querySelector('[role="alert"]')?.textContent ?? "";
+  try {
+    await show(true);
+    await until("the reason", () => said() === "The saved servers could not be read.");
+    await show(false);
+    await show(true);
+    assert.equal(said(), "The saved servers could not be read.");
+  } finally {
+    serversFail = false;
     await act(async () => {
       root.unmount();
     });
@@ -1842,6 +1985,190 @@ test("a checkpoint for another server waits for a dataset of that server, also w
   }
 });
 
+/** Servers has read, saved or removed a server and tells the other pages its list. */
+const serversNow = (profiles: ServerEntry[]) =>
+  dom.window.dispatchEvent(new dom.window.CustomEvent("coperceive-hpc-profiles-updated", { detail: { profiles } }));
+const shownServer = () => field<HTMLSelectElement>('select[aria-label="Server"]').value;
+
+test("a fault studio request is filled in once, Look again keeps its scene, and a removed server ends it", async () => {
+  studioAsk.finish();
+  noModels = true;
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  const request = { scene_id: "s2", plugin: "opencood", model: "fcooper-lidar-opv2v", spec: FAULT_TEXT, repair: null };
+  studioAsk.put({ request, dataset });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const missing = "The cluster's list has no model opencood/fcooper-lidar-opv2v";
+  const faults = () => field<HTMLTextAreaElement>("#experiment-faults").value;
+  try {
+    await until("the model that is missing", () => studioBanner().includes(missing));
+    assert.deepEqual(tickedScenes(), ["s2"]);
+
+    // The model is installed meanwhile: Look again chooses it, and ticks no scene but the request's.
+    noModels = false;
+    const read = called("dataset_status").length;
+    await click(button("Look again"));
+    await until("the request's model", () => chosenModel() === "opencood/fcooper-lidar-opv2v");
+    await settle();
+    assert.deepEqual(tickedScenes(), ["s2"]);
+    assert.equal(called("dataset_status").length, read + 1, "the scenes are read once more, not twice");
+    assert.ok(studioBanner().includes("scene s2"), studioBanner());
+    assert.ok(!studioBanner().includes(missing), studioBanner());
+
+    // Opening Servers sends its list again: what the user changed since stays.
+    const edited = FAULT_TEXT.replace('"seed":7', '"seed":8');
+    assert.notEqual(edited, FAULT_TEXT);
+    await change(field("#experiment-faults"), edited);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await act(async () => void serversNow([{ ...server }, otherServer]));
+    await settle();
+    assert.deepEqual([faults(), chosenModel(), tickedScenes()], [edited, "opencood/cobevt-lidar-v2xset", ["s2"]]);
+    await click(button("Look again"));
+    await until("the scene again", () => tickedScenes().length > 0);
+    await settle();
+    assert.deepEqual([faults(), chosenModel(), tickedScenes()], [edited, "opencood/cobevt-lidar-v2xset", ["s2"]]);
+    assert.ok(studioBanner().includes("scene s2"), studioBanner());
+
+    // A later step edited while Look again still reads the scenes: the request keeps its scene.
+    let endScenes = () => {};
+    holdScenes = new Promise<void>((resolve) => {
+      endScenes = resolve;
+    });
+    const held = called("dataset_status").length;
+    await click(button("Look again"));
+    await until("the held read", () => called("dataset_status").length === held + 1);
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/mine.zip");
+    assert.deepEqual(tickedScenes(), [], "the scenes are still being read");
+    holdScenes = null;
+    endScenes();
+    await until("the scene once more", () => tickedScenes().length > 0);
+    await settle();
+    assert.deepEqual([tickedScenes(), chosenModel()], [["s2"], "opencood/cobevt-lidar-v2xset"]);
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, "/data/checkpoints/mine.zip");
+    assert.ok(studioBanner().includes("scene s2"), studioBanner());
+
+    // Its server is removed: the steps are another server's, and no banner says otherwise.
+    await act(async () => void serversNow([otherServer]));
+    await settle();
+    assert.deepEqual([shownServer(), studioBanner()], ["server-2", ""]);
+  } finally {
+    noModels = false;
+    holdScenes = null;
+    studioAsk.finish();
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("Look again finds a request's model installed meanwhile beside others, and its scene prepared meanwhile", async () => {
+  studioAsk.finish();
+  notListed = "fcooper-lidar-opv2v";
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  studioAsk.put({
+    request: { scene_id: "s4", plugin: "opencood", model: "fcooper-lidar-opv2v", spec: FAULT_TEXT, repair: null },
+    dataset,
+  });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const noModel =
+    "The cluster's list has no model opencood/fcooper-lidar-opv2v: choose another below, or install it there and choose Look again in step 2.";
+  const noScene = "This scene is not prepared on the cluster: prepare it in the dataset view, then choose Look again in step 2.";
+  const lists = () => called("list_pipeline_options").length;
+  const checkpointField = () => document.querySelector<HTMLInputElement>("#experiment-checkpoint");
+  try {
+    await until("what is missing", () => studioBanner().includes(noModel) && studioBanner().includes(noScene));
+    assert.equal(checkpointField(), null, "no model is chosen");
+    const read = lists();
+
+    // The model is installed first: the list is read again although it holds other models.
+    notListed = "";
+    await click(button("Look again"));
+    await until("the request's model", () => checkpointField() !== null);
+    await settle();
+    assert.equal(lists(), read + 1);
+    assert.ok(!studioBanner().includes(noModel), studioBanner());
+    assert.ok(studioBanner().includes(noScene), studioBanner());
+    assert.deepEqual(tickedScenes(), []);
+
+    // Then the scene is prepared. An edit while it is looked for leaves no note that is no longer true.
+    fourthReady = true;
+    let endScenes = () => {};
+    holdScenes = new Promise<void>((resolve) => {
+      endScenes = resolve;
+    });
+    const held = called("dataset_status").length;
+    await click(button("Look again"));
+    await until("the held read", () => called("dataset_status").length === held + 1);
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/mine.zip");
+    holdScenes = null;
+    endScenes();
+    await until("the scene", () => tickedScenes().length > 0);
+    await settle();
+    assert.deepEqual([tickedScenes(), chosenModel()], [["s4"], "opencood/fcooper-lidar-opv2v"]);
+    assert.equal(checkpointField()?.value, "/data/checkpoints/mine.zip");
+    assert.ok(!studioBanner().includes(noScene), studioBanner());
+    assert.equal(lists(), read + 1, "the list that has the model is kept");
+  } finally {
+    notListed = "";
+    fourthReady = false;
+    holdScenes = null;
+    studioAsk.finish();
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a checkpoint keeps its server when the one shown was removed, and Look again fills in no model the user took out", async () => {
+  studioAsk.finish();
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const show = (inFront: boolean) => root.render(React.createElement(NewExperiment, { inFront }));
+  await act(async () => show(true));
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => tickedScenes().length === 3);
+    await act(async () => handOver("experiment", TRAINED));
+    await until("the checkpoint", () => handedNote().includes(FILLED));
+    await change(field('select[aria-label="Model"]'), "");
+    const read = called("dataset_status").length;
+    await click(button("Look again"));
+    await until("the scenes again", () => called("dataset_status").length === read + 1 && tickedScenes().length === 3);
+    await settle();
+    assert.equal(chosenModel(), "", "the user's own choice of no model stays");
+
+    // Under Servers the shown server goes and another comes first; then Evaluate opens this page.
+    await act(async () => show(false));
+    const third: ServerEntry = { ...server, id: "server-3", profile: { ...server.profile, name: "Cluster C" } };
+    await act(async () => void serversNow([third, otherServer]));
+    await act(async () => {
+      show(true);
+      handOver("experiment", { ...TRAINED, profileId: "server-2" });
+    });
+    await settle();
+    assert.equal(shownServer(), "server-2", "the checkpoint's server, not the first of the list");
+    assert.ok(handedNote().includes("Choose the dataset and scenes to evaluate on"), handedNote());
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
 test("a click on the notification of a job submitted here leads back to that job", async () => {
   const shown: { id: number; body: string }[] = [];
   class FakeNotification {
@@ -1902,6 +2229,12 @@ test("a click on the notification of a job submitted here leads back to that job
     await settle();
     assert.deepEqual(sections, ["experiment"]);
     assert.deepEqual(scrolled, ["Job 4250"], "the job that ended, not the newest one");
+
+    // The last server is removed under Servers: the page asks for one and keeps both jobs.
+    await act(async () => void serversNow([]));
+    await settle();
+    assert.ok((document.body.textContent ?? "").includes("Add a server first in Servers"));
+    assert.equal(panels().length, 2);
   } finally {
     notify = false;
     watchedJobs = {};

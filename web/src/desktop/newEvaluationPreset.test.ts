@@ -261,7 +261,7 @@ test("a coperceive too old to list presets gets no chooser and the reason", asyn
 test("a list that cannot be read says so, and nothing can be chosen", async () => {
   const said =
     "Could not list the evaluation presets on the cluster: the command failed without printing a message. " +
-    "Check the profile's coperceive command, then open New evaluation again.";
+    "Check the profile's coperceive command, then try again.";
   presetAnswer = async () => {
     throw new Error(said);
   };

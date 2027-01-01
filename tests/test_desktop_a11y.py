@@ -1790,9 +1790,6 @@ TRAINING_INIT_JS = r"""
     window.__rerunCalls.push({ cmd, args });
     if (cmd === "list_pipeline_options") return [entry];
     if (cmd === "list_eval_presets") return { presets: [], unavailable: null };
-    if (cmd === "get_persistent_state") {
-      return { ...(await base(cmd, args)), experiment_builder: true };
-    }
     if (cmd === "training_command") {
       if (args.request.time_limit === "2 hours") {
         throw 'The time limit "2 hours" is not one a job takes. Give it as HH:MM:SS.';
@@ -2360,9 +2357,6 @@ OWN_MODEL_INIT_JS = r"""
       return args.handler;
     }
     if (cmd === "plugin:event|unlisten") return void progress.delete(args.eventId);
-    if (cmd === "get_persistent_state") {
-      return { ...(await base(cmd, args)), experiment_builder: true };
-    }
     if (cmd === "model_code_list") return list();
     if (cmd === "model_code_register") {
       const problems = [];

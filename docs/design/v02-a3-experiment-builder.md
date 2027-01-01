@@ -34,8 +34,8 @@ it, and gets the results back as a run record. The same thing works from the com
 
 ## Parts
 
-Each part is its own pull request and can merge alone. The new screen stays behind a setting
-that is off until the last part turns it on.
+Each part is its own pull request and can merge alone. The new screen stayed behind a setting
+that was off until a3g, which removed the setting.
 
 | Part | What it adds | Needs |
 | --- | --- | --- |
@@ -48,6 +48,7 @@ that is off until the last part turns it on.
 | a3f | Config overrides, plugin and CLI side: the plugin reads the checkpoint's own base config safely, checks each override against it and applies it; one canonical-JSON option on `model run` and from an experiment's `config.overrides`, unchanged in both renderers' job line (a parity case and its rerun entry), in `run.json` and the cache key; `coperceive model overrides` and `experiment plan` print the diff against the base config before a job is written. Done: see "a3f in detail". | a3d |
 | a3f2 | Config overrides in the app: the form that edits them, the CLI's check run on the cluster from its own dialog, and its diff in the job's confirmation; the app's mapping takes an experiment with overrides only with a passed check of exactly that run, with a parity case. Done: see "a3f2 in detail". | a3e2, a3f |
 | a3f3 | An experiment file (or a capsule) opened in the builder fills the overrides form and states the config they were written for (`config.base_sha256`), which the app holds against the check; the scratch check on the login node looks at the part of the path that is known there. Done: see "a3f3 in detail". | a3f2 |
+| a3g | The screen is there for everybody and its setting is gone, with every refusal that existed only because of it. Done: see "a3g in detail". | a3e2, a3f2 |
 
 ## Decisions
 
@@ -280,12 +281,9 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
   because it scores the scenes folder in place and the CLI scores the staged copy
   ([ADR 0029](../adr/0029-experiment-plans-score-their-selected-scenes.md)). The cases' fault
   text and preset hashes are held equal to the CLI's own values.
-- **The setting.** `experiment_builder` in the app's state, off by default, changed only
-  from the main window. While it is off, the command `experiment_plan_request` refuses, and
-  so do the plan commands (`build_run_plan`, `save_run_plan`) for a request that selects
-  scenes, carries a fault spec or records its protocol: New evaluation's requests carry none
-  of these and plan as before. The screen and its Settings row came with a3e2; the last part
-  of A3 turns it on.
+- **The setting.** Until a3g the plan commands refused an experiment, and a request that
+  selects scenes, carries a fault spec or records its protocol, while the setting
+  `experiment_builder` was off. New evaluation's requests carry none of these.
 - **Chooser data (a3e2).** Moved from a3e to a3e2, where the screen that uses it is, so that
   a3e ships no code without a caller; see "a3e2 in detail".
 
@@ -294,10 +292,7 @@ Written on `2916ccf`, which contains, among others, A1a and A1b, A2a to A2c, A3a
 Written on `9eacccc`, which contains A3e and everything it was written on.
 
 - **Where it is.** `web/src/desktop/NewExperiment.tsx`, **New experiment** in the HPC
-  workspace, listed only while the setting `experiment_builder` is on. Its Settings row
-  (General, "Experiment builder (preview)", main window only, off, reset to off) saves the
-  setting first and then tells the sidebar. It is not in the Settings defaults table, which
-  lists the lasting settings: this one goes with A3's last part.
+  workspace, listed below New evaluation (behind a setting until a3g).
 - **The chooser data** (`web/src/desktop/experimentChoices.ts`). Datasets: the scene indexes
   the HPC dataset view keeps for a server (one per dataset and split; `cachedIndexesOf` in
   `indexCache.ts`); the screen indexes nothing. They are not the Library's scene search index
@@ -526,6 +521,44 @@ Written on `7c45615`, which contains a3e2 and a3f.
   would stop.
 - `coperceive` itself tests no scratch folder before a job (`plan_sbatch` checks the
   template's text only), so there was nothing to correct on that side.
+
+## a3g in detail
+
+- **The setting is removed, not turned on.** The screen goes all the way from a dataset to a
+  job, and a switch would keep a second path through the shell that nobody needs. A state
+  file that still holds `experiment_builder` is read like any other file with an unknown key,
+  whatever its value, and the next save drops the key.
+- **What the refusals also guarded.** Nothing that is not checked elsewhere. `run_plan.rs`
+  checks the scene ids, the fault text and the repair of every request when a plan is built and
+  again when it is saved, and refuses them for a custom pipeline; `job_submit.rs` holds the
+  saved plan's run line to them before the script is shown; config overrides still need their
+  passed check. The viewer window could never call these commands: it has its own short list.
+- **A capsule's rerun** takes the capsule, the server and the paths, and no setting: a job that
+  selects scenes, applies a fault spec or names the default protocol is planned like any other.
+- **The parts beside it.** A job of the viewer's fault studio needs that studio's setting only.
+  **Evaluate…** beside a training's checkpoint always opens New experiment; the button in its
+  note that hands the checkpoint on to New evaluation stays, for a model without a `zoo` block
+  or a server without an indexed dataset or a prepared scene.
+- **States a new user meets.** The screen stays mounted, so it now follows the list of saved
+  servers: before, a server saved after the screen was first opened did not show. A server that
+  is saved, or takes the place of a removed one, is read over SSH only once the screen is in
+  front again: work under Servers starts no read for a screen that is not shown. **Look again**
+  reads the prepared scenes again too, the model list when it has no zoo model or lacks the
+  model a fault studio request still asks for, and the evaluation presets when they could not be
+  read, because nothing else on the screen asked twice. It leaves any other list alone, also
+  before a dataset is chosen. The model step says that the app found no model, not that the
+  server lists none: a server that did not answer reads as an empty list. With no server left
+  the screen asks for one, and the jobs submitted from it stay below.
+- **What fills the steps in, beside a list that changes.** A fault studio request is filled in
+  once. The list of servers now also changes when Servers is opened, and filling in again then
+  would undo what the user had changed since. **Look again** ticks every prepared scene, but
+  while the steps show a request only that request's scene: a job over all scenes under a
+  banner that names one would not be what was asked for. The later steps stay open while the
+  scenes are read, and an edit there leaves the request waiting for them; only another server,
+  dataset, split or scene, a training's checkpoint or a newer request ends that. When the server
+  of a request is removed and another one is shown, the request ends. A model that the user
+  emptied stays empty beside a training's checkpoint after **Look again**; only another dataset
+  fills it in again.
 
 ## Risks
 

@@ -131,7 +131,8 @@ export function experimentScenes(
     return {
       error:
         "No scene of this split is prepared on the cluster yet. Open the dataset under its " +
-        "server in the sidebar, prepare the scenes you want to evaluate, then choose them here.",
+        "server in the sidebar, prepare the scenes you want to evaluate, then come back and choose " +
+        "Look again in step 2.",
     };
   }
   const folder = `${normalisedRoot(resultsRoot).replace(/\/$/, "")}/${index.cache.relative_path.replace(/^\/+/, "")}`;
