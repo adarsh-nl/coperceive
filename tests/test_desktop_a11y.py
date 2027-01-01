@@ -1755,10 +1755,16 @@ TRAINING_INIT_JS = r"""
 (() => {
   const manifest = "/plugins/faketrain/model.yaml";
   const entry = {
-    id: "builtin:faketrain", name: "faketrain", description: "", source: "builtin", spec: null,
+    id: "builtin:faketrain", name: "faketrain", description: "", source: "builtin",
+    spec: { name: "faketrain", script: manifest, interpreter: ["coperceive"], arguments: [],
+            environment: { kind: "none", modules: [], interpreter: null, container_image: null,
+                           coperceive_command: ["coperceive"], wheelhouse: null,
+                           compute_has_internet: false },
+            output_contract: "coperceive-pipeline-1", description: "" },
     registration_path: null, plugin_manifest: manifest,
     builtin: { name: "faketrain", manifest, error: null, modules: [],
-               models: { default: { gpu: true, options: ["mode"] } } },
+               models: { default: { gpu: true, options: ["mode", "checkpoint"],
+                                    raw_inputs: false } } },
   };
   const out = "/scratch/coperceive/results/training";
   const script = (run) => "#!/bin/bash\n#SBATCH --job-name=train-faketrain-" + run +
@@ -1771,6 +1777,9 @@ TRAINING_INIT_JS = r"""
     epoch, name: "ckpt-" + epoch + ".bin", size_bytes: 3145728,
     modified_utc: "2026-01-02T03:0" + epoch + ":00Z", validation,
   });
+  const archive = "/scratch/coperceive/results/training-packages/";
+  const packaging = ({ request, checkpoint }) =>
+    "coperceive model package --run-id=" + request.run_id + " --checkpoint=" + checkpoint.name;
   window.__trainingSteps = 4;
   window.__trainingServer = "queued";
   window.__trainingCommand = command;
@@ -1780,6 +1789,10 @@ TRAINING_INIT_JS = r"""
     const server = window.__trainingServer;
     window.__rerunCalls.push({ cmd, args });
     if (cmd === "list_pipeline_options") return [entry];
+    if (cmd === "list_eval_presets") return { presets: [], unavailable: null };
+    if (cmd === "get_persistent_state") {
+      return { ...(await base(cmd, args)), experiment_builder: true };
+    }
     if (cmd === "training_command") {
       if (args.request.time_limit === "2 hours") {
         throw 'The time limit "2 hours" is not one a job takes. Give it as HH:MM:SS.';
@@ -1829,6 +1842,12 @@ TRAINING_INIT_JS = r"""
                validation_points: validation.length,
                train, validation, best_epoch: steps ? 2 : null, train_not_finite: 0,
                validation_not_finite: 0, names_left_out: 0, skipped: 0, truncated: false };
+    }
+    if (cmd === "training_package_command") return packaging(args);
+    if (cmd === "training_package_checkpoint") {
+      if (window.__packageFails) throw "The cluster's coperceive did not package it: disk full.";
+      const stem = args.checkpoint.name.replace(".bin", "");
+      return { archive: archive + args.request.run_id + "-" + stem + ".zip", reused: false };
     }
     return base(cmd, args);
   };
@@ -2048,6 +2067,86 @@ def test_training_curve_by_keyboard(desktop_server_url: str) -> None:
             browser.close()
 
 
+def test_training_evaluation_by_keyboard(desktop_server_url: str) -> None:
+    """Training, a checkpoint's Evaluate: the packaging command is confirmed first (focus on
+    Cancel, Escape runs nothing, a refusal stays in the dialog), then New experiment opens with
+    the focus on what it was given, and from there New evaluation with server, model and archive
+    filled in; nothing is planned or submitted. No serious axe finding."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        _require_or_skip(f"Playwright unavailable: {exc}")
+        return
+
+    with sync_playwright() as p:
+        browser, ctx, page = _open_training_page(p, desktop_server_url)
+        try:
+            run_id = _start_training(page)
+            followed = page.get_by_role("region", name=f"Training {run_id}", exact=True)
+            page.evaluate("() => { window.__trainingServer = 'trained'; }")
+            followed.get_by_role("button", name=f"Refresh {run_id}").focus()
+            page.keyboard.press("Enter")
+
+            evaluate = followed.get_by_role("button", name="Evaluate ckpt-2.bin")
+            evaluate.wait_for(timeout=5000)
+            dialog = page.get_by_role("alertdialog")
+            evaluate.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            assert _active(page) == "Cancel"
+            asked = _calls(page, "training_package_command")[-1]["args"]
+            assert asked["out"] == "/scratch/coperceive/results/training"
+            command = f"coperceive model package --run-id={run_id} --checkpoint=ckpt-2.bin"
+            assert command in dialog.inner_text() and "submits nothing" in dialog.inner_text()
+            _no_axe_violations(page)
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            assert _calls(page, "training_package_checkpoint") == []
+            page.evaluate("() => { window.__packageFails = true; }")
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            dialog.get_by_text("did not package it: disk full.").wait_for(timeout=5000)
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached", timeout=5000)
+            page.evaluate("() => { window.__packageFails = false; }")
+            evaluate.focus()
+            page.keyboard.press("Enter")
+            dialog.wait_for(timeout=5000)
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            note = page.get_by_role("region", name="Checkpoint from a training")
+            note.wait_for(timeout=5000)
+            focused = "() => document.activeElement?.getAttribute('aria-label')"
+            focused += " === 'Checkpoint from a training'"
+            page.wait_for_function(focused, timeout=5000)
+            assert _calls(page, "training_package_checkpoint")[-1]["args"]["command"] == command
+            packed = f"/scratch/coperceive/results/training-packages/{run_id}-ckpt-2.zip"
+            assert f"epoch 2 of training {run_id}: faketrain model default" in note.inner_text()
+            assert packed in note.inner_text()
+            assert "Choose the dataset and scenes" in note.inner_text()
+            _no_axe_violations(page)
+
+            # The form that takes any model of the plugin, also one New experiment does not list.
+            page.keyboard.press("Tab")
+            assert _active(page) == "Use New evaluation instead"
+            page.keyboard.press("Enter")
+            filled = page.get_by_role("region", name="Checkpoint from a training").filter(
+                has_text="are filled in."
+            )
+            filled.wait_for(timeout=5000)
+            assert page.get_by_label("Model key", exact=True).input_value() == "default"
+            checkpoint = page.get_by_label("Checkpoint (inside data/code folders)", exact=True)
+            assert checkpoint.input_value() == packed
+            _no_axe_violations(page)
+            for never in ("build_run_plan", "save_run_plan", "submit_run_plan"):
+                assert _calls(page, never) == []
+        finally:
+            ctx.close()
+            browser.close()
+
+
 def test_training_checkpoints_resume_and_restart_by_keyboard(desktop_server_url: str) -> None:
     """Training, after a submission: no checkpoint yet is said as such, a lost connection
     keeps what the page shows, a failed job says where its logs are (only the scheduler's when
@@ -2108,7 +2207,7 @@ def test_training_checkpoints_resume_and_restart_by_keyboard(desktop_server_url:
             assert cells[:2] == ["2", "ckpt-2.bin (best)"] and cells[4] == "0.9"
             assert rows.nth(3).get_by_role("cell").nth(4).inner_text() == "None"
             assert "Best checkpoint: ckpt-2.bin" in state.inner_text()
-            assert page.get_by_role("button", name=re.compile("Evaluate")).count() == 0
+            assert table.get_by_role("button", name=re.compile("^Evaluate ckpt-")).count() == 3
 
             table.get_by_role("button", name="Resume from ckpt-2.bin").focus()
             page.keyboard.press("Enter")

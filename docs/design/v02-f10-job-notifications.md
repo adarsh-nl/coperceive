@@ -14,7 +14,7 @@ Both are timers in the main window's page; the desktop shell has none.
 
 | Watcher | Where | Reads | When it runs |
 | --- | --- | --- | --- |
-| Run jobs (evaluations and model runs) | `web/src/desktop/JobWatch.tsx` | `job_watch_status`, every 10 s while pending or running, and on **Refresh now** | From **Submit job** in New evaluation until that plan's job panel is replaced or the app closes; from New experiment, every submitted job until the app closes |
+| Run jobs (evaluations and model runs) | `web/src/desktop/JobWatch.tsx` | `job_watch_status`, every 10 s while pending or running, and on **Refresh now** | From **Submit job** in New evaluation until that plan's job panel is replaced or the app closes; from **Submit job** in New experiment, which shows a panel for every job submitted from it, until the app closes |
 | Prepare jobs | `web/src/desktop/hpc/DatasetView.tsx` (`fetchStatus`) | `dataset_prepare_job_status` per submitted job, every 5 s | While the dataset view that submitted them is open in the HPC workspace |
 | Trainings (added with their curves, [a4c2 in detail](v02-a4-training-runs.md#a4c2-in-detail)) | `web/src/desktop/trainingWatch.ts` | `training_status`, every 60 s until the job has ended, and on **Refresh** | From **Submit training**, or from the first opening of the Training page after a start, until the job ends or the app closes |
 
@@ -77,14 +77,15 @@ Consequence: the plugin's page script also runs in the viewer window, where its 
 The plugin reports a click on desktop (`src/desktop.rs`, `NotificationBuilder::show` and `Notification::on_action`): "a click on the notification (`tap`) … is reported …, as far as the notification server reports it", only for notifications shown while a handler exists, and on Windows "a click is only reported while the toast is on screen, not once it moved to the Action Center".
 
 - The shell registers one handler at start-up (`register_job_notification_clicks` in `main.rs`). For a `tap` on a notification with an identifier (`job_notifications::clicked_notification`), it brings the main window forward (`present_main_window`, also when the viewer has hidden it), sends the existing `navigate-hpc-workspace` event, and sends `job-notification-clicked` with the identifier to the main window's label (`emit_to`). In `tauri` 2.12.4 a page listener registered without a target still matches every event (`src/event/listener.rs`, `match_any_or_filter`), so what keeps the events inside the main window is that the viewer window's capability holds no event permission. It reads no text of the notification and runs no command.
-- The page keeps, for the newest 20 notifications of the session, what each identifier opens, and calls it at most once: for a run, the Evaluation tab, with the job's panel scrolled into view on the next frame; for a prepare job, the dataset view (the `coperceive-open-dataset` event the jobs indicator already sends).
+- The page keeps, for the newest 20 notifications of the session, what each identifier opens, and calls it at most once: for a run, the page it was submitted from (New evaluation or New experiment, which `JobWatch` is told as `section`), with the job's panel scrolled into view on the next frame; for a prepare job, the dataset view (the `coperceive-open-dataset` event the jobs indicator already sends).
 - Handled in the shell, so no listener permission is added to any window.
 - Where the system reports no click (the cases above, or a notification service that reports none), the system's own behaviour applies and the app does nothing more. The user docs say so. Click behaviour on each system is unverified until tried on a desktop.
 
 ## Tests
 
 - `jobNotifications.test.ts`: the plugin's functions faked. Off means no plugin call; the three texts; once per job (two views, repeats, a failed poll, a changed state); already ended at first sight; unknown at submit, then seen running or already ended; unknown in between; not again after a restart; the bounded list; no permission at send time; send and listener failures; the settings answer for granted, asked, refused, thrown; the text rules, with what they cannot see; click once.
-- `jobWatchNotifications.test.ts`: `JobWatch` rendered in jsdom over a fake shell and a fake `window.Notification`: the real chain down to the plugin's JavaScript package, a second submit on the same panel, an unknown state at submit, and the command comparison.
+- `jobWatchNotifications.test.ts`: `JobWatch` rendered in jsdom over a fake shell and a fake `window.Notification`: the real chain down to the plugin's JavaScript package, a second submit on the same panel, an unknown state at submit, the page a click leads to, and the command comparison.
+- `newExperimentScreen.test.ts`: of two jobs submitted from New experiment, a click on the notification of the older one leads to that page and to that job's panel.
 - `hpc/datasetViewNotifications.test.ts`: the same for the dataset view and a prepare job it holds: finished, failed, cancelled, already ended, the click, the command comparison, and the unchanged "preparation finished" signal.
 - `jobNotificationSetting.test.ts`: the switch in jsdom: on, refused, failed, pending, off, reset, reset while pending.
 - `globalErrors.test.ts`: the expected refusal is not recorded; every other rejection is.

@@ -631,6 +631,35 @@ pub fn validate_path_in_roots(
     Ok(())
 }
 
+/// The profile as the checks of a checkpoint's own path read it: besides the data and code
+/// folders, a checkpoint may lie where the app packages a training's checkpoints
+/// (`<results folder>/training-packages`). No other path of a run may.
+fn checkpoint_folders(profile: &ServerProfile) -> ServerProfile {
+    let mut wider = profile.clone();
+    wider
+        .data_roots
+        .extend(crate::training_package::packages_folder(profile));
+    wider
+}
+
+/// Why a checkpoint is refused whose real path is outside [`checkpoint_folders`]. Those are
+/// compared as the profile writes them, so a results folder that is itself reached through a
+/// link refuses the app's own packages; the message then says how to use one.
+fn checkpoint_elsewhere(profile: &ServerProfile, path: &str, real_path: &str) -> String {
+    let start = format!(
+        "The checkpoint resolves to {real_path}, which is outside this server's data and code \
+         folders"
+    );
+    match crate::training_package::packages_folder(profile) {
+        Ok(folder) if is_under(path, &folder) => format!(
+            "{start} and outside {folder}, where the app packages the checkpoints of trainings. \
+             If the results folder is reached through a link, give it by its real path in the \
+             server's settings, then choose the checkpoint by its real path here."
+        ),
+        _ => format!("{start}. Pick a checkpoint inside them."),
+    }
+}
+
 /// Coerces one typed argument value exactly like the pipeline schema says.
 pub fn coerce_value(
     name: &str,
@@ -2961,7 +2990,8 @@ pub fn build_run_plan(
         None => required_plan_artifacts(&request.pipeline_source, &pipeline),
     };
     if needs_checkpoint {
-        validate_path_in_roots(profile, &request.checkpoint, "checkpoint")?;
+        let folders = checkpoint_folders(profile);
+        validate_path_in_roots(&folders, &request.checkpoint, "checkpoint")?;
     }
     if needs_split {
         validate_path_in_roots(profile, &request.split, "split")?;
@@ -3131,7 +3161,8 @@ pub fn build_run_plan(
     }
 
     if let Some(real_path) = &checkpoint.real_path {
-        let ok = real_path_inside_roots(profile, real_path, remote_home.as_deref());
+        let folders = checkpoint_folders(profile);
+        let ok = real_path_inside_roots(&folders, real_path, remote_home.as_deref());
         checks.push(with_hint(
             check(
                 "checkpoint-roots",
@@ -3146,10 +3177,8 @@ pub fn build_run_plan(
             "Symlinks that point outside the server profile are refused.",
         ));
         if !ok {
-            return Err(format!(
-                "The checkpoint resolves to {real_path}, which is outside this server's data and \
-                 code folders. Pick a checkpoint inside them."
-            ));
+            let given = &request.checkpoint;
+            return Err(checkpoint_elsewhere(profile, given, real_path));
         }
     }
 
@@ -4250,7 +4279,8 @@ fn revalidate_plan_on_server(
     builtin: bool,
 ) -> Result<(PlanArtifact, PlanArtifact, Vec<PlanCheck>), String> {
     if needs_checkpoint {
-        validate_path_in_roots(profile, &plan.checkpoint.path, "checkpoint")?;
+        let folders = checkpoint_folders(profile);
+        validate_path_in_roots(&folders, &plan.checkpoint.path, "checkpoint")?;
     }
     if needs_split {
         validate_path_in_roots(profile, &plan.split.path, "test split")?;
@@ -4289,7 +4319,11 @@ fn revalidate_plan_on_server(
                  check that it stays inside your folders."
             )
         })?;
-        if !real_path_inside_roots(profile, real_path, remote_home) {
+        if name == "checkpoint" {
+            if !real_path_inside_roots(&checkpoint_folders(profile), real_path, remote_home) {
+                return Err(checkpoint_elsewhere(profile, path, real_path));
+            }
+        } else if !real_path_inside_roots(profile, real_path, remote_home) {
             return Err(format!(
                 "The {what} resolves to {real_path}, which is outside this server's data and \
                  code folders. Pick one inside them."
@@ -7188,6 +7222,72 @@ mod tests {
         let error = build_run_plan(&runner, &entry(), &request).expect_err("must refuse");
         assert!(error.contains("outside this server"));
         assert!(runner.calls().lock().unwrap().is_empty());
+    }
+
+    /// The app packages a training's checkpoint into `<results folder>/training-packages`: a
+    /// checkpoint from there is planned, and nothing else of the results folder is.
+    #[test]
+    fn a_packaged_training_checkpoint_can_be_planned_and_no_other_results_file() {
+        const PACKAGE: &str = "/data/results/training-packages/train-1-ckpt-2.zip";
+        let found = |real_path: &str| {
+            format!(
+                "EXISTS=1\nREADABLE=1\nEXEC=0\nISDIR=0\nREALPATH={real_path}\nSHA256=abc123\n"
+            )
+        };
+        let asked = |checkpoint: &str| {
+            let mut request = request();
+            request.checkpoint = checkpoint.to_string();
+            request
+        };
+        let build = |checkpoint: &str, real_path: &str| {
+            let mut runner = checked_runner();
+            let packed = FakeRunner::default().with(checkpoint, &found(real_path));
+            let first = packed.responses.lock().unwrap().remove(0);
+            runner.responses.get_mut().unwrap().insert(0, first);
+            build_run_plan(&runner, &entry(), &asked(checkpoint))
+        };
+        let plan = build(PACKAGE, PACKAGE).expect("a package is planned");
+        assert_eq!(plan.checkpoint.path, PACKAGE);
+        for path in [
+            "/data/results/training/train-1/ckpt-2.bin",
+            "/data/results/training-packages-2/train-1-ckpt-2.zip",
+            "/data/results/run-1/x.zip",
+        ] {
+            let error = build(path, path).expect_err("outside the packages folder");
+            assert!(error.contains("outside this server"), "{error}");
+        }
+        let error = build(PACKAGE, "/data/results/training/x").expect_err("a link that leaves it");
+        assert!(
+            error.contains("resolves to /data/results/training/x"),
+            "{error}"
+        );
+        // A results folder that is itself a link: the app's own package is refused too, when it
+        // is planned and when the plan is saved, and the message says how to use it.
+        let real = "/mnt/shared/results/training-packages/train-1-ckpt-2.zip";
+        let planned = build(PACKAGE, real).expect_err("the results folder is a link");
+        let linked = FakeRunner::default()
+            .with(
+                "coperceive-pipeline.json",
+                r#"{"name":"contract-check","script":"/data/code/pipelines/contract_pipeline.py","interpreter":["/usr/bin/python3"],"environment":{"kind":"none"},"arguments":[{"name":"checkpoint","kind":"path","role":"checkpoint","required":true},{"name":"split","kind":"path","role":"test_data","required":true},{"name":"extra","kind":"str"}]}"#,
+            )
+            .with(PACKAGE, &found(real));
+        let saved = save_run_plan(&linked, &entry(), &plan, &asked(PACKAGE));
+        for error in [planned, saved.expect_err("also when it is saved")] {
+            assert!(error.contains(&format!("resolves to {real}")), "{error}");
+            assert!(
+                error.contains("outside /data/results/training-packages"),
+                "{error}"
+            );
+            assert!(
+                error.contains("by its real path in the server's settings"),
+                "{error}"
+            );
+        }
+
+        let mut request = request();
+        request.split = "/data/results/training-packages/scenes".to_string();
+        let error = build_run_plan(&checked_runner(), &entry(), &request).expect_err("a split");
+        assert!(error.contains("The split path"), "{error}");
     }
 
     #[test]

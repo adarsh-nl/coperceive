@@ -24,7 +24,7 @@ import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 from coperceive.errors import CoperceiveError
 from coperceive.models.batch import utc_now
@@ -80,9 +80,12 @@ def package_checkpoint(
     to: Path,
     *,
     checkpoint: str | None = None,
+    reuse: bool = False,
 ) -> Packaged:
     """Write the archive of one checkpoint of ``<out_root>/<run_id>`` and its provenance file
-    into ``to``. Everything that can refuse is checked before a file is written."""
+    into ``to``. Everything that can refuse is checked before a file is written. With
+    ``reuse`` an archive that is already there is taken as it is when it is this checkpoint's
+    (``_existing``), and nothing is written."""
     train = manifest.train
     if train is None:
         raise PackageError(
@@ -141,16 +144,27 @@ def package_checkpoint(
     to.mkdir(parents=True, exist_ok=True)
     archive = to / archive_name(run_id, chosen.name)
     provenance = provenance_path(archive)
-    for target in (archive, provenance):
-        if target.exists() or target.is_symlink():
-            raise PackageError(
-                f"{target} exists, and model package never writes over a file. Move it away, "
-                "or choose another --to."
-            )
+    present = [target for target in (archive, provenance) if os.path.lexists(target)]
+    model = curve.header.get("model") if curve is not None else None
+    said = f"{chosen.name} (epoch {chosen.epoch}) of run {run_id}: {how}, {reason}"
+    if present and reuse:
+        recorded = _existing(archive, provenance, members, manifest.name, run_id)
+        packed = cast(dict[str, object], recorded["archive"])
+        lines = (
+            f"reused {archive}",
+            f"reused {provenance}",
+            f"already packaged: {said}",
+            *_use_lines(manifest, model, archive, packed),
+        )
+        return Packaged(archive, provenance, recorded, lines)
+    if present:
+        raise PackageError(
+            f"{present[0]} exists, and model package never writes over a file. Move it away, "
+            "or choose another --to."
+        )
     digests = _write_archive(archive, members, chosen.size_bytes)
     sha256, md5, size = _digests(archive)
     submitted = _submission(out_root.resolve(), run_id)
-    model = curve.header.get("model") if curve is not None else None
     document: dict[str, object] = {
         "format": PACKAGE_FORMAT,
         "format_version": PACKAGE_VERSION,
@@ -188,17 +202,87 @@ def package_checkpoint(
             f"{archive} was written, but its provenance file {provenance} could not be "
             f"({exc}). Remove the archive and package again."
         ) from None
-    block = {"file_name": archive.name, "sha256": sha256, "md5": md5, "size_bytes": size}
-    option = _checkpoint_option(manifest, document["model"])
+    block = cast(dict[str, object], document["archive"])
     lines = (
         f"wrote {archive}",
         f"wrote {provenance}",
-        f"packaged {chosen.name} (epoch {chosen.epoch}) of run {run_id}: {how}, {reason}",
+        f"packaged {said}",
+        *_use_lines(manifest, model, archive, block),
+    )
+    return Packaged(archive, provenance, document, lines)
+
+
+def _use_lines(
+    manifest: Manifest, model: object, archive: Path, info: Mapping[str, object]
+) -> tuple[str, str]:
+    """How the archive is used: the options that name it, and the experiment's block."""
+    option = _checkpoint_option(manifest, model)
+    block = {key: info[key] for key in ("file_name", "sha256", "md5", "size_bytes")}
+    return (
         f"evaluate it with model run --option {shlex.quote(f'{option}={archive}')}, or in an "
         f"experiment with --bind {shlex.quote(f'option-{option}={archive}')}",
         "the experiment's checkpoint block: " + json.dumps(block, sort_keys=True),
     )
-    return Packaged(archive, provenance, document, lines)
+
+
+def _existing(
+    archive: Path,
+    provenance: Path,
+    members: Sequence[tuple[str, Path]],
+    plugin: str,
+    run_id: str,
+) -> dict[str, object]:
+    """The provenance of the archive that is already there, when both are this checkpoint's;
+    refused otherwise. The archive must hold exactly the files the run folder has now, byte
+    for byte (their sha256 is computed on both sides), and its own name, size, sha256 and md5
+    must be the ones its provenance file records for this plugin and run."""
+    advice = "Move both files away and package again, or choose another --to."
+    for target in (archive, provenance):
+        if target.is_symlink() or not target.is_file():
+            raise PackageError(
+                f"{target} is missing or not a plain file, while the file beside it exists, so "
+                f"the package cannot be used again. {advice}"
+            )
+    try:
+        with provenance.open("rb") as handle:
+            recorded: object = json.loads(handle.read(_PROVENANCE_MAX_BYTES).decode("utf-8"))
+    except (OSError, ValueError):
+        recorded = None
+    document = cast(dict[str, object], recorded) if isinstance(recorded, dict) else {}
+    sha256, md5, size = _digests(archive)
+    names = [name for name, _path in members]
+    if (
+        document.get("format") != PACKAGE_FORMAT
+        or document.get("format_version") != PACKAGE_VERSION
+        or document.get("plugin") != plugin
+        or document.get("run_id") != run_id
+        or document.get("archive")
+        != {
+            "file_name": archive.name,
+            "size_bytes": size,
+            "sha256": sha256,
+            "md5": md5,
+            "members": names,
+        }
+    ):
+        raise PackageError(
+            f"{archive} exists, but {provenance.name} beside it does not describe it as a "
+            f"package of run {run_id}, so it is not used. {advice}"
+        )
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            same = bundle.namelist() == names
+            for name, path in members if same else ():
+                with bundle.open(name) as packed, path.open("rb") as source:
+                    same = same and _sha256(packed) == _sha256(source)
+    except (zipfile.BadZipFile, OSError, EOFError, ValueError, RuntimeError, zlib.error):
+        same = False
+    if not same:
+        raise PackageError(
+            f"{archive} exists, but it does not hold the files the run folder has now: "
+            f"{names[-1]} or a file beside it was written again since. {advice}"
+        )
+    return document
 
 
 def validation_values(points: Sequence[CurvePoint], metric: str) -> dict[int, float]:
@@ -294,6 +378,13 @@ def _write_archive(
         partial.unlink(missing_ok=True)
         raise
     return digests
+
+
+def _sha256(handle: IO[bytes]) -> str:
+    digest = hashlib.sha256()
+    for block in iter(lambda: handle.read(_CHUNK), b""):
+        digest.update(block)
+    return digest.hexdigest()
 
 
 def _digests(path: Path) -> tuple[str, str, int]:

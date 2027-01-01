@@ -1127,13 +1127,15 @@ options:
 
 ```text
 usage: coperceive model package [-h] [--manifest MANIFEST] --out OUT --run-id RUN_ID [--checkpoint
-       FILE_NAME] --to DIR [plugin]
+       FILE_NAME] --to DIR [--reuse] [plugin]
 
 Writes <to>/<run-id>-<checkpoint>.zip, the file model run and experiment plan take as the model's
 checkpoint: the checkpoint and the run folder's files the plugin's train block names for it,
 nothing else. Without --checkpoint the best checkpoint is packaged, as model checkpoints names it.
 Beside it, <run-id>-<checkpoint>.provenance.json says what was packaged from which run, without a
-path. A checkpoint that is missing or not whole is refused, and no file is written over.
+path. A checkpoint that is missing or not whole is refused, and no file is written over. The
+checkpoint is read and copied on this machine: for one of many gigabytes, run the command in a
+job.
 
 positional arguments:
   plugin                Plugin name (entry point).
@@ -1147,6 +1149,8 @@ options:
                         The checkpoint to package, by its file name ('model checkpoints' lists
                         them); default the best one.
   --to DIR  Folder for the archive and its provenance file (a leading ~ is expanded).
+  --reuse  When the archive is already there and holds exactly this checkpoint, use
+                        it instead of refusing; any other file is still refused.
 ```
 
 ## `coperceive model perturb-inputs`

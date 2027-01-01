@@ -114,8 +114,9 @@ const unmounts: Array<() => Promise<void>> = [];
 /**
  * Mounts one job watch as New evaluation does after a submit. `resubmit` gives
  * the same panel another job, as a second Submit job on the same plan does.
+ * `more` is what another page gives the watch besides.
  */
-async function watch(jobId: string, stateAtSubmit = "pending") {
+async function watch(jobId: string, stateAtSubmit = "pending", more: { section?: "experiment" } = {}) {
   const host = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(host);
   const root = createRoot(host);
@@ -128,6 +129,7 @@ async function watch(jobId: string, stateAtSubmit = "pending") {
           planId: "plan-a",
           initialOutcome: { job_id: id, state, queue_reason: null, plan_id: "plan-a" },
           builtin: true,
+          ...more,
         }),
       );
     });
@@ -353,4 +355,37 @@ test("a saved state without the setting counts as off: nothing is sent and nothi
   assert.equal(shown.length, before);
   assert.equal(permissionReads + permissionRequests, touched);
   assert.equal(count("plugin:event|listen"), listeners);
+});
+
+test("a click leads to the section the job was submitted from: New evaluation, or the one the watch names", async () => {
+  shell.setting = true;
+  const asked: string[] = [];
+  const workspace = () => asked.push("workspace");
+  const section = (event: Event) => asked.push((event as CustomEvent<{ tab: string }>).detail.tab);
+  dom.window.addEventListener("coperceive-open-evaluation", workspace);
+  dom.window.addEventListener("coperceive-hpc-section", section);
+  try {
+    for (const [jobId, more, tab] of [
+      ["700021", {}, "evaluation"],
+      ["700022", { section: "experiment" }, "experiment"],
+    ] as const) {
+      shell.states.set(jobId, "running");
+      const job = await watch(jobId, "pending", more);
+      shell.states.set(jobId, "completed");
+      const before = shown.length;
+      await job.refresh();
+      await until(() => shown.length === before + 1, "the notification was sent");
+      asked.length = 0;
+      const scrolls = scrolled;
+      shell.listeners[0]?.({ payload: shown.at(-1)?.options.id as number });
+      // The workspace first: its own event chooses New evaluation, the section event the page.
+      assert.deepEqual(asked, ["workspace", tab]);
+      await until(() => scrolled > scrolls, "the job's panel is scrolled into view");
+      await settle();
+      assert.equal(scrolled, scrolls + 1, "once");
+    }
+  } finally {
+    dom.window.removeEventListener("coperceive-open-evaluation", workspace);
+    dom.window.removeEventListener("coperceive-hpc-section", section);
+  }
 });

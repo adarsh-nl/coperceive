@@ -51,5 +51,6 @@ pub mod test_seams;
 pub mod token;
 pub mod training;
 pub mod training_curves;
+pub mod training_package;
 pub mod updater;
 pub mod view_link;

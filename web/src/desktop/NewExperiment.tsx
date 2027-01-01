@@ -19,6 +19,8 @@ import JobWatch from "./JobWatch";
 import { Step } from "./NewEvaluation";
 import OpenExperimentFile from "./OpenExperimentFile";
 import { OwnModels } from "./OwnModels";
+import { HandedOverNote } from "./HandedOverNote";
+import { replacedText, useHandedOver } from "./evaluationHandover";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
@@ -278,6 +280,43 @@ export default function NewExperiment() {
     if (model && !takesCode && ownCode) chooseCode(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, takesCode]);
+
+  // With the scenes of this server, dataset and split read, the model list is theirs too.
+  const scenesRead = scenes.state === "ready" && scenes.place === placeKey({ profileId, datasetKey, splitName });
+  // Whether a checked plan was open here when the checkpoint below arrived.
+  const [planClosed, setPlanClosed] = useState(false);
+  // A checkpoint handed over from the Training page: its model is on the list once the dataset
+  // to evaluate on is chosen, which only the user can say. The newest of this and a fault studio
+  // request (below) fills the steps in: this hook stands first, so a new request ends it before
+  // the request's own effect runs.
+  const handed = useHandedOver("experiment", {
+    profileId,
+    chooseServer: choose(setProfileId),
+    starts: () => {
+      setPlanClosed(plan !== null);
+      if (!studioAsk.isOpen()) return;
+      changed();
+      studioAsk.finish();
+    },
+    taken: () => studioAsk.isOpen(),
+    ready: (wanted) =>
+      scenesRead && models.some((entry) => entry.plugin === wanted.plugin && entry.key === wanted.model),
+    fill: (wanted) => {
+      changed();
+      if (ownCode) chooseCode(null);
+      setModelId(`${wanted.plugin}/${wanted.model}`);
+      setTrustPickle(false);
+      setCheckpoint(wanted.checkpoint);
+      setPluginPython(wanted.pluginPython || pythonDefault);
+      // Check plan would hold this checkpoint to the config an opened file names.
+      if (baseSha256 !== null) {
+        setBaseSha256(null);
+        setConfigLeftOut(fileName);
+      }
+    },
+    // Choosing another dataset empties the model; once its scenes are read, only the user does.
+    emptied: () => modelId === "" && !scenesRead,
+  });
 
   const chooseRepair = choose(setRepairFields);
   const setOption = (at: number, part: Partial<RepairFields["options"][number]>) =>
@@ -557,14 +596,29 @@ export default function NewExperiment() {
       )
     : [];
   const scenesNote = withFaults ? agentScenesNote(faultText, sceneIds.length) : null;
+  const configLeftOutText = configLeftOut
+    ? `The config that ${configLeftOut} names is left out: Check plan takes a checkpoint with any config. To hold this job to that config, open the file again.`
+    : "";
+  // What a training's checkpoint does not bring and this screen still holds, has left out or closed.
+  const besideHanded = [
+    scenes.state === "ready" && sceneIds.length < scenes.sceneIds.length
+      ? `Step 3 has ${sceneIds.length} of ${scenes.sceneIds.length} prepared scenes ticked: the job runs and scores only those unless you tick more.`
+      : "",
+    overrides.length > 0
+      ? "The config overrides of step 6 do not come from the training: this job has them too, after a new check on the cluster, unless you remove them."
+      : "",
+    withFaults
+      ? "The faults of step 8 do not come from the training: this job has them too unless you turn them off."
+      : "",
+    configLeftOutText,
+    planClosed && handed?.filled ? replacedText(null) : "",
+  ].filter(Boolean);
   // What a fault studio request does not name and this screen still holds or has left out.
   const besideAsk = [
     overrides.length > 0
       ? "The config overrides of step 6 are not from the fault studio: this job has them too, after a new check on the cluster, unless you remove them."
       : "",
-    configLeftOut
-      ? `The config that ${configLeftOut} names is left out: Check plan takes a checkpoint with any config. To hold this job to that config, open the file again.`
-      : "",
+    configLeftOutText,
     ownCode ? `The job also imports the registered code chosen here, commit ${ownCode.commit}.` : "",
     codeLeftOut
       ? "The registered code chosen before is left out: it stays only for a request that names the same model on the same server. If this job needs it, choose Use this code again under Bring your own model."
@@ -608,6 +662,12 @@ export default function NewExperiment() {
         }
       >
         <div className="c-steps">
+          <HandedOverNote
+            page="experiment"
+            handed={handed}
+            next="Choose the dataset and scenes to evaluate on: the model and checkpoint are then filled in. A model this page does not list can be evaluated in New evaluation."
+            also={besideHanded.join(" ")}
+          />
           {error ? (
             <div role="alert" className="c-banner is-danger" style={{ margin: "0 0 12px" }}>
               {error}
@@ -1164,6 +1224,7 @@ export default function NewExperiment() {
                     serverName={job.serverName}
                     timeLimit={job.walltime}
                     studio={job.studio}
+                    section="experiment"
                   />
                 </div>
               ))}

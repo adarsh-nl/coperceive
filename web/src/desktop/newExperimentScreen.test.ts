@@ -39,9 +39,10 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { default: NewExperiment } = await import("./NewExperiment.tsx");
-const { useStudioAsks } = await import("./studioJob.ts");
+const { studioAsk, useStudioAsks } = await import("./studioJob.ts");
+const { handOver } = await import("./evaluationHandover.ts");
 const { emptyProfile } = await import("./hpc.ts");
-const { writeCachedIndex } = await import("./indexCache.ts");
+const { forgetCachedIndex, writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
 import type { ServerEntry } from "./hpc.ts";
 import type { BuiltinPlugin, CodeFacts, PipelineEntry, RunPlan } from "./runPlan.ts";
@@ -184,6 +185,11 @@ let holdMapping: Promise<void> | null = null;
 let studioAsked: StudioAsk | null = null;
 let onStudioJob: (() => void) | null = null;
 let watched: Record<string, unknown> = { state: "pending", queue_reason: "Priority" };
+// What it reads for one job instead, by job number.
+let watchedJobs: Record<string, Record<string, unknown>> = {};
+// Whether "Notify me when a cluster job finishes" is on, and the shell's event for a click.
+let notify = false;
+let onNotificationClick: ((event: { payload: number }) => void) | null = null;
 let unreachable = "";
 let nextJob = "4242";
 const CHECK_COMMAND = "coperceive model overrides --option 'config_overrides=[...]' --json";
@@ -293,6 +299,7 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
           time_left: null,
           node: null,
           ...watched,
+          ...watchedJobs[args.jobId as string],
         };
       case "take_studio_request": {
         const taken = studioAsked;
@@ -307,11 +314,15 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
         return { text: "", truncated: false };
       case "plugin:event|listen":
         if (args.event === "studio-job") onStudioJob = args.handler as () => void;
+        if (args.event === "job-notification-clicked") onNotificationClick = args.handler as typeof onNotificationClick;
         return 1;
       case "plugin:event|unlisten":
         return null;
       case "prediction_stream":
         return { offset: 0, size: 0, boxes: 0, sources: [], progress: null, idle: true, latest: null };
+      case "get_persistent_state":
+        if (notify) return { notify_job_finished: true };
+        throw new Error(`unexpected command ${command}`);
       default:
         throw new Error(`unexpected command ${command}`);
     }
@@ -1556,6 +1567,345 @@ test("a fault studio request leaves out the config an opened file names, and say
   } finally {
     overridesAnswer = null;
     checkedConfig = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+/** A checkpoint as the Training page hands it over (evaluationHandover.ts). */
+const TRAINED = {
+  profileId: "server-1",
+  plugin: "opencood",
+  model: "fcooper-lidar-opv2v",
+  checkpoint: "/home/tester/results/training-packages/train-1790000001-net_epoch2.zip",
+  pluginPython: "/opt/envs/training/bin/python",
+  source: "epoch 2 of training train-1790000001",
+  ownCode: false,
+};
+const handedNote = () => document.querySelector('[aria-label="Checkpoint from a training"]')?.textContent ?? "";
+const studioBanner = () => document.querySelector('[aria-label="From the fault studio"]')?.textContent ?? "";
+const chosenModel = () => document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')?.value;
+const tickedScenes = () => Array.from(document.querySelectorAll("fieldset input:checked")).map((input) => input.closest("label")?.textContent);
+const FILLED = "are filled in.";
+
+/** A few more turns, for something that must not happen. */
+async function settle(): Promise<void> {
+  for (let round = 0; round < 10; round += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
+test("a training's checkpoint is filled in once the dataset is chosen, and what does not come from the training is said", async () => {
+  const parityCase = (
+    JSON.parse(readFileSync(new URL("cases.json", fixtures), "utf8")) as {
+      cases: { name: string; experiment: Record<string, unknown> }[];
+    }
+  ).cases.find((item) => item.name === "experiment_config_base_sha256");
+  assert.ok(parityCase);
+  studioAsk.finish(); // an earlier test's request is not this page's
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const written = () => document.querySelector('[aria-label="Config of the opened file"]');
+  const withFaults = () => box("Inject the faults of a recorded fault spec");
+  try {
+    // Another experiment stands in the steps: a model with its consent, faults, an opened file.
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => tickedScenes().length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    await click(box("trust_checkpoint_pickle=true"));
+    await click(withFaults());
+    await change(field("#experiment-faults"), FAULT_TEXT);
+    const config = { base_sha256: "ab".repeat(32), overrides: [{ path: ["post"], value: 0.5 }] };
+    const text = JSON.stringify({ ...parityCase.experiment, config });
+    const file = field<HTMLInputElement>("#experiment-file");
+    Object.defineProperty(file, "files", { value: [new File([text], "experiment.json")], configurable: true });
+    await act(async () => {
+      file.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await until("the file's config", () => written() !== null);
+    await change(field('select[aria-label="Dataset"]'), "");
+
+    // Which data to evaluate on is the user's to say: nothing is filled in before that.
+    const before = calls.length;
+    await act(async () => handOver("experiment", TRAINED));
+    await settle();
+    assert.match(handedNote(), /^Evaluate epoch 2 of training train-1790000001: opencood model fcooper-lidar-opv2v, packaged as /);
+    assert.ok(handedNote().includes("Choose the dataset and scenes to evaluate on"), handedNote());
+    assert.ok(!handedNote().includes(FILLED), handedNote());
+    assert.equal(field<HTMLSelectElement>('select[aria-label="Dataset"]').value, "");
+    assert.deepEqual([chosenModel(), document.querySelector("#experiment-checkpoint")], [undefined, null]);
+
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the checkpoint", () => handedNote().includes(FILLED));
+    assert.equal(chosenModel(), "opencood/fcooper-lidar-opv2v");
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, TRAINED.checkpoint);
+    assert.equal(field<HTMLInputElement>("#experiment-plugin-python").value, TRAINED.pluginPython);
+    assert.deepEqual(tickedScenes(), ["s3", "s1", "s2"]);
+    assert.equal(box("trust_checkpoint_pickle=true").checked, false, "the consent was for the other model");
+
+    // The faults and overrides stay and are named; the opened file's config is left out.
+    assert.equal(withFaults().checked, true);
+    assert.equal(field<HTMLInputElement>('[aria-label="Override 1, value"]').value, "0.5");
+    assert.equal(written(), null);
+    assert.ok(handedNote().includes("The config overrides of step 6 do not come from the training"), handedNote());
+    assert.ok(handedNote().includes("The faults of step 8 do not come from the training"), handedNote());
+    assert.ok(handedNote().includes("The config that experiment.json names is left out"), handedNote());
+    await click(withFaults());
+    assert.ok(!handedNote().includes("The faults of step 8"), handedNote());
+    await click(field('[aria-label="Remove override 1"]'));
+    assert.ok(!handedNote().includes("The config overrides of step 6"), handedNote());
+    assert.ok(handedNote().includes(FILLED), handedNote());
+
+    const plans = ["experiment_plan_request", "overrides_check_run", "build_run_plan", "save_run_plan", "submit_run_plan"];
+    assert.deepEqual(calls.slice(before).filter(({ command }) => plans.includes(command)), [], "nothing is planned or submitted");
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("of a training's checkpoint and a fault studio request, the later one fills the steps in", async () => {
+  function Shell() {
+    useStudioAsks(() => undefined);
+    return React.createElement(NewExperiment);
+  }
+  studioAsk.finish();
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  const request = { scene_id: "s2", plugin: "opencood", model: "fcooper-lidar-opv2v", spec: FAULT_TEXT, repair: null };
+  const trained = { ...TRAINED, model: "cobevt-lidar-v2xset" };
+  const ask = async (scene_id: string) => {
+    studioAsked = { request: { ...request, scene_id }, dataset };
+    await act(async () => onStudioJob?.());
+  };
+  studioAsked = { request, dataset };
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(Shell));
+  });
+  try {
+    await until("the studio's model", () => chosenModel() === "opencood/fcooper-lidar-opv2v" && tickedScenes().length === 1);
+    assert.ok(studioBanner().includes("scene s2"), studioBanner());
+
+    // The checkpoint ends the open request: one note stands, and it names the faults that stay.
+    await act(async () => handOver("experiment", trained));
+    await until("the checkpoint", () => handedNote().includes(FILLED));
+    assert.equal(studioBanner(), "");
+    assert.equal(chosenModel(), "opencood/cobevt-lidar-v2xset");
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, TRAINED.checkpoint);
+    assert.ok(handedNote().includes("The faults of step 8 do not come from the training"), handedNote());
+    // The request ticked its one scene, and the checkpoint is evaluated on no more unless the user says so.
+    assert.deepEqual(tickedScenes(), ["s2"]);
+    assert.ok(handedNote().includes("Step 3 has 1 of 3 prepared scenes ticked"), handedNote());
+
+    // It also ends one whose scenes are still being read: that request fills in nothing later.
+    let endScenes = () => {};
+    holdScenes = new Promise<void>((resolve) => {
+      endScenes = resolve;
+    });
+    await ask("s1");
+    await until("the held request", () => studioBanner().includes("scene s1"));
+    assert.equal(handedNote(), "", "the later request ended the checkpoint before it");
+    await act(async () => handOver("experiment", trained));
+    await settle();
+    assert.ok(!handedNote().includes(FILLED), handedNote());
+    holdScenes = null;
+    endScenes();
+    await until("the checkpoint again", () => handedNote().includes(FILLED));
+    await settle();
+    assert.deepEqual([studioBanner(), chosenModel()], ["", "opencood/cobevt-lidar-v2xset"]);
+    assert.deepEqual(tickedScenes(), ["s3", "s1", "s2"], "not the request's one scene");
+    assert.ok(!handedNote().includes("Step 3 has"), handedNote());
+
+    // A checkpoint that still waits for its dataset is ended by a request the same way.
+    await change(field('select[aria-label="Dataset"]'), "");
+    await act(async () => handOver("experiment", trained));
+    await until("the waiting checkpoint", () => handedNote().includes("Choose the dataset and scenes"));
+    await ask("s2");
+    await until("the studio's model again", () => chosenModel() === "opencood/fcooper-lidar-opv2v" && tickedScenes().length === 1);
+    await settle();
+    assert.equal(handedNote(), "");
+    assert.ok(studioBanner().includes("scene s2"), studioBanner());
+    assert.deepEqual([chosenModel(), tickedScenes()], ["opencood/fcooper-lidar-opv2v", ["s2"]]);
+  } finally {
+    holdScenes = null;
+    studioAsk.finish();
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a checkpoint closes a checked plan, takes no earlier training's interpreter and follows another dataset", async () => {
+  studioAsk.finish();
+  pythonSetting = "/opt/envs/default/bin/python";
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const interpreter = () => field<HTMLInputElement>("#experiment-plugin-python").value;
+  const closed = "The plan that was open here is closed.";
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => tickedScenes().length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+
+    await act(async () => handOver("experiment", TRAINED));
+    await until("the checkpoint", () => handedNote().includes(FILLED));
+    assert.equal(document.querySelector('[aria-label="Plan"]'), null);
+    assert.ok(handedNote().includes(closed), handedNote());
+    assert.equal(interpreter(), TRAINED.pluginPython);
+
+    // The next training named no interpreter: the server's default runs it, and no plan was open.
+    await act(async () => handOver("experiment", { ...TRAINED, pluginPython: "" }));
+    await settle();
+    assert.ok(handedNote().includes(FILLED), handedNote());
+    assert.ok(!handedNote().includes(closed), handedNote());
+    assert.equal(interpreter(), "/opt/envs/default/bin/python");
+
+    // No model, by the user's own choice, stays so.
+    await change(field('select[aria-label="Model"]'), "");
+    await settle();
+    assert.equal(chosenModel(), "");
+    await change(field('select[aria-label="Model"]'), "opencood/fcooper-lidar-opv2v");
+
+    // Another dataset empties the model: the note asks for the dataset, then it is filled in again.
+    await change(field('select[aria-label="Dataset"]'), "");
+    await settle();
+    assert.ok(handedNote().includes("Choose the dataset and scenes to evaluate on"), handedNote());
+    assert.ok(!handedNote().includes(FILLED), handedNote());
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the checkpoint again", () => handedNote().includes(FILLED));
+    assert.equal(chosenModel(), "opencood/fcooper-lidar-opv2v");
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, TRAINED.checkpoint);
+  } finally {
+    pythonSetting = null;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a checkpoint for another server waits for a dataset of that server, also when both have the same one", async () => {
+  studioAsk.finish();
+  writeCachedIndex("server-2", "v2xset", "/data/v2xset", "test", index, 1_700_000_000);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => tickedScenes().length === 3);
+
+    await act(async () => handOver("experiment", { ...TRAINED, profileId: "server-2" }));
+    await settle();
+    assert.equal(field<HTMLSelectElement>('select[aria-label="Server"]').value, "server-2");
+    assert.equal(field<HTMLSelectElement>('select[aria-label="Dataset"]').value, "");
+    assert.ok(!handedNote().includes(FILLED), "not said while no model is chosen");
+
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the checkpoint", () => handedNote().includes(FILLED));
+    await settle();
+    assert.equal(called("dataset_status").at(-1)?.args.profileId, "server-2");
+    assert.equal(chosenModel(), "opencood/fcooper-lidar-opv2v");
+    assert.equal(field<HTMLInputElement>("#experiment-checkpoint").value, TRAINED.checkpoint);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    forgetCachedIndex("server-2", "v2xset", "/data/v2xset", "test");
+  }
+});
+
+test("a click on the notification of a job submitted here leads back to that job", async () => {
+  const shown: { id: number; body: string }[] = [];
+  class FakeNotification {
+    static permission = "granted";
+    constructor(_title: string, options: { id: number; body: string }) {
+      shown.push(options);
+    }
+  }
+  Object.assign(dom.window, { Notification: FakeNotification });
+  const scrolled: string[] = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.querySelector("strong")?.textContent ?? "");
+  };
+  const sections: string[] = [];
+  const onSection = (event: Event) => sections.push((event as CustomEvent<{ tab: string }>).detail.tab);
+  window.addEventListener("coperceive-hpc-section", onSection);
+  studioAsk.finish();
+  notify = true;
+  watched = { state: "running", queue_reason: null };
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const panels = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-label="Job watch"]'));
+  const submitAs = async (jobId: string) => {
+    nextJob = jobId;
+    await click(button("Submit job…"));
+    await click(Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await until(`job ${jobId}, seen running`, () => panels().some((panel) => (panel.textContent ?? "").includes(`Job ${jobId}RUNNING`)));
+  };
+  try {
+    await until("the dataset chooser", () => document.querySelector('select[aria-label="Dataset"]') !== null);
+    await change(field('select[aria-label="Dataset"]'), "v2xset|/data/v2xset");
+    await until("the scenes", () => tickedScenes().length === 3);
+    await change(field('select[aria-label="Model"]'), "opencood/cobevt-lidar-v2xset");
+    await change(field("#experiment-checkpoint"), "/data/checkpoints/cobevt.zip");
+    await click(button("Check plan"));
+    await until("the checked plan", () => document.querySelector('[aria-label="Plan"]') !== null);
+    await click(button("Save plan and show the job script"));
+    await until("the script", () => document.querySelector('pre[aria-label="Experiment job script"]') !== null);
+    await submitAs("4250");
+    await submitAs("4251");
+
+    // The older of the two ends while the page follows both.
+    watchedJobs = { "4250": { state: "failed", exit_code: 5 } };
+    const older = panels().find((panel) => panel.querySelector("strong")?.textContent === "Job 4250");
+    const refresh = Array.from(older?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Refresh now");
+    assert.ok(refresh);
+    await click(refresh);
+    await until("the notification", () => shown.length === 1);
+    assert.match(shown[0].body, /^Job 4250: failed\./);
+    assert.deepEqual([sections, scrolled], [[], []], "nothing moves before the click");
+
+    await act(async () => onNotificationClick?.({ payload: shown[0].id }));
+    await until("the job's panel", () => scrolled.length > 0);
+    await settle();
+    assert.deepEqual(sections, ["experiment"]);
+    assert.deepEqual(scrolled, ["Job 4250"], "the job that ended, not the newest one");
+  } finally {
+    notify = false;
+    watchedJobs = {};
+    window.removeEventListener("coperceive-hpc-section", onSection);
     await act(async () => {
       root.unmount();
     });
