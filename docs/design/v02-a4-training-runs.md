@@ -53,7 +53,7 @@ Each part is its own pull request and can merge alone.
 | a4c | The app's training screen, first half (this pull request): start a training and resume one through the shared confirmation dialog, the checkpoint table with Resume, the job's state, the trainings kept on this computer; the app's renderer of the training's command and its side of the parity cases (`tests/fixtures/plan_parity/train_cases.json`). See "a4c in detail". | a4b, the dialog (a3c) |
 | a4c2 | The training screen's second half, split off before a4c was written to keep it reviewable (this pull request): loss and validation curves read while the job runs over the existing SSH path (`coperceive model curve`), and a notification when a training ends. See "a4c2 in detail". | a4c |
 | a4c3 | Evaluate for a checkpoint in the app: packaged on the server, then opened as a new evaluation (this pull request). Split off from a4c2 to keep both reviewable. See "a4c3 in detail". | a4c2 |
-| a4d | The write-up of the real run (train, resume once, evaluate the result) and what it shows needs polishing in resume. | a4a to a4c3 |
+| a4d | The write-up of the real run (train, resume once, evaluate the result) and what it showed about resume (this pull request, documents only). See "a4d in detail". | a4a to a4c3, a4e |
 | a4e | The job script passes the scheduler's stop on to `model train`, so that a job at its time limit ends with 4 and its closing lines. See "A job stopped at its limit" under Decisions. | a4a |
 
 **The app cannot start a training before a4c.** The parts before it change no app code.
@@ -383,11 +383,40 @@ Written on `af84fe1`, which holds a4a and a4a2 (`model train`, the curve file,
 - **Not in a4c3:** a checkpoint evaluated without the user's steps in between, packaging a
   checkpoint over 1 GiB from the app, and a training's checkpoint handed to a sweep.
 
+## a4d in detail
+
+A few hundred training steps of the F-Cooper LiDAR model on the small OPV2V split of a4a's
+run, in two jobs planned and submitted by `experiment train`, and an evaluation of the best
+checkpoint planned and submitted by the experiment commands. No code changes.
+
+The run was made before a4e. Its first job reached its limit while the second epoch was
+being validated, and ended without the closing lines; the checkpoints of both finished
+epochs and the curve were kept. A job with the same stop handling and a stand-in trainer,
+made to run into its limit, ended the same way: the stop never reached its training. That is
+taken as the cause in the real job too, where it was not recorded. a4e fixes it ("A job
+stopped at its limit" under Decisions). What else the run showed:
+
+- **The checkpoint is written before the epoch is validated**, so a stop during the validation
+  leaves a checkpoint without a validation value. The best-checkpoint rule passes it over, and
+  a resume starts with the next epoch, so the value never comes. The guide says so. Validating
+  it afterwards would need a validation-only start of the installation's module, which has none.
+- **A resume restores the weights, not the training.** The installation saves the model's
+  weights alone: the optimiser starts anew, and names that do not match are skipped without
+  a message. The training loss rose for some steps after the resume. That fits a new
+  optimiser, but no uninterrupted run was made to compare with. The plugin's page says what is
+  carried over. Saving more would mean changing the installation's code, which is the user's.
+- **The time of a step differed widely between two GPU nodes.** The cause was not
+  established. The guide says how to choose a limit from a first epoch.
+- **The checkpoint is no usable detector**, although its validation loss was the lowest of the
+  run. The training was short and used a small share of the dataset; whether that is the cause
+  is not established. Evaluating it on the scene with and without the recorded intensity gave
+  about the same score, so the intensity is not the cause.
+
 ## Risks
 
-- **Part of the above has run once, in one short run** (the table says which part). The rows
-  it did not exercise rest on reading the installation's code, and the run gives no evidence
-  about the quality of a trained model.
+- **Part of the above has run only in a few short runs** (the table says what the first one
+  showed; see also "a4d in detail"). The rows they did not exercise rest on reading the
+  installation's code, and the runs give no evidence about how good a model trained in full is.
 - **An override changes one key.** A value the config repeats through a YAML anchor keeps
   the file's value elsewhere; the guide says so.
 - **Overrides are checked against the config inside the job**, not when it is planned: the
@@ -445,3 +474,8 @@ In general terms; commands, job ids, hardware and measured values go into the pu
 5. a4c3: a checkpoint of a real training packaged with the command the dialog shows, used again,
    and refused once the run folder has changed; the checkpoint checks of a new evaluation run on
    the archive. Its pull request says what ran.
+6. a4d: a few hundred training steps in two jobs submitted by `experiment train`, before a4e:
+   the first ended by its time limit, the second a resume as a run of its own; its best
+   checkpoint packaged and evaluated on a test scene that was in neither data folder, once
+   with intensity 0 and once with the recorded intensity. Its pull request holds the measured
+   values.

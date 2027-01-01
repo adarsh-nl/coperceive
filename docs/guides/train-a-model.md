@@ -92,6 +92,15 @@ and follows the same training ([below](#from-the-desktop-app)).
 - `--slurm-gres` and `--slurm-constraint` ask for a GPU type and node features for this job,
   as described for [`model run`](../models.md#slurm-mode-and-provenance-timings). CPUs and
   memory come from the plugin's `train` block.
+- **How much time to ask for.** Train one epoch first and read `elapsed_s` of its validation
+  point in `curves.jsonl`: the seconds from the start of the training to the end of that
+  epoch, validation included. Multiply it by the number of epochs you still want to train.
+  This is an estimate, not an upper bound: the start of the training is counted in it and
+  happens only once, but a later epoch can take longer than the first. The job itself takes
+  longer too, because what it does before the training starts, such as the copy of
+  `--stage-data`, is not counted. So leave room. The same training can take many times longer
+  on one GPU node than on another. `--slurm-constraint` keeps a run on the kind of node you
+  timed, but a node of that kind can still be slower when other jobs use it.
 - Without `--slurm`, the command trains here. `--submit`, `--stage-data` and `--slurm-time`
   are then refused, because each would change what a job does; add `--slurm`, or leave them
   out. The options that only describe a job (`--slurm-partition`, `--slurm-gres`,
@@ -103,6 +112,11 @@ and follows the same training ([below](#from-the-desktop-app)).
 - **Resume is the same command plus `--resume-from CHECKPOINT`.** Nothing else in the
   training's arguments or in the job script changes. The curve file is appended to; a step
   that is trained again keeps the value it already has there, so no point appears twice.
+- **A resumed training is not the same as one that was never stopped.** What is carried over
+  depends on the plugin. OpenCOOD's checkpoints hold the model's weights only, so the
+  optimiser starts anew ([details](../models/opencood.md#train)). In one real training the
+  loss rose for some steps after the resume. That fits a new optimiser, but it was not shown
+  to be the cause.
 - **The OpenCOOD plugin needs `--option trust_checkpoint_pickle=true` to resume**, and
   resumes only from the newest checkpoint of a run folder
   ([details](../models/opencood.md#train)).
@@ -125,6 +139,14 @@ and follows the same training ([below](#from-the-desktop-app)).
   file (for OpenCOOD the lowest validation loss; it reports no accuracy during training).
   If two epochs have the same value, the earlier one is chosen. If no listed checkpoint has
   a validation value, none is called best and the command says why.
+  A checkpoint whose own epoch has no validation value is passed over. With OpenCOOD a job
+  that is stopped while it validates leaves one: you can resume from it, or package it with
+  `--checkpoint`, but it is never called the best, because a resume does not validate the
+  finished epoch again. `model checkpoints --json` shows `"validation": null` for it.
+- **The best checkpoint is the best of its run, which does not make it good.** A validation
+  loss does not say how many objects a model finds, and a short training can end with its
+  lowest validation loss and still find few. [Package](#package-a-checkpoint-for-evaluation)
+  the checkpoint and evaluate it before you use it.
 - **Which code trained.** `<out>/<run-id>/coperceive-code.json` holds the version of coperceive
   and, when it ran from a git checkout, the commit and whether that code had changes that are
   not in it. It names a commit only when one commit made the whole run. The commit is `null`
