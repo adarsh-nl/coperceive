@@ -54,8 +54,10 @@ from coperceive.evaluation.predictions import (
     PredictionError,
     RunMeta,
     read_boxes,
+    read_outputs,
     read_run_meta,
     validate_boxes,
+    validate_outputs,
     write_run,
 )
 from coperceive.model import BoxFrame
@@ -183,7 +185,10 @@ def convert_boxes(
     source: str,
     min_score: float,
 ) -> tuple[dict[str, list[PredictionBox]], int]:
-    """Rows grouped by scene (file order kept), plus the count dropped below ``min_score``."""
+    """Rows grouped by scene (file order kept), plus the count dropped below ``min_score``.
+
+    A scene the file has samples of and no box for keeps an empty list.
+    """
     results = _obj(_obj(_load_json(det_json), "det json").get("results"), "det json.results")
     by_scene: dict[str, list[PredictionBox]] = {}
     dropped = 0
@@ -191,6 +196,7 @@ def convert_boxes(
         if token not in samples:
             raise ConvertError(f"sample_token {token!r} is not in sample.json")
         scene_id, time_us = samples[token]
+        by_scene.setdefault(scene_id, [])
         for i, anno in enumerate(_list(annos, f"results[{token!r}]")):
             where = f"results[{token!r}][{i}]"
             node = _obj(anno, where)
@@ -216,7 +222,7 @@ def convert_boxes(
                 )
             except PredictionError as error:
                 raise ConvertError(f"{where}: {error}") from error
-            by_scene.setdefault(scene_id, []).append(box)
+            by_scene[scene_id].append(box)
     return by_scene, dropped
 
 
@@ -286,7 +292,7 @@ def merge_into_run(
     created_utc: str,
     *,
     replace: bool,
-) -> tuple[RunMeta, dict[str, list[PredictionBox]]]:
+) -> tuple[RunMeta, dict[str, list[PredictionBox]], dict[str, list[tuple[str, str]]]]:
     """Fold a new output into the run already under ``root/run_id``.
 
     One Step A run can hold several outputs (``agent_id``, ``source`` pairs): the
@@ -294,10 +300,15 @@ def merge_into_run(
     order of first appearance, sources keep their first note, model, score note and
     notes are joined with `` | ``. Rows of an output that already exists are an error
     unless ``replace`` is set, in which case the old rows go.
+
+    The third value holds the recorded outputs (docs/spec/predictions.md) of each scene
+    that has a record: those it had, and the new output when ``by_scene`` has the scene,
+    with or without a box. A scene without a record gets none.
     """
     existing = read_run_meta(root, run_id)
     new_outputs = {(box.agent_id, box.source) for rows in by_scene.values() for box in rows}
     merged: dict[str, list[PredictionBox]] = {}
+    recorded: dict[str, list[tuple[str, str]]] = {}
     for child in sorted((root / run_id).iterdir()):
         if not child.is_dir() or not (child / "boxes.parquet").is_file():
             continue
@@ -312,6 +323,10 @@ def merge_into_run(
                 continue
             kept.append(box)
         merged[child.name] = kept
+        asked = read_outputs(root, run_id, child.name)
+        if asked is not None:
+            added = new_outputs if child.name in by_scene else set[tuple[str, str]]()
+            recorded[child.name] = [o for o in asked if o not in new_outputs] + sorted(added)
     for scene_id, rows in by_scene.items():
         merged.setdefault(scene_id, []).extend(rows)
     categories = existing.categories + tuple(
@@ -330,7 +345,7 @@ def merge_into_run(
         created_utc=created_utc,
         notes=_join(existing.notes or "", meta.notes or "") or None,
     )
-    return combined, {scene_id: rows for scene_id, rows in merged.items() if rows}
+    return combined, merged, recorded
 
 
 def run(args: argparse.Namespace) -> int:
@@ -353,7 +368,7 @@ def run(args: argparse.Namespace) -> int:
         source=cast(str, args.source),
         min_score=min_score,
     )
-    if not by_scene:
+    if not any(by_scene.values()):
         raise ConvertError("no boxes left after the score cut")
     unknown = sorted({box.category for rows in by_scene.values() for box in rows} - set(categories))
     if unknown:
@@ -369,11 +384,13 @@ def run(args: argparse.Namespace) -> int:
         created_utc=created,
         notes=cast("str | None", args.notes),
     )
+    recorded: dict[str, list[tuple[str, str]]] = {}
     if bool(cast(bool, args.append)) and (predictions_root / run_id / "run.json").is_file():
-        meta, by_scene = merge_into_run(
+        meta, by_scene, recorded = merge_into_run(
             predictions_root, run_id, meta, by_scene, created, replace=bool(cast(bool, args.force))
         )
         args.force = True  # the merged run replaces the files it read
+    by_scene = {name: rows for name, rows in by_scene.items() if rows or name in recorded}
 
     missing = [
         scene_id
@@ -385,9 +402,17 @@ def run(args: argparse.Namespace) -> int:
     for scene_id in sorted(by_scene):
         scene = read_scene(scenes_root / scene_id)
         validate_boxes(scene, meta, by_scene[scene_id])
+        validate_outputs(scene, meta, recorded.get(scene_id, ()))
 
     rows: list[PredictionBox] = [box for scene_id in sorted(by_scene) for box in by_scene[scene_id]]
-    written = write_run(predictions_root, run_id, meta, rows, force=bool(cast(bool, args.force)))
+    written = write_run(
+        predictions_root,
+        run_id,
+        meta,
+        rows,
+        force=bool(cast(bool, args.force)),
+        outputs=recorded,
+    )
 
     per_category: Counter[str] = Counter(box.category for box in rows)
     print(

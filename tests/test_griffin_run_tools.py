@@ -12,7 +12,7 @@ from scripts.griffin.compare_runs import compare_runs
 from scripts.griffin.filter_run import filter_run
 
 from tests.cooperative import cooperative_scene
-from tests.eval_fixture import synthetic_predictions
+from tests.eval_fixture import get_record, set_record, synthetic_predictions
 
 
 def _merged(tmp_path: Path) -> tuple[Path, str]:
@@ -36,6 +36,31 @@ def test_filter_cuts_one_output_in_file_order(tmp_path: Path) -> None:
     assert {b.source for b in kept} == {"fused"}
     with pytest.raises(SystemExit, match="no source"):
         filter_run(root, run, "vehicle", "nope", tmp_path / "ref2", "ref2")
+
+
+def test_filter_keeps_the_record_of_the_output_it_cuts(tmp_path: Path) -> None:
+    """``quiet`` is an empty result of that output, not a scene that was never run."""
+    root, run = _merged(tmp_path)
+    fused, single = ("vehicle", "fused"), ("vehicle", "single")
+    asked = {"coop": (single, fused), "other": (single,), "quiet": (single, fused)}
+    meta, rows = read_run_meta(root, run), read_boxes(root, run, "coop")
+    write_run(root, run, meta, rows, force=True, outputs=asked)
+    scenes, _ = filter_run(root, run, *fused, tmp_path / "ref", "ref")
+    assert scenes == 2
+    for scene_id in ("coop", "quiet"):
+        assert get_record(tmp_path / "ref", "ref", scene_id) == {"outputs": [["vehicle", "fused"]]}
+    assert read_boxes(tmp_path / "ref", "ref", "quiet") == ()
+    assert not (tmp_path / "ref" / "ref" / "other").exists()
+
+
+def test_compare_says_when_only_the_file_metadata_differs(tmp_path: Path) -> None:
+    root, run = _merged(tmp_path)
+    filter_run(root, run, "vehicle", "fused", tmp_path / "old", "before")
+    filter_run(root, run, "vehicle", "fused", tmp_path / "new", "after")
+    set_record(tmp_path / "new", "after", "coop", {"outputs": [["vehicle", "fused"]]})
+    lines, identical, total = compare_runs(tmp_path / "old", "before", tmp_path / "new", "after")
+    assert (identical, total) == (0, 1)
+    assert "bytes differ; same boxes, other file metadata" in lines[0]
 
 
 def test_compare_reports_identical_and_different_scenes(tmp_path: Path) -> None:

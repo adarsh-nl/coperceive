@@ -47,7 +47,13 @@ from coperceive.models.capture import (
     is_feature_name,
 )
 from coperceive.models.faults import FaultRefused, check_fault_target, fault_ego
-from coperceive.models.inputs import InputFile, build_frame, remove_inputs, sensor_json
+from coperceive.models.inputs import (
+    InputFile,
+    build_frame,
+    remove_inputs,
+    selected_sensors,
+    sensor_json,
+)
 from coperceive.models.protocol import (
     AgentRef,
     Configure,
@@ -778,6 +784,51 @@ def select_agents(
     return tuple(a.agent_id for a in scene.agents if kinds is None or a.agent_type.value in kinds)
 
 
+def asked_outputs(
+    scene: Scene,
+    spec: ModelSpec,
+    agent_ids: Sequence[str],
+    source: str,
+    effective: Mapping[str, object],
+    rows: Sequence[PredictionBox],
+) -> tuple[tuple[str, str], ...] | None:
+    """The outputs the model was asked for in this scene, whether or not it found a box
+    (docs/spec/predictions.md, The recorded outputs): what ``boxes.parquet`` records.
+
+    ``agent_ids`` are the run's agents of the scene, in scene order, and ``rows`` the scene's
+    boxes. A fused output is the ego's, by the one ego rule (``fault_ego``) among the agents of
+    the type the model reports boxes for, and that of every other agent the model gave a fused
+    box. Any other source is asked of each agent of a type
+    the model reports boxes for that has one of the sensors it reads. Of a model that reads raw
+    files that is every such agent: the files are not looked for here.
+    ``None`` when the rule finds no ego and there is no box: nothing says whose output it is."""
+    from coperceive.evaluation.evaluate import SOURCE_FUSED
+
+    fixed = spec.outputs.agent
+    types = {agent.agent_id: agent.agent_type.value for agent in scene.agents}
+    if source != SOURCE_FUSED:
+        kinds = spec.inputs.agents if fixed == "request" else (fixed,)
+        seeing = {sensor.agent_id for sensor in selected_sensors(scene, spec, agent_ids)}
+        return tuple(
+            (agent_id, source)
+            for agent_id in agent_ids
+            if (kinds is None or types[agent_id] in kinds)
+            and (agent_id in seeing or spec.inputs.raw)
+        )
+    if fixed != "request":  # the ego is one of these, whichever agent the run lists first
+        agent_ids = [agent_id for agent_id in agent_ids if types[agent_id] == fixed]
+    owners = [row.agent_id for row in rows if row.source == source]
+    if not agent_ids:
+        return tuple((agent_id, source) for agent_id in dict.fromkeys(owners))
+    try:
+        ego = fault_ego(scene, spec, agent_ids, effective)
+    except FaultRefused:
+        ego = None
+    if ego is not None:
+        owners.insert(0, ego)
+    return tuple((agent_id, source) for agent_id in dict.fromkeys(owners)) or None
+
+
 def check_agent_list(options: RunOptions) -> None:
     """An empty list is no request: it would run no agent here, and in a job every agent."""
     if options.agent_ids == ():
@@ -1080,6 +1131,20 @@ def run_batch(
             ),
         )
 
+    def write_scene_run(
+        scene: Scene, agent_ids: Sequence[str], meta: RunMeta, rows: Sequence[PredictionBox]
+    ) -> None:
+        asked = asked_outputs(scene, spec, agent_ids, source, effective, rows)
+        write_run(
+            out_root,
+            run_id,
+            meta,
+            rows,
+            force=options.force,
+            scene_ids=(scene.scene_id,),
+            outputs=None if asked is None else {scene.scene_id: asked},
+        )
+
     try:
         for scene_id in selected:
             target = out_root / run_id / scene_id / BOXES_FILE
@@ -1155,7 +1220,7 @@ def run_batch(
                 validate_boxes(scene, meta, rows)
                 if transmitted.put(scene_sizes(scene_id, hit, agent_ids)):
                     meta = meta_now("complete", None)
-                write_run(out_root, run_id, meta, rows, force=options.force, scene_ids=(scene_id,))
+                write_scene_run(scene, agent_ids, meta, rows)
                 # A scene without selected agents has no frames, so never a repair.json.
                 kept = _kept_repair(repair_path, scene.scene_id, repair, same_agents=same_agents)
                 if not kept and agent_ids:
@@ -1218,9 +1283,10 @@ def run_batch(
             if features is not None:
                 features.finish_scene()  # run.json lists the scene's features from here on
                 meta = meta_now("complete", None)
-            # A finished scene gets a boxes.parquet even when the model found nothing
-            # in it, so its ground truth counts (docs/eval-spec.md A.0).
-            write_run(out_root, run_id, meta, run.rows, force=options.force, scene_ids=(scene_id,))
+            # A finished scene gets a boxes.parquet even when the model found nothing in it,
+            # and the file records whose output that is, so its ground truth counts
+            # (docs/eval-spec.md A.0).
+            write_scene_run(scene, agent_ids, meta, run.rows)
             if repair is not None and agent_ids:
                 _write_repair(repair_path, scene, ego, agent_ids, repair)
             if cache is not None and options.cache:
@@ -1779,6 +1845,7 @@ __all__ = [
     "SceneCacheLike",
     "SceneOutcome",
     "TimedResult",
+    "asked_outputs",
     "check_agent_list",
     "check_job_run",
     "provenance_json",

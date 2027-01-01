@@ -48,9 +48,11 @@ from coperceive.camera_images import RAW_LINK
 from coperceive.evaluation.evaluate import MATCHES_FILE
 from coperceive.evaluation.predictions import (
     BOXES_FILE,
+    RECORD_KEY,
     RESERVED_SCENE_IDS,
     PredictionBox,
     read_boxes,
+    read_outputs,
     read_run_meta,
     write_run,
 )
@@ -734,8 +736,19 @@ def _scrub_work(
 
     for path in work.rglob("*.parquet"):
         table = pq.read_table(path)
+        stored = (pq.read_schema(path).metadata or {}).get(RECORD_KEY)
+        metadata: dict[bytes, bytes] = {}
         columns = []
         changed = False
+        if stored is not None:
+            # The agents and sources in the record are scrubbed like those in the rows.
+            record: object = json.loads(stored)
+            after_record = scrub_json(record, markers, roots)
+            changed = after_record != record
+            text = json.dumps(
+                after_record, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            )
+            metadata[RECORD_KEY] = text.encode("utf-8")
         for name in table.column_names:
             column = table.column(name)
             if pa.types.is_string(column.type) or pa.types.is_large_string(column.type):
@@ -751,7 +764,8 @@ def _scrub_work(
         if changed:
             redactions += 1
             details.append({"file": path.relative_to(work).as_posix(), "kind": "parquet"})
-            pq.write_table(pa.table(dict(zip(table.column_names, columns, strict=True))), path)
+            scrubbed = pa.table(dict(zip(table.column_names, columns, strict=True)))
+            pq.write_table(scrubbed.replace_schema_metadata(metadata or None), path)
     return redactions, details
 
 
@@ -841,10 +855,14 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
     run_dir = sources.run(run_id)
     meta = read_run_meta(sources.predictions_root, run_id)
     box_rows: list[PredictionBox] = []
+    recorded: dict[str, tuple[tuple[str, str], ...]] = {}
     # A model run keeps its plugin cache in the run folder; that folder is not a scene.
     for scene_dir in sorted(p for p in run_dir.iterdir() if p.is_dir()):
         if scene_dir.name not in RESERVED_SCENE_IDS:
             box_rows.extend(read_boxes(sources.predictions_root, run_id, scene_dir.name))
+            asked = read_outputs(sources.predictions_root, run_id, scene_dir.name)
+            if asked is not None:
+                recorded[scene_dir.name] = asked
     frames = _choose_frames(run_dir, request.frames, box_rows, request.scenes_root, run_id)
     if not frames:
         raise BundleExportError("no frames selected")
@@ -925,8 +943,10 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
                 (work / rel_pred).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(metrics, work / rel_pred)
                 staging.files[rel_pred] = "predictions"
-        # filtered predictions
-        write_run(work / "predictions", run_id, meta, filtered, force=True)
+        # filtered predictions, with what the run records of each included scene's outputs
+        included = {scene_id for scene_id, _time_us in frames}
+        outputs = {name: asked for name, asked in recorded.items() if name in included}
+        write_run(work / "predictions", run_id, meta, filtered, force=True, outputs=outputs)
         # The viewer draws a run's boxes from its matches, so the included
         # frames' rows travel too (a bundle without them shows no predictions).
         for scene_id in dict.fromkeys(scene_id for scene_id, _time_us in frames):

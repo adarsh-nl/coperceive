@@ -86,6 +86,9 @@ class Profile:
     p_sweep: float = 0.75  # an agent has a LiDAR sweep at a pose time
     p_hit: float = 0.6  # a sweep holds points inside a box (its own or another agent's)
     p_fused_extra: float = 0.5  # a fused output also predicts a box its agent does not annotate
+    one_ego: bool = False  # a fused model: one agent per scene has it, another in each scene
+    p_empty_scene: float = 0.0  # the model found nothing in a scene
+    p_no_record: float = 0.5  # the prediction file of a scene does not record its outputs
 
 
 PROFILES: tuple[Profile, ...] = (
@@ -100,6 +103,7 @@ PROFILES: tuple[Profile, ...] = (
     Profile("far-world", world_offset_m=3.0e5, objects=(2, 10)),
     Profile("tilted", p_tilt=0.6),
     Profile("many-agents", agents=(3, 4), scenes=(2, 3), p_seen=0.6),
+    Profile("one-ego", one_ego=True, agents=(2, 3), scenes=(2, 4), p_empty_scene=0.5),
 )
 
 
@@ -349,6 +353,7 @@ def _scene(
     classes: tuple[str, ...],
     score_mode: str,
     max_range_m: float | None,
+    index: int,
 ) -> SceneSpec:
     agents = _agents(rng, profile)
     objects = _objects(rng, profile, classes)
@@ -406,16 +411,21 @@ def _scene(
                     ground_truth.append(row)
 
     outputs: list[tuple[AgentSpec, str]] = []
-    for agent in agents:
-        kind = rng.random()
-        if kind < 0.45:
-            outputs += [(agent, SOURCE_SINGLE), (agent, SOURCE_FUSED)]
-        elif kind < 0.65:
-            outputs.append((agent, SOURCE_SINGLE))
-        elif kind < 0.8:
-            outputs.append((agent, SOURCE_FUSED))
-        elif kind < 0.9:
-            outputs.append((agent, "late"))
+    if profile.one_ego:
+        # The ego of one scene is a helper in the next, where it has at most a single output.
+        outputs.append((agents[index % len(agents)], SOURCE_FUSED))
+        outputs += [(agent, SOURCE_SINGLE) for agent in agents if rng.random() < 0.3]
+    else:
+        for agent in agents:
+            kind = rng.random()
+            if kind < 0.45:
+                outputs += [(agent, SOURCE_SINGLE), (agent, SOURCE_FUSED)]
+            elif kind < 0.65:
+                outputs.append((agent, SOURCE_SINGLE))
+            elif kind < 0.8:
+                outputs.append((agent, SOURCE_FUSED))
+            elif kind < 0.9:
+                outputs.append((agent, "late"))
     rng.shuffle(outputs)
 
     predictions: list[PredSpec] = []
@@ -492,6 +502,35 @@ def _scene(
         predictions=tuple(predictions),
         shared_tracks=_shared_tracks(ground_truth),
         lidar=tuple(sweeps),
+        record=tuple((agent.agent_id, source) for agent, source in outputs),
+    )
+
+
+def _with_records(
+    rng: random.Random, profile: Profile, scenes: tuple[SceneSpec, ...]
+) -> tuple[SceneSpec, ...]:
+    """Empty some scenes, and take away or cut down some records of the outputs asked for.
+
+    A cut-down record leaves out an output that may have rows. A scene that would be left
+    without any output is an error for the evaluator (spec A.0): it keeps its full record,
+    so that every generated run can be evaluated whole.
+    """
+    changed: list[SceneSpec] = []
+    for scene in scenes:
+        found = () if rng.random() < profile.p_empty_scene else scene.predictions
+        asked = scene.record or ()
+        if rng.random() < profile.p_no_record:
+            record = None
+        else:
+            record = rng.choice((asked, asked, asked, asked[1:], ()))
+        changed.append(replace(scene, predictions=found, record=record))
+    with_output = {pred.agent_id for scene in changed for pred in scene.predictions}
+    with_output |= {agent_id for scene in changed for agent_id, _ in scene.record or ()}
+    return tuple(
+        replace(scene, record=before.record)
+        if scene.record is None and with_output.isdisjoint(a.agent_id for a in scene.agents)
+        else scene
+        for before, scene in zip(scenes, changed, strict=True)
     )
 
 
@@ -541,9 +580,11 @@ def random_run(seed: int, profile: Profile) -> RunSpec:
     if score_mode == "mixed":
         score_mode = rng.choice(("continuous", "continuous", "discrete"))
     scenes = tuple(
-        _scene(rng, profile, f"scene-{index:02d}", classes, score_mode, config.max_range_m)
+        _scene(rng, profile, f"scene-{index:02d}", classes, score_mode, config.max_range_m, index)
         for index in range(rng.randint(*profile.scenes))
     )
+    # A stream of its own, so the boxes of a seed do not depend on how records are drawn.
+    scenes = _with_records(random.Random(f"{profile.name}:{seed}:records"), profile, scenes)
     if rng.random() < 0.5:
         scenes = tuple(reversed(scenes))
     return RunSpec(categories=declared, config=config, scenes=scenes)

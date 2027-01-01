@@ -111,6 +111,8 @@ The check is all or nothing: it does not compare the kinds of fault in a spec wi
 - A rule with `option` alone has no type to fall back on: when the option's value is empty, the ego is the first agent of the run in scene order, as without the key.
 - Without the key, the ego of a fault spec is the first agent of the run in scene order, as it was before the key existed.
 
+The same rule names the agent whose `fused` output a run records for a scene, also when the model found no box there ([The recorded outputs](predictions.md#the-recorded-outputs)). A model whose fused boxes belong to another agent than the first one therefore needs the key, with or without fault specs. Only the source the run asked for is recorded: when a model returns boxes of another of its `outputs.sources` too, that source is not counted as missed in a scene where it has no box.
+
 The OpenCOOD plugin declares `ego: {option: ego_agent, first_of_type: vehicle}`. For a run with a fault spec the parent works the ego out for every scene before anything starts. It refuses the run, naming the scene and its agents, when the option names an agent that is not one of the run's agents there, or when the scene has no agent of the type. The chosen agent is sent as `configure.faults.ego_agent_id`, and a child that would pick another agent must answer `error` with code `unsupported`.
 
 A manifest that uses either key cannot be loaded by a coperceive version that does not know it, because an unknown key is an error. `spec_version` stays `1`: both keys are optional.

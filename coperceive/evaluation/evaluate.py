@@ -59,8 +59,10 @@ from coperceive.evaluation.predictions import (
     check_run_id,
     check_scene_id,
     read_boxes,
+    read_outputs,
     read_run_meta,
     validate_boxes,
+    validate_outputs,
 )
 from coperceive.evaluation.union import (
     UnionBox,
@@ -424,12 +426,14 @@ def _collect_outputs(
     scene: Scene,
     boxes: Sequence[PredictionBox],
     run_outputs: Sequence[tuple[str, str]] = (),
+    recorded: Sequence[tuple[str, str]] | None = None,
 ) -> list[_Output]:
     """The outputs of a covered scene (spec A.0), with their predictions placed, per time.
 
-    First the outputs that have rows here, in first-appearance order; then the other
-    ``run_outputs`` whose agent is an agent of the scene, in run order. Those have no
-    prediction, and their ground truth counts as missed.
+    First the outputs that have rows here, in first-appearance order; then the others
+    the scene's file records. Without a record (``None``) those are the ``run_outputs``
+    whose agent is an agent of the scene, in run order. An output without a row has no
+    prediction, and its ground truth counts as missed.
     """
     outputs: dict[tuple[str, str], _Output] = {}
     for row, box in enumerate(boxes):
@@ -439,9 +443,22 @@ def _collect_outputs(
             output = _Output(agent_id=box.agent_id, source=box.source)
             outputs[key] = output
         output.preds.setdefault(box.time_us, []).append(_place_pred(scene, row, box))
-    agents = {agent.agent_id for agent in scene.agents}
-    for agent_id, source in run_outputs:
-        if (agent_id, source) not in outputs and agent_id in agents:
+    if recorded is None:
+        agents = {agent.agent_id for agent in scene.agents}
+        recorded = [output for output in run_outputs if output[0] in agents]
+        if not outputs and not recorded:
+            raise EvaluationError(
+                "the run does not record whose output this scene lacks. No box was found in "
+                f"it, and its {BOXES_FILE} does not say which agents and sources the model was "
+                "asked for, so its missed ground truth cannot be counted. Run the scene again "
+                "with this version: `coperceive model run` with --force records it. If the new "
+                "run gives the same error, the model's ego rule names no agent of this scene: "
+                "leave it out by naming the other scenes in `coperceive eval run --scenes`. For "
+                "boxes of another tool, see `coperceive predictions import` with --scene and "
+                "--source-note"
+            )
+    for agent_id, source in recorded:
+        if (agent_id, source) not in outputs:
             outputs[(agent_id, source)] = _Output(agent_id=agent_id, source=source)
     return list(outputs.values())
 
@@ -449,8 +466,9 @@ def _collect_outputs(
 def run_outputs(predictions_root: Path, run_id: str) -> tuple[tuple[str, str], ...]:
     """The outputs of a run (spec A.0): ``(agent_id, source)`` in first-appearance order.
 
-    Read from the ``boxes.parquet`` of every scene the run covers, in ascending scene
-    id order, so the outputs of one scene do not depend on which scenes are evaluated.
+    Read from the ``boxes.parquet`` of every scene the run covers, its rows and then its
+    record, in ascending scene id order, so the outputs of one scene do not depend on
+    which scenes are evaluated.
     """
     run_dir = scene_output_dir(predictions_root, run_id, ".").resolve()
     found: dict[tuple[str, str], None] = {}
@@ -470,6 +488,7 @@ def run_outputs(predictions_root: Path, run_id: str) -> tuple[tuple[str, str], .
             raise EvaluationError(f"{path}: {error}") from error
         for item in table.to_pylist():
             found.setdefault((str(item["agent_id"]), str(item["source"])), None)
+        found.update(dict.fromkeys(read_outputs(predictions_root, run_id, child.name) or ()))
     return tuple(found)
 
 
@@ -874,11 +893,15 @@ def evaluate_scene(
     *,
     created_utc: str,
     outputs: Sequence[tuple[str, str]] = (),
+    recorded: Sequence[tuple[str, str]] | None = None,
 ) -> SceneEvaluation:
     """Match every output of ``boxes`` against ``scene`` and build both result objects.
 
-    ``outputs`` are the outputs of the run (:func:`run_outputs`): those without a row
-    in this scene are evaluated too, with no prediction (spec A.0).
+    ``recorded`` are the outputs the scene's own file records
+    (:func:`~coperceive.evaluation.predictions.read_outputs`), and ``outputs`` those of
+    the run (:func:`run_outputs`), used only for a scene without a record (``None``).
+    Those without a row in this scene are evaluated too, with no prediction; a scene
+    without a record that is left with no output at all is an error (spec A.0).
 
     ``boxes`` are the rows of ``boxes.parquet`` in file order, already checked by
     :func:`~coperceive.evaluation.predictions.validate_boxes`. Outputs are
@@ -888,7 +911,7 @@ def evaluate_scene(
     agent once every output is matched, since ``other_agent_tp`` reads another
     output's statuses.
     """
-    collected = _collect_outputs(scene, boxes, run_outputs=outputs)
+    collected = _collect_outputs(scene, boxes, run_outputs=outputs, recorded=recorded)
     by_key = {output.key: output for output in collected}
     gt_by_agent: dict[str, dict[int, list[_PlacedGt]]] = {}
     gt_by_output: dict[tuple[str, str], dict[int, list[_PlacedGt]]] = {}
@@ -1131,8 +1154,16 @@ def evaluate_run(
             scene = read_scene(scene_dir)
             boxes = read_boxes(predictions_root, run_id, scene_id)
             validate_boxes(scene, meta, boxes)
+            recorded = read_outputs(predictions_root, run_id, scene_id)
+            validate_outputs(scene, meta, recorded or ())
             result = evaluate_scene(
-                scene, meta, boxes, config, created_utc=created_utc, outputs=outputs
+                scene,
+                meta,
+                boxes,
+                config,
+                created_utc=created_utc,
+                outputs=outputs,
+                recorded=recorded,
             )
             result.metrics["run_status"] = "partial" if partial else "complete"
             if record_preset or preset is not None:

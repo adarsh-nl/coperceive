@@ -5,6 +5,11 @@
 For every scene of run A: ``boxes.parquet`` byte-identical in B, else the Arrow tables, else
 the rows as a multiset (order ignored), else the maximum centre, size, rotation and score
 delta over rows paired in order. Exit 0 only when every scene of A is byte-identical.
+
+The metadata of the file records which outputs the model was asked for
+(docs/spec/predictions.md). A file from before that record, or from a tool that writes none, never
+has the bytes of one with it: the report then says "same boxes, other file metadata". That still
+counts as different for the exit code.
 """
 
 from __future__ import annotations
@@ -74,8 +79,10 @@ def compare_runs(a_root: Path, a_run: str, b_root: Path, b_run: str) -> tuple[li
         ra = list(read_boxes(a_root, a_run, scene))
         rb = list(read_boxes(b_root, b_run, scene))
         same_set = Counter(map(_key, ra)) == Counter(map(_key, rb))
+        same_metadata = pq.read_schema(a).metadata == pq.read_schema(b).metadata
+        why = "same boxes, other file metadata; " if table_equal and not same_metadata else ""
         lines.append(
-            f"{scene}: bytes differ; Arrow tables equal {table_equal}; "
+            f"{scene}: bytes differ; {why}Arrow tables equal {table_equal}; "
             f"same rows in another order {same_set and not table_equal}; " + _deltas(ra, rb)
         )
     lines.append(f"scenes byte-identical: {identical} of {len(scenes)}")

@@ -5,8 +5,9 @@
 Job 628386's runs hold several outputs in one ``boxes.parquet`` per scene (vehicle single,
 drone single, vehicle fused). A plugin run holds one. To compare them byte for byte, this
 writes the chosen output's rows, in file order, through ``write_run`` into a run of its own;
-the original is never touched. A scene with no matching row is not written, and the count is
-printed.
+the original is never touched. A scene whose file records that the output was asked for keeps
+that record, and is written even without a matching row: the model found nothing there. Any other
+scene with no matching row is not written. The count of written scenes is printed.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from coperceive.evaluation.predictions import (
     BOXES_FILE,
     PredictionBox,
     read_boxes,
+    read_outputs,
     read_run_meta,
     write_run,
 )
@@ -50,6 +52,7 @@ def filter_run(
         provenance=None,
     )
     rows: list[PredictionBox] = []
+    outputs: dict[str, tuple[tuple[str, str], ...]] = {}
     scenes = 0
     for scene_dir in sorted((src_root / src_run).iterdir()):
         if not (scene_dir / BOXES_FILE).is_file():
@@ -59,10 +62,12 @@ def filter_run(
             for box in read_boxes(src_root, src_run, scene_dir.name)
             if box.agent_id == agent and box.source == source
         ]
-        if picked:
+        if (agent, source) in (read_outputs(src_root, src_run, scene_dir.name) or ()):
+            outputs[scene_dir.name] = ((agent, source),)
+        if picked or scene_dir.name in outputs:
             scenes += 1
             rows.extend(picked)
-    write_run(dst_root, dst_run, new_meta, rows, force=force)
+    write_run(dst_root, dst_run, new_meta, rows, force=force, outputs=outputs)
     return scenes, len(rows)
 
 

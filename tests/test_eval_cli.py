@@ -17,12 +17,13 @@ import pytest
 from coperceive.cli import main
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
-from coperceive.evaluation.predictions import PredictionBox, read_run_meta
+from coperceive.evaluation.predictions import PredictionBox, read_run_meta, write_run
 from coperceive.evaluation.scoring import read_record
 from coperceive.store import write_scene
 
+from tests.budget_fixture import scene as budget_scene
 from tests.cooperative import cooperative_scene
-from tests.eval_fixture import synthetic_predictions
+from tests.eval_fixture import get_record, set_record, synthetic_predictions
 
 SCENE_ID = "coop"
 
@@ -119,6 +120,53 @@ def test_import_takes_scene_from_flag_and_source_notes(tmp_path: Path) -> None:
     assert meta.model == "fixture"
     assert meta.categories == ("car", "truck", "pedestrian")
     assert dict(meta.sources) == {"single": "own sensors", "fused": "imported"}
+
+
+def _import_nothing(tmp_path: Path, agents: tuple[str, ...], *extra: str) -> Path:
+    """Import a file without a row for scene ``two``, which has ``agents`` and one car."""
+    root = tmp_path / "scenes"
+    write_scene(budget_scene("two", poses={agent: (0,) for agent in agents}), root / "two")
+    jsonl = tmp_path / "boxes.jsonl"
+    jsonl.write_text("", encoding="utf-8")
+    _import(root, jsonl, "--scene", "two", "--categories", "car", *extra)
+    return root
+
+
+def test_import_of_an_empty_scene_records_the_output_it_is_certain_of(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One agent and a named source: the car there is missed. Before, nothing said whose
+    output was empty, and the scene was evaluated with none."""
+    root = _import_nothing(tmp_path, ("ego",), "--source-note", "single=own sensors")
+    out = capsys.readouterr().out
+    assert "no box in scene two: recorded as an empty result of ego/single" in out
+    assert get_record(root / "predictions", "synthetic", "two") == {"outputs": [["ego", "single"]]}
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    path = root / "predictions" / "synthetic" / "two" / "metrics.json"
+    (output,) = json.loads(path.read_text(encoding="utf-8"))["outputs"]
+    assert (output["agent_id"], output["source"]) == ("ego", "single")
+    assert [(s["gt"], s["miss"]) for s in output["samples"]] == [(1, 1)]
+
+
+@pytest.mark.parametrize(
+    ("agents", "extra"),
+    [(("ego", "car-b"), ("--source-note", "single=own sensors")), (("ego",), ())],
+    ids=["two-agents", "no-source"],
+)
+def test_import_of_an_empty_scene_guesses_no_output(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    agents: tuple[str, ...],
+    extra: tuple[str, ...],
+) -> None:
+    root = _import_nothing(tmp_path, agents, *extra)
+    assert "note: the file has no box for scene two" in capsys.readouterr().err
+    assert get_record(root / "predictions", "synthetic", "two") is None
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "run", "synthetic", "--root", str(root)])
+    assert caught.value.code == 1
+    out = capsys.readouterr().out
+    assert "error\ttwo: the run does not record whose output this scene lacks" in out
 
 
 def test_import_without_scene_column_needs_the_flag(
@@ -370,6 +418,33 @@ def test_eval_run_reports_a_scene_error_and_exits_1(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "evaluated 1 skipped 0 errors 1"
     assert lines[1].startswith("error\tnope: ")
+
+
+def test_report_and_compare_name_the_scenes_the_last_scoring_failed_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``two`` has the metrics.json of an earlier scoring, with no output. Now it is an error,
+    and without the note both commands read that file as if the scene were scored."""
+    root, _ = _prepare(tmp_path)
+    write_scene(budget_scene("two", poses={"ego": (0,)}), root / "two")
+    meta, rows = synthetic_predictions(replace(cooperative_scene(), scene_id=SCENE_ID))
+    predictions = root / "predictions"
+    for run_id in ("synthetic", "other"):
+        write_run(predictions, run_id, replace(meta, run_id=run_id), rows, outputs={"two": ()})
+        main(["eval", "run", run_id, "--root", str(root)])
+    set_record(predictions, "synthetic", "two", {})
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "run", "synthetic", "--root", str(root)])
+    assert caught.value.code == 1
+    earlier = predictions / "synthetic" / "two" / "metrics.json"
+    assert json.loads(earlier.read_text(encoding="utf-8"))["outputs"] == []
+    capsys.readouterr()
+    note = "note: the last scoring of synthetic reported an error for two."
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    assert note in capsys.readouterr().out
+    main(["eval", "compare", "synthetic", "other", "--root", str(root)])
+    out = capsys.readouterr().out
+    assert note in out and "the last scoring of other" not in out
 
 
 def test_eval_run_unknown_run_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

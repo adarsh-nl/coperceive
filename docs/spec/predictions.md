@@ -80,11 +80,36 @@ One row per predicted box. Arrow types as in schema 1. Extra columns are ignored
 
 Validation (`coperceive predictions import`, `coperceive eval run`, and `write_run`): every row is checked against the scene before anything is written or matched; the first failing row is reported with its row number.
 
+### The recorded outputs
+
+A row says what a model found. It cannot say that a model was asked for an agent's boxes and found none. The file therefore records the outputs the model was asked for, in the key-value metadata of the Parquet file (the metadata of its schema, not a column). The key is `coperceive`; the value is one JSON object in UTF-8, with sorted keys and no spaces:
+
+```json
+{"outputs":[["cav-1","fused"]]}
+```
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `outputs` | list of `[agent_id, source]` | The outputs the model was asked for in this scene, each once, whether or not it has a row. Both are strings; the agent is an agent of the scene and the source a key of `run.json` `sources`. An empty list means that the model was asked for nothing in this scene. |
+
+The record is optional. A file without the metadata key, or whose object has no `outputs`, has no record. Unknown keys of the object are ignored. A value that is not such an object, or an `outputs` of another form, is an error, as a file that cannot be read is. How an evaluator uses the record, and what it does without one, is in `docs/eval-spec.md` A.0.
+
+It is in this file and not in `run.json` because it belongs to one scene and has to travel with its boxes: a later job of the same run writes `run.json` again. The columns are the same with and without it, and a reader that does not know the key ignores it. A tool that writes a `boxes.parquet` again for the same scene keeps the metadata.
+
+`coperceive model run` records, for each scene it finishes, the source the run asked for with these agents; a scene whose boxes come from the cache gets the same record:
+
+- **`fused`**: the model's ego in that scene, by the [ego rule of the model-plugin spec](model-plugin.md#frame-inputs-and-faults) (the manifest's `inputs.ego`; without the key the first agent of the run in scene order). A model whose `outputs.agent` is an agent type has an ego of that type: the rule then looks at those agents only, and a run without one asks for no output. When the scene's rows hold `fused` boxes of other agents, those agents are recorded as well.
+- **Any other source**: every agent of the run in that scene that has the model's input. The agents of the run are those given with `--agents`, or else every agent of a type the model takes. An agent has the model's input when its type is one the model takes (the manifest's `inputs.agents`, or the type in `outputs.agent`) and it has a sensor that `inputs.modalities` and `inputs.sensors` select. For a model that reads raw files (`inputs.raw`) the type alone decides.
+
+Only the source the run asked for is recorded. A model may return boxes of its other sources as well; those are evaluated where they have a row, and are not counted as missed in a scene where they have none.
+
 ### Import
 
 `coperceive predictions import <file> --run <run_id> --root <scenes> [--scene <scene_id>] [--predictions <root>] [--model TEXT] --score-note TEXT [--categories a,b] [--source-note NAME=TEXT ...]`
 
 `<file>` is JSON lines (one object per box with the column names above) or a Parquet file with those columns. An optional `scene_id` column names the scene per row; without it `--scene` is required. The command validates every row, writes `boxes.parquet` per scene and `run.json`, and refuses to overwrite a scene that already has `boxes.parquet` unless `--force`. `categories` defaults to the set of categories seen; `sources` defaults to the set of sources seen with the note `imported`.
+
+With `--scene` and a file without a row, the scene gets an empty `boxes.parquet`: the model ran and found nothing. The command records its outputs ([above](#the-recorded-outputs)) when they are certain: the scene has exactly one agent and `--source-note` names at least one source. The record is then that agent with each named source, in the order given. Otherwise it writes no record. It writes none for a scene with rows either, because the rows do not say which other outputs were looked for. An empty scene without a record is evaluated for the outputs of the run's other scenes, and is an error in `eval run` when none of them has an agent here (`docs/eval-spec.md` A.0).
 
 `coperceive ros2 convert` writes a run in this format too, for the boxes a detector published in a ROS 2 recording ([ROS 2 recordings](../guides/ros2-recordings.md#detected-boxes)), and so does **Record** in a live session ([Live ROS 2 topics](../guides/ros2-live.md#recording)); its `run.json` says that they are a detector's output.
 
@@ -140,7 +165,7 @@ Normative values, all in metres:
 
 ## Matching
 
-Done per scene, per `(agent_id, source)` pair that appears in `boxes.parquet` (an **output**), per `time_us`, per `category`. Ground truth is the agent's own `annotations` at that time.
+Done per scene, per **output** of the scene (an `(agent_id, source)` pair that its rows or its record name, or that a scene without a record takes from the run: `docs/eval-spec.md` A.0), per `time_us`, per `category`. An output without a row is matched too: every ground-truth box of it that is not ignored is a miss. Ground truth is the agent's own `annotations` at that time.
 
 0. Ground-truth categories are renamed through `gt_class_map` (a class not in the map keeps its name). Predictions are never renamed: a model that emits `car` for trucks is evaluated against ground truth that says `car` only when the map says so. For Griffin, the Griffin toolkit does this in code: `tools/griffin_data_converter/trans_kitti2nuscenes.py`, `obj_type_mapping` (`"truck": "car"`, `"bus": "car"`, `"motorcycle": "bicycle"`), and `projects/mmdet3d_plugin/datasets/griffin_dataset.py`, `class_names_nuscenes_mappings` (`'Truck': 'car'`, `'Bus': 'car'`), commit `9c02ba4a`.
 1. Ground-truth boxes are **ignored** when `ignore_gt_visibility_below` is a number and the box's visibility is a number below it, or when `max_range_m` is a number and the box centre is farther than that from the agent body origin at that time. The distance is horizontal: `hypot` of the x and y differences in the world frame. A box exactly at `max_range_m` is kept. Predictions farther than `max_range_m` are ignored before matching.
@@ -203,7 +228,7 @@ Computed per ground-truth box of agent X at time t, written on its `gt` row in `
 
 | Column | Meaning |
 | --- | --- |
-| `status_single` | The box's status under X's `single` output; null when the run has no `single` output for X. |
+| `status_single` | The box's status under X's `single` output; null when the scene has no `single` output for X. |
 | `status_fused` | The same under X's `fused` output; null when absent. |
 | `seen_by_other_gt` | True when another agent annotates the same object at t: a shared track id (`scene.objects`), else a `computed` pair from `coperceive.assoc.associate` with `max_center_m = 2.0`, `size_fraction = 0.5`, `max_gap_us = 0`. |
 | `other_kind` | `shared_track`, `computed`, or null. |
@@ -221,7 +246,7 @@ These four are the same numbers for the `single` and `fused` outputs of one agen
 
 ## `matches.parquet`
 
-One row per prediction and one per ground-truth box of every evaluated output, in this order: outputs in the order they first appear in `boxes.parquet`, then time, then `gt` rows before `prediction` rows, then file order.
+One row per prediction and one per ground-truth box of every evaluated output, in this order: outputs in the order of `docs/eval-spec.md` A.0 (those with rows first, by their first row in `boxes.parquet`), then time, then `gt` rows before `prediction` rows, then file order.
 
 | Column | Type | Null | Meaning |
 | --- | --- | --- | --- |

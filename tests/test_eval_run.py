@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from coperceive.evaluation.breakdown import build_compare
 from coperceive.evaluation.config import DEFAULT_CONFIG, config_json, parse_config
 from coperceive.evaluation.evaluate import (
     MATCH_SCHEMA,
@@ -39,6 +40,7 @@ from coperceive.evaluation.evaluate import (
 )
 from coperceive.evaluation.geometry import bev_iou, centre_distance_m
 from coperceive.evaluation.metrics import average_precision
+from coperceive.evaluation.outcomes import load_run_records
 from coperceive.evaluation.predictions import PredictionBox, RunMeta, write_run
 from coperceive.evaluation.report import (
     Row,
@@ -62,7 +64,7 @@ from coperceive.se3 import SE3
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
-from tests.eval_fixture import synthetic_predictions, synthetic_run_meta
+from tests.eval_fixture import set_record, synthetic_predictions, synthetic_run_meta
 
 CREATED = "2026-10-17T01:02:03Z"
 
@@ -982,6 +984,126 @@ def test_an_agent_the_model_found_nothing_for_in_one_scene_still_counts(tmp_path
     assert (rsu_b.values["gt"], rsu_b.values["tp"], rsu_b.values["miss"]) == (1, 0, 1)
     total = aggregate(rows, DEFAULT_CONFIG.thresholds)
     assert (total["gt"], total["tp"], total["miss"]) == (4, 3, 1)
+
+
+def _fused_run(tmp_path: Path, egos: dict[str, str], found: tuple[str, ...]) -> tuple[Path, Path]:
+    """Run ``fused`` of a model with another ego per scene; it found the car of ``found``."""
+    root, predictions = tmp_path / "scenes", tmp_path / "predictions"
+    for scene_id, ego in egos.items():
+        scene = _one_car_scene(scene_id)
+        agents = (replace(scene.agents[0], agent_id=ego),)
+        cars = (replace(scene.annotations[0], agent_id=ego),)
+        write_scene(replace(scene, agents=agents, annotations=cars), root / scene_id)
+    meta = replace(_meta("fused"), sources=(("fused", "cooperative"),))
+    rows = [
+        replace(_car(scene_id, 0.9, 0.0), agent_id=egos[scene_id], source="fused")
+        for scene_id in found
+    ]
+    write_run(predictions, "fused", meta, rows, scene_ids=tuple(egos))
+    return root, predictions
+
+
+def test_an_ego_without_a_box_in_any_scene_still_counts(tmp_path: Path) -> None:
+    """Each scene has its own ego, and the model found nothing in scene b.
+
+    Before, no scene named cav-2, so scene b had no output: its car left every number, and
+    a model that found one of two cars read recall 1.0 and AP 1.0.
+    """
+    root, predictions = _fused_run(tmp_path, {"a": "cav-1", "b": "cav-2"}, ("a",))
+    set_record(predictions, "fused", "a", {"outputs": [["cav-1", "fused"]]})
+    set_record(predictions, "fused", "b", {"outputs": [["cav-2", "fused"]], "later": 1})
+    report = evaluate_run(root, predictions, "fused", RULES, created_utc=CREATED)
+    assert report.evaluated == ("a", "b") and report.errors == ()
+    rows = collect(root, predictions, "fused")
+    assert [row.key for row in rows] == [("a", "cav-1", "fused"), ("b", "cav-2", "fused")]
+    total = aggregate(rows, DEFAULT_CONFIG.thresholds)
+    assert (total["gt"], total["tp"], total["miss"]) == (2, 1, 1)
+    assert total["recall"] == 0.5
+    assert total["mAP@0.5 all"] == pytest.approx(0.5)
+    # Everything read from the match table sees the missed car as well.
+    records, _ = load_run_records(root, predictions, "fused", from_scores=True)
+    assert [(r.agent_id, r.status) for r in records if r.kind == "gt"] == [
+        ("cav-1", "tp"),
+        ("cav-2", "miss"),
+    ]
+    document = build_compare(
+        [("fused", records)],
+        thresholds=DEFAULT_CONFIG.thresholds,
+        breakdowns=("distance",),
+        distance_source="outcomes",
+    )
+    blocks = cast(list[dict[str, object]], document["outputs"])
+    assert [block["agent_id"] for block in blocks] == ["cav-1", "cav-2"]
+    assert "cav-2" in render_compare(rows, rows, DEFAULT_CONFIG.thresholds)
+
+
+def test_a_run_without_any_box_scores_its_recorded_outputs_as_missed(tmp_path: Path) -> None:
+    """Before, such a run had no output at all and no number."""
+    root, predictions = _fused_run(tmp_path, {"a": "cav-1", "b": "cav-2"}, ())
+    for scene_id, ego in (("a", "cav-1"), ("b", "cav-2")):
+        set_record(predictions, "fused", scene_id, {"outputs": [[ego, "fused"]]})
+    evaluate_run(root, predictions, "fused", RULES, created_utc=CREATED)
+    total = aggregate(collect(root, predictions, "fused"), DEFAULT_CONFIG.thresholds)
+    assert (total["gt"], total["tp"], total["miss"]) == (2, 0, 2)
+    assert total["recall"] == 0.0 and total["mAP@0.5 all"] == 0.0
+
+
+def test_a_scene_with_a_record_takes_no_output_from_another_scene(tmp_path: Path) -> None:
+    """The ego of one scene is a helper in the other. Before, each helper got a fused output
+    without a box there, and its car was charged to the model as missed."""
+    root, predictions = tmp_path / "scenes", tmp_path / "predictions"
+    for scene_id in ("a", "b", "c"):
+        write_scene(_two_agent_scene(scene_id), root / scene_id)
+    meta = replace(_meta("swap"), sources=(("fused", "cooperative"),))
+    rows_in = (
+        replace(_car("a", 0.9, 0.0), agent_id="vehicle", source="fused"),
+        replace(_car("b", 0.9, 20.0), agent_id="rsu", source="fused"),
+    )
+    write_run(predictions, "swap", meta, rows_in, scene_ids=("a", "b", "c"))
+    set_record(predictions, "swap", "a", {"outputs": [["vehicle", "fused"]]})
+    set_record(predictions, "swap", "b", {"outputs": [["rsu", "fused"]]})
+    set_record(predictions, "swap", "c", {"outputs": []})  # asked for nothing: no error either
+    report = evaluate_run(root, predictions, "swap", RULES, created_utc=CREATED)
+    assert report.evaluated == ("a", "b", "c") and report.errors == ()
+    rows = collect(root, predictions, "swap")
+    assert [row.key for row in rows] == [("a", "vehicle", "fused"), ("b", "rsu", "fused")]
+    total = aggregate(rows, DEFAULT_CONFIG.thresholds)
+    assert (total["gt"], total["tp"], total["miss"]) == (2, 2, 0)
+
+
+@pytest.mark.parametrize("value", [None, {"scene": "x"}], ids=["no-key", "no-outputs"])
+def test_an_empty_scene_nothing_names_an_output_for_is_an_error(
+    tmp_path: Path, value: object
+) -> None:
+    """Before, it was evaluated with zero outputs and left the score without a word."""
+    root, predictions = _fused_run(tmp_path, {"a": "cav-1", "b": "cav-2"}, ("a",))
+    if value is not None:
+        set_record(predictions, "fused", "b", value)
+    report = evaluate_run(root, predictions, "fused", RULES, created_utc=CREATED)
+    assert report.evaluated == ("a",) and report.skipped == ()
+    (error,) = report.errors
+    assert error.startswith("b: the run does not record whose output this scene lacks.")
+    assert "`coperceive model run` with --force" in error
+    assert "ego rule names no agent of this scene" in error and "`coperceive eval run" in error
+    assert not (predictions / "fused" / "b" / "metrics.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("output", "message"),
+    [
+        (["cav-9", "fused"], "records an output of agent 'cav-9', which is not an agent"),
+        (["cav-2", "late"], "records an output of source 'late', which is not in run.json"),
+    ],
+)
+def test_a_recorded_output_the_scene_cannot_have_is_an_error(
+    tmp_path: Path, output: list[str], message: str
+) -> None:
+    root, predictions = _fused_run(tmp_path, {"a": "cav-1", "b": "cav-2"}, ("a",))
+    set_record(predictions, "fused", "b", {"outputs": [output]})
+    report = evaluate_run(root, predictions, "fused", RULES, created_utc=CREATED)
+    assert report.evaluated == ("a",)
+    (error,) = report.errors
+    assert error.startswith("b: ") and message in error
 
 
 def _two_frame_scene(scene_id: str) -> Scene:

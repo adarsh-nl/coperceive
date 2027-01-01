@@ -11,12 +11,16 @@ Put a model's boxes beside schema 1 scenes, match them to the ground truth, and 
       --score-note "sigmoid of the class logit"
     ```
 
+    For a scene the model found nothing in, import the empty file with `--scene <scene id>` and name the source as the run does, for example `--source-note single="own sensors"`. Each import writes `run.json` again, so repeat the run's `--model`, `--score-note` and every `--source-note`, and give all its classes with `--categories`; otherwise the scenes you imported before no longer fit it. When the scene has one agent, its missed objects then count in the score. With more agents nothing says whose boxes are missing; the command tells you so ([which outputs are recorded](../spec/predictions.md#import)).
+
 2. Match and report:
 
     ```bash
     coperceive eval run det-v1 --root /data/demo/scenes
     coperceive eval report det-v1 --root /data/demo/scenes
     ```
+
+    A scene without a box counts as missed objects when the run records whose boxes it lacks, as `coperceive model run` does. An error `the run does not record whose output this scene lacks` comes from a run made by an earlier version or another tool: run the model on that scene again with `--force`. If that gives the same error, the model's ego rule names no agent of the scene; leave the scene out by naming the others with `--scenes`, and say so beside the score. The scene gets no new result. If it was scored before, `eval report` still shows the earlier one, with a note.
 
 3. Compare two to four run ids with `coperceive eval compare`. The help text says two runs keep the b − a table.
 

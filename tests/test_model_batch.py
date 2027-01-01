@@ -16,15 +16,23 @@ import yaml
 from coperceive.cli import main
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run, read_metrics, scene_output_dir
-from coperceive.evaluation.predictions import read_boxes, read_run_meta, write_run
-from coperceive.model import Scene
+from coperceive.evaluation.predictions import (
+    PredictionBox,
+    read_boxes,
+    read_run_meta,
+    write_run,
+)
+from coperceive.evaluation.report import aggregate, collect
+from coperceive.model import AgentType, Scene
 from coperceive.models.batch import RunOptions, run_batch
 from coperceive.models.inputs import build_frame
-from coperceive.models.spec import ModelSpecError, load_manifest, select_model
+from coperceive.models.spec import EgoRule, ModelSpecError, load_manifest, select_model
 from coperceive.store import write_scene
 from coperceive.viewdata import pose_times
 
+from tests.budget_fixture import scene as budget_scene
 from tests.cooperative import cooperative_scene
+from tests.eval_fixture import get_record
 from tests.fake_model_plugin import MANIFEST as FAKE
 
 CREATED = "2026-10-18T12:00:00Z"
@@ -377,6 +385,174 @@ def test_a_finished_scene_with_no_box_still_gets_a_prediction_file(tmp_path: Pat
     assert pq.read_table(quiet_boxes).num_rows == 0
     evaluated = evaluate_run(scenes, out, "quiet-run", DEFAULT_CONFIG, created_utc=CREATED)
     assert evaluated.evaluated == ("busy", "quiet") and evaluated.skipped == ()
+
+
+SINGLE_LINE = """                    "source": "single",
+                    "category": category,
+"""
+AGENTS_LINE = '        agents = {str(a.get("agent_id")) for a in self.config.get("agents", [])}\n'
+
+
+def _fused_plugin(tmp_path: Path) -> Path:
+    """A copy of the fake plugin whose known-answer model is a fused one: its boxes are the
+    ego's, the first vehicle's, and it finds nothing in a scene named quiet-*."""
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    payload = cast(dict[str, Any], yaml.safe_load(FAKE.read_text(encoding="utf-8")))
+    model = payload["models"]["known-answer"]
+    model["inputs"]["ego"] = {"first_of_type": "vehicle"}
+    model["outputs"]["sources"] = {"fused": "the ego and the others"}
+    payload["models"] = {"known-answer": model}
+    (plugin / "model.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    source = (FAKE.parent / "worker.py").read_text(encoding="utf-8")
+    assert source.count(SINGLE_LINE) == source.count(AGENTS_LINE) == 1
+    source = source.replace(SINGLE_LINE, SINGLE_LINE.replace("single", "fused"))
+    ego = """        quiet = str(self.config["scene_id"]).startswith("quiet")
+        cars = [a["agent_id"] for a in self.config["agents"] if a["agent_type"] == "vehicle"]
+        agents = [] if quiet else cars[:1]
+"""
+    (plugin / "worker.py").write_text(source.replace(AGENTS_LINE, ego), encoding="utf-8")
+    return plugin / "model.yaml"
+
+
+def _ego_scenes(scenes: Path, egos: Mapping[str, str], helper: bool) -> None:
+    """One scene per ego with one car, which only the ego annotates. With ``helper`` a
+    roadside unit comes first and the ego of the other scenes drives along."""
+    for scene_id, ego in egos.items():
+        others = [agent_id for agent_id in egos.values() if agent_id != ego] if helper else []
+        names = [*(["rsu"] if helper else []), ego, *others]
+        plain = budget_scene("two", poses={"ego": (0,), **dict.fromkeys(names, (0,))})
+        cars = tuple(replace(car, agent_id=ego) for car in plain.annotations)
+        write_scene(
+            replace(
+                plain,
+                scene_id=scene_id,
+                agents=tuple(agent for agent in plain.agents if agent.agent_id != "ego"),
+                sensors=tuple(sensor for sensor in plain.sensors if sensor.agent_id != "ego"),
+                annotations=cars,
+                objects=(),
+                point_clouds=(),
+            ),
+            scenes / scene_id,
+        )
+
+
+@pytest.mark.parametrize("helper", [False, True], ids=["ego-alone", "egos-swap-roles"])
+@pytest.mark.parametrize(
+    ("egos", "found"),
+    [({"busy": "cav-1", "quiet-1": "cav-2"}, 1), ({"quiet-1": "cav-1", "quiet-2": "cav-2"}, 0)],
+    ids=["one-empty", "no-box-anywhere"],
+)
+def test_a_fused_run_counts_the_ego_of_every_scene_it_finished(
+    tmp_path: Path, egos: dict[str, str], found: int, helper: bool
+) -> None:
+    """A fused model's boxes carry the scene's own ego, so an ego without a box is named only
+    by the record. Before, its scene had no output, or took the other scene's ego, which is
+    a helper here: recall 1.0 for a model that found one of two cars."""
+    scenes, out = tmp_path / "scenes", tmp_path / "predictions"
+    _ego_scenes(scenes, egos, helper)
+    report = run_batch(
+        load_manifest(_fused_plugin(tmp_path)),
+        scenes,
+        out,
+        "r1",
+        RunOptions(),
+        created_utc=CREATED,
+        parent_env=_env(),
+    )
+    assert report.completed == tuple(egos) and report.boxes == found
+    for scene_id, ego in egos.items():
+        assert get_record(out, "r1", scene_id) == {"outputs": [[ego, "fused"]]}
+    evaluated = evaluate_run(scenes, out, "r1", DEFAULT_CONFIG, created_utc=CREATED)
+    assert evaluated.evaluated == tuple(egos) and evaluated.errors == ()
+    rows = collect(scenes, out, "r1")
+    assert [row.key for row in rows] == [(name, ego, "fused") for name, ego in egos.items()]
+    total = aggregate(rows, DEFAULT_CONFIG.thresholds)
+    assert (total["gt"], total["tp"], total["miss"]) == (2, found, 2 - found)
+    assert total["recall"] == found / 2 and total["mAP@0.5 all"] == pytest.approx(found / 2)
+
+
+def test_a_cached_scene_records_the_same_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes, out = tmp_path / "scenes", tmp_path / "predictions"
+    _ego_scenes(scenes, {"quiet-1": "cav-1"}, helper=True)
+    roots = (scenes, out, cooperative_scene())
+    manifest = _fused_plugin(tmp_path)
+    _run_manifest(manifest, roots)
+    path = out / "r1" / "quiet-1" / "boxes.parquet"
+    first = path.read_bytes()
+    assert get_record(out, "r1", "quiet-1") == {"outputs": [["cav-1", "fused"]]}
+    _no_child(monkeypatch)
+    _run_manifest(manifest, roots, force=True)
+    report = _run.last  # type: ignore[attr-defined]
+    assert report.cache_hits == 1 and report.frames_run == 0
+    assert path.read_bytes() == first
+
+
+def test_a_per_agent_run_records_the_agents_with_the_models_input(
+    roots: tuple[Path, Path, Scene],
+) -> None:
+    """The fixture's uav has a radar and its mast no sensor: a camera and LiDAR model is asked
+    for the vehicle. ``--agents`` narrows that down, to nothing for the mast alone."""
+    _, out = _run(roots)
+    assert get_record(out, "r1", "coop") == {"outputs": [["vehicle", "single"]]}
+    _, out = _run(roots, "r2", agent_ids=("uav", "vehicle"))
+    assert get_record(out, "r2", "coop") == {"outputs": [["vehicle", "single"]]}
+    _, out = _run(roots, "r3", agent_ids=("mast",))
+    assert get_record(out, "r3", "coop") == {"outputs": []}
+
+
+def test_the_asked_outputs_follow_the_manifest(roots: tuple[Path, Path, Scene]) -> None:
+    """The rule itself: one source, the one asked for, and the one ego rule for ``fused``."""
+    from coperceive.models.batch import asked_outputs
+
+    scene = roots[2]
+    every = ("vehicle", "uav", "mast")
+    spec = select_model(load_manifest(FAKE), "default")
+    boxes = [replace(box, source="fused") for box in _rows_of(roots)]
+
+    def fused(
+        rule: EgoRule | None, agent_ids: tuple[str, ...], ego: str = "", rows: int = 0
+    ) -> tuple[str, ...] | None:
+        ruled = replace(spec, inputs=replace(spec.inputs, ego=rule))
+        asked = asked_outputs(scene, ruled, agent_ids, "fused", {"ego": ego}, boxes[:rows])
+        assert asked is None or {source for _, source in asked} <= {"fused"}
+        return None if asked is None else tuple(agent_id for agent_id, _ in asked)
+
+    first_uav = EgoRule(option="ego", first_of_type="uav")
+    assert fused(None, every) == ("vehicle",)
+    assert fused(None, ("uav", "mast")) == ("uav",)
+    assert fused(first_uav, every) == ("uav",)
+    assert fused(first_uav, every, ego="mast") == ("mast",)
+    assert boxes[0].agent_id == "vehicle"
+    assert fused(first_uav, every, rows=1) == ("uav", "vehicle")
+    # No agent of the type: only the boxes can say whose output it is.
+    assert fused(first_uav, ("vehicle", "mast"), rows=1) == ("vehicle",)
+    assert fused(first_uav, ("vehicle", "mast")) is None
+    assert fused(None, ()) == ()
+    # A model that reports boxes for vehicles only: never the drone listed before the vehicle.
+    for_vehicles = replace(spec, outputs=replace(spec.outputs, agent=AgentType.VEHICLE.value))
+    for agent_ids, asked in (
+        (("uav", "vehicle"), (("vehicle", "fused"),)),
+        (("uav", "mast"), ()),
+    ):
+        assert asked_outputs(scene, for_vehicles, agent_ids, "fused", {}, ()) == asked
+
+    def single(**inputs: Any) -> tuple[tuple[str, str], ...] | None:
+        changed = replace(spec, inputs=replace(spec.inputs, **inputs))
+        return asked_outputs(scene, changed, every, "single", {}, ())
+
+    assert single(modalities=("camera", "radar")) == (("vehicle", "single"), ("uav", "single"))
+    assert single(modalities=("camera", "radar"), agents=("uav",)) == (("uav", "single"),)
+    drones = replace(spec, outputs=replace(spec.outputs, agent=AgentType.UAV.value))
+    radar = replace(drones, inputs=replace(spec.inputs, modalities=("camera", "radar")))
+    assert asked_outputs(scene, radar, every, "single", {}, ()) == (("uav", "single"),)
+
+
+def _rows_of(roots: tuple[Path, Path, Scene]) -> tuple[PredictionBox, ...]:
+    _, out = _run(roots)
+    return read_boxes(out, "r1", "coop")
 
 
 def test_scrambled_labels_collapse_ap_while_known_answer_scores_perfectly(

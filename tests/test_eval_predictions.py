@@ -27,7 +27,7 @@ from coperceive.model import BoxFrame
 from coperceive.se3 import SE3
 
 from tests.cooperative import cooperative_scene
-from tests.eval_fixture import synthetic_predictions
+from tests.eval_fixture import set_record, synthetic_predictions
 
 
 def _row(**overrides: object) -> dict[str, object]:
@@ -100,6 +100,52 @@ def test_write_read_round_trip(tmp_path: Path) -> None:
     assert list_runs(root) == ("synthetic",)
     table = pq.read_table(root / "synthetic" / "coop-fixture" / "boxes.parquet")
     assert table.schema.names == BOX_SCHEMA.names
+
+
+def test_the_asked_outputs_are_recorded_beside_the_rows(tmp_path: Path) -> None:
+    """Also for a scene without a row, which is covered by being named. The columns stay."""
+    from coperceive.evaluation.predictions import read_outputs
+
+    meta, rows = synthetic_predictions(cooperative_scene())
+    asked = {"coop-fixture": [("vehicle", "fused")], "quiet": [("cav-é", "fused")] * 2, "idle": ()}
+    written = write_run(tmp_path, "synthetic", meta, rows, outputs=asked)
+    assert written == ("coop-fixture", "quiet", "idle")
+    schema = pq.read_schema(tmp_path / "synthetic" / "quiet" / "boxes.parquet")
+    assert schema.names == BOX_SCHEMA.names
+    assert schema.metadata == {b"coperceive": '{"outputs":[["cav-é","fused"]]}'.encode()}
+    assert read_outputs(tmp_path, "synthetic", "coop-fixture") == (("vehicle", "fused"),)
+    assert read_outputs(tmp_path, "synthetic", "quiet") == (("cav-é", "fused"),)
+    assert read_outputs(tmp_path, "synthetic", "idle") == ()
+    assert read_boxes(tmp_path, "synthetic", "coop-fixture") == rows
+    write_run(tmp_path, "synthetic", meta, rows, force=True)
+    plain = tmp_path / "synthetic" / "coop-fixture" / "boxes.parquet"
+    assert not pq.read_schema(plain).metadata
+    assert read_outputs(tmp_path, "synthetic", "coop-fixture") is None
+    with pytest.raises(PredictionError, match="source 'lidar' of the recorded output of agent"):
+        write_run(
+            tmp_path, "synthetic", meta, (), force=True, outputs={"quiet": [("uav", "lidar")]}
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        "x",
+        {"outputs": None},
+        {"outputs": ["ab"]},
+        {"outputs": [["cav-1"]]},
+        {"outputs": [["", "fused"]]},
+    ],
+)
+def test_a_malformed_record_is_an_error(tmp_path: Path, value: object) -> None:
+    from coperceive.evaluation.predictions import read_outputs
+
+    meta, rows = synthetic_predictions(cooperative_scene())
+    write_run(tmp_path, "synthetic", meta, rows)
+    set_record(tmp_path, "synthetic", "coop-fixture", value)
+    with pytest.raises(PredictionError, match="boxes.parquet: the .* metadata"):
+        read_outputs(tmp_path, "synthetic", "coop-fixture")
 
 
 def test_write_run_refuses_a_second_write_without_force(tmp_path: Path) -> None:

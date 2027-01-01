@@ -176,8 +176,10 @@ def diff_pooled(
 
 
 def diff_runs(a: RunResult, b: RunResult, tolerance: float = TOLERANCE) -> list[str]:
-    """Differences between two full results: per scene, then the headline rows."""
+    """Differences between two full results: errors, per scene, then the headline rows."""
+    errors = [] if a.errors == b.errors else [f"errors: {a.errors} != {b.errors}"]
     return [
+        *errors,
         *diff_scenes(a.scenes, b.scenes, tolerance),
         *diff_pooled(a.pooled, b.pooled, tolerance),
     ]
