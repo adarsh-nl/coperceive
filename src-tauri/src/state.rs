@@ -1237,6 +1237,8 @@ struct WriterInner {
     first_pending_at: Option<Instant>,
     waiters: Vec<mpsc::SyncSender<Result<(), String>>>,
     immediate: bool,
+    /// The writer has taken a snapshot and is still writing it.
+    writing: bool,
     wait_for_new_request: bool,
     shutdown: bool,
 }
@@ -1263,6 +1265,7 @@ impl StateWriter {
                 first_pending_at: None,
                 waiters: Vec::new(),
                 immediate: false,
+                writing: false,
                 wait_for_new_request: false,
                 shutdown: false,
             }),
@@ -1298,6 +1301,8 @@ impl StateWriter {
                                 return;
                             }
                             if guard.pending.is_none() {
+                                // A flush that waited for the write just finished is answered here.
+                                guard.immediate = false;
                                 for tx in guard.waiters.drain(..) {
                                     let _ = tx.try_send(Ok(()));
                                 }
@@ -1342,6 +1347,7 @@ impl StateWriter {
                             guard.first_pending_at = None;
                             let ws: Vec<_> = guard.waiters.drain(..).collect();
                             guard.immediate = false;
+                            guard.writing = true;
                             guard.wait_for_new_request = false;
                             break (snap, ws);
                         }
@@ -1355,22 +1361,22 @@ impl StateWriter {
                         Some(&crash_bg),
                     );
                     last_write = Some(Instant::now());
-                    match &res {
-                        Ok(()) => {
+                    if let Err(err) = &res {
+                        eprintln!("[state] save failed: {err}"); // before the lock: this can block
+                    }
+                    {
+                        let (lock, _) = &*inner_bg;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        guard.writing = false;
+                        if res.is_ok() {
                             write_count_bg.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(err) => {
-                            eprintln!("[state] save failed: {err}");
-                            let (lock, _) = &*inner_bg;
-                            let mut guard = match lock.lock() {
-                                Ok(g) => g,
-                                Err(poisoned) => poisoned.into_inner(),
-                            };
-                            if guard.pending.is_none() {
-                                guard.pending = Some(snapshot);
-                                guard.first_pending_at = Some(Instant::now());
-                                guard.wait_for_new_request = true;
-                            }
+                        } else if guard.pending.is_none() {
+                            guard.pending = Some(snapshot);
+                            guard.first_pending_at = Some(Instant::now());
+                            guard.wait_for_new_request = true;
                         }
                     }
                     for tx in waiters {
@@ -1519,7 +1525,8 @@ impl StateWriter {
         }
     }
 
-    /// Flushes any pending state synchronously on exit, bounded by `timeout`.
+    /// Flushes any pending state synchronously on exit, bounded by `timeout`. Waits for a write
+    /// that is already running too; when that one fails, it is tried once more.
     pub fn flush_on_exit(&self, timeout: Duration) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(1);
         {
@@ -1528,7 +1535,7 @@ impl StateWriter {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            if guard.pending.is_none() {
+            if guard.pending.is_none() && !guard.writing {
                 return Ok(());
             }
             guard.immediate = true;
@@ -3007,6 +3014,35 @@ mod f2_coalesced_state_writer_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The app quits while the writer is still writing: the flush waits for that write.
+    #[test]
+    fn flush_on_exit_waits_for_a_write_that_is_already_running() {
+        let dir = unique_test_dir("in-flight");
+        let state_path = dir.join("state.json");
+        let writer = StateWriter::new(state_path.clone(), Duration::ZERO);
+
+        for i in 1..=20usize {
+            let mut s = AppPersistentState::default();
+            s.last_scene_id = Some(format!("scene-{i}"));
+            writer.request_save(s);
+            // From the moment the writer has taken the request, nothing is pending any more.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while writer.inner.0.lock().expect("lock").pending.is_some() {
+                assert!(Instant::now() < deadline, "the writer did not take the request");
+                std::hint::spin_loop();
+            }
+            writer.flush_on_exit(Duration::from_secs(10)).expect("flush");
+            assert_eq!(writer.write_count(), i, "the flush returned before the write was done");
+            assert_eq!(
+                load_state_from_path(&state_path).last_scene_id,
+                Some(format!("scene-{i}"))
+            );
+        }
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn t3_readonly_or_unwritable_dir_logs_without_loop_and_recovers() {
         let dir = unique_test_dir("t3");
@@ -3108,7 +3144,13 @@ mod f2_coalesced_state_writer_tests {
         let mut s1 = AppPersistentState::default();
         s1.last_scene_id = Some("write-1".to_string());
         writer.request_save(s1);
-        std::thread::sleep(Duration::from_millis(120));
+        // Wait for the first write itself: on a busy machine the writer thread can start so late
+        // that a fixed pause ends before it, and both requests then rightly become one write.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while writer.write_count() == 0 {
+            assert!(Instant::now() < deadline, "the first save was not written within 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         let mut s2 = AppPersistentState::default();
         s2.last_scene_id = Some("write-2".to_string());
