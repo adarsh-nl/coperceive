@@ -477,7 +477,7 @@ def test_yaml_parser_this_open_cood_lacks_is_an_error_not_a_trust_question(
 
 
 def test_float_resolution_matches_open_coods_loader(stub_torch: _StubTorch, tmp_path: Path) -> None:
-    """OpenCOOD's own float resolver: ``1e-3`` is a float (YAML 1.1 alone makes it a string)."""
+    """``1e-3`` is a float, as with OpenCOOD's loader (YAML 1.1 alone makes it a string)."""
     del stub_torch
     config_module = load("opencood_config")
     scalars = [
@@ -494,6 +494,10 @@ def test_float_resolution_matches_open_coods_loader(stub_torch: _StubTorch, tmp_
     assert kinds == ["float"] * 11 + [
         "int", "int", "str", "int", "bool", "NoneType", "str", "str", "str", "date",
     ]  # fmt: skip
+    # A dot before an underscore is no number, here as in PyYAML.
+    path.write_text("name: ._5\n", "utf-8")
+    loaded = config_module.load_checkpoint_config(str(path), types.SimpleNamespace())
+    assert loaded["name"] == "._5" == yaml.safe_load("name: ._5")["name"]
     # Why the resolver is needed, and that it is not added to yaml.SafeLoader itself.
     assert yaml.safe_load("lr: 1e-3") == {"lr": "1e-3"}
 
