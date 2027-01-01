@@ -965,6 +965,23 @@ installation it used, gave no override, kept `save_freq` and `eval_freq` at 1, h
 of data-loader workers, so the rules for those still rest on reading the code only. Two
 short epochs say nothing about how well a model trains; no accuracy is claimed for them.
 
+**What a longer run showed.** The same model was trained again on the same small split, for a
+few hundred steps, with `coperceive experiment train`. The first job reached its time limit
+while it validated its second epoch. Both finished epochs had their checkpoint, and the second
+had no validation value. The job ended without its closing lines; its script was written by a
+version that did not yet pass the scheduler's stop on to the training
+([what a stopped job prints now](../guides/train-a-model.md#at-the-time-limit-or-after-a-cancel)).
+A second job, a run of its own, continued from the newest checkpoint and trained to the end.
+Its best checkpoint was packaged with `model package` and evaluated with `experiment submit`
+on one OPV2V test scene that was in neither data folder.
+
+**The result is not a usable detector.** It found few of the objects in that scene. The
+training was short and used a small share of OPV2V; whether that explains the score is **not
+established**. The [point intensity](#how-the-input-is-built) is not the cause: the scene was
+evaluated with intensity 0 and prepared again with the intensity of the raw files, and the
+score stayed about the same. So the run shows that the steps work together. It does not show
+how good a model trained this way can become.
+
 ```bash
 coperceive model train opencood --model fcooper-lidar-opv2v \
   --config /path/to/OpenCOOD/opencood/hypes_yaml/point_pillar_fcooper.yaml \
@@ -1016,12 +1033,17 @@ coperceive model train opencood --model fcooper-lidar-opv2v \
   which unpickles it and can run code from a crafted file. Resume only from a checkpoint
   you trust. In the same run folder only the newest checkpoint can be resumed; any
   checkpoint can start a new run (another `--run-id`), into which it is copied.
+- **What a resume carries over** (read from the code of the installation named above).
+  OpenCOOD saves and loads the model's weights only. The optimiser starts without its earlier
+  state, `--seed` seeds the generators again, and the learning rate goes on from the epoch
+  number. Weights whose names do not match those of the model in your config are skipped
+  without a message, so resume with the config that trained the checkpoint.
 - **Distributed training is off.** The entry removes `SLURM_PROCID`, `RANK`, `WORLD_SIZE`
   and `LOCAL_RANK` from the training's environment, so a job trains on one GPU.
 - **Evaluate the result** with `coperceive model package`, which writes the run folder's
   `config.yaml` and one checkpoint (the best one, or the one you name) into an archive with a
   provenance file beside it, and run it as any other archive. The train block's
-  `writes.package` says so; the checkpoints the one cluster run wrote were zip archives
+  `writes.package` says so; the checkpoints the cluster runs above wrote were zip archives
   (torch's own format), so a checkpoint that does not read as one is refused as not whole:
 
     ```bash
