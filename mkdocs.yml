@@ -135,6 +135,7 @@ nav:
       - Security review: security/review-2026-11.md
       - Updates: desktop/updates.md
       - Viewer benchmarks: bench/README.md
+      - "Viewer playback: Apple M3": bench/2027-01-apple-m3.md
       - Desktop settings: desktop/settings.md
       - Desktop HPC and viewer: desktop/hpc-and-viewer.md
       - Decisions:
