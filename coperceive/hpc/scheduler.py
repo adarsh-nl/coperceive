@@ -193,6 +193,17 @@ def quote_remote_argv(argv: Sequence[str]) -> str:
     return " ".join(quoted)
 
 
+def cancel_argv(job_id: str) -> list[str]:
+    """The command that cancels job ``job_id``, as it is shown and as it runs. The id is
+    digits only, so a value that is an option or holds a second job never reaches it."""
+    if re.fullmatch(r"[0-9]{1,20}", job_id) is None:
+        raise SchedulerError(
+            f"{job_id!r} is not a job id (digits only). Nothing was cancelled. Use the number "
+            "sbatch printed for the job."
+        )
+    return ["scancel", job_id]
+
+
 def _gres_gpu_types(gres: str | None) -> tuple[str, ...]:
     if not gres:
         return ()
@@ -472,7 +483,7 @@ class SlurmAdapter:
         return _slurm_state(word.lower()), word
 
     def cancel(self, job_id: str) -> None:
-        self._runner(["scancel", job_id])
+        self._runner(cancel_argv(job_id))
 
     def logs(self, job_id: str) -> str:
         return self._runner(["scontrol", "show", "job", job_id])

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``coperceive experiment plan|submit|status|fetch``: one experiment as one Slurm run.
+"""``coperceive experiment plan|submit|status|cancel|fetch``: one experiment as one Slurm run.
 
 An experiment is the ``experiment`` block of the capsule format (repro card version 2).
 It holds no path: the paths come from ``--bind NAME=PATH``, under the binding names of
@@ -8,7 +8,8 @@ the job spec. ``plan`` turns the experiment and the bindings into the command li
 planner, so both write the same job script and job spec; it submits nothing. ``submit``
 plans the same way and calls ``sbatch`` only after a confirmation, and always for a run
 id that has not run. ``status`` asks Slurm through the Slurm adapter of
-``coperceive.hpc``; ``fetch`` copies a finished run's small files and writes its run
+``coperceive.hpc``; ``cancel`` asks Slurm to cancel a run's pending or running job after the
+same kind of confirmation; ``fetch`` copies a finished run's small files and writes its run
 record (the ``run`` block of a capsule) beside them, and does the same for every finished cell
 of a grid (``coperceive.models.experiment_fetch``).
 """
@@ -34,7 +35,7 @@ from coperceive.code_state import recorded_code
 from coperceive.errors import CoperceiveError
 from coperceive.evaluation.presets import PresetError, get_preset
 from coperceive.evaluation.scoring import config_sha256, resolve_scoring
-from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter
+from coperceive.hpc.scheduler import JobState, SchedulerError, SlurmAdapter, cancel_argv
 from coperceive.models import overrides as config_overrides
 from coperceive.models.batch import RunOptions, utc_now
 from coperceive.models.commands import (
@@ -89,6 +90,12 @@ _SCHEDULER_TIMEOUT_S = 60
 # The most cells a grid may have unless --max-cells says otherwise (as a robustness sweep).
 GRID_MAX_CELLS = 64
 _ENDED = (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED)
+# What ``confirmed`` asks before a submission, and what it says without a terminal.
+_SUBMIT_QUESTION = "The job is submitted with: {command}\nSubmit it? [y/N] "
+_SUBMIT_NO_TERMINAL = (
+    "Nothing was submitted. This command asks before it submits and this is not a "
+    "terminal: read the job script above, then run the command again with --yes."
+)
 _TIMINGS = ("staging_s", "conversion_s", "inference_s", "per_sample_s", "wall_s")
 # The job spec's binding names, and the model run flag each one stands for.
 _PATH_FLAGS = {
@@ -154,7 +161,8 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
             "submits only after a yes: a question on a terminal (the answer defaults to no), "
             "--yes elsewhere. It always starts a new run: a run id that was submitted or "
             "has a run folder under the out binding is refused, and --force is never added. "
-            "Writes <out>/.slurm/<run_id>.submission.json, which status and fetch read."
+            "Writes <out>/.slurm/<run_id>.submission.json, which status, cancel and fetch "
+            "read."
         ),
     )
     _plan_arguments(submit_parser)
@@ -178,6 +186,26 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     )
     _run_arguments(status)
     status.set_defaults(func=status_command)
+    cancel = commands.add_parser(
+        "cancel",
+        help="Cancel a submitted run's job after a confirmation.",
+        description=(
+            "Reads the job's state as 'experiment status' does and refuses a job that is not "
+            "pending or running. Shows the scancel command and runs it only after a yes: a "
+            "question on a terminal (the answer defaults to no), --yes elsewhere. It cancels "
+            "the job of one run or training that 'experiment submit' or 'experiment train "
+            "--submit' started. A grid, which is one job array, and an evaluation that the "
+            "desktop app submitted have no such record and are refused: cancel them with scancel "
+            "and the job's number."
+        ),
+    )
+    _run_arguments(cancel)
+    cancel.add_argument(
+        "--yes",
+        action="store_true",
+        help="Cancel without asking, for scripts and other places without a terminal.",
+    )
+    cancel.set_defaults(func=cancel_command)
     fetch = commands.add_parser(
         "fetch",
         help="Copy a finished run's small files and write its run record.",
@@ -405,6 +433,10 @@ def submit_command(args: argparse.Namespace) -> None:
 
 def status_command(args: argparse.Namespace) -> None:
     guarded(_status, args)
+
+
+def cancel_command(args: argparse.Namespace) -> None:
+    guarded(_cancel, args)
 
 
 def fetch_command(args: argparse.Namespace) -> None:
@@ -895,17 +927,21 @@ def _submit(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
-def confirmed(command: str, yes: bool) -> bool:
+def confirmed(
+    command: str,
+    yes: bool,
+    *,
+    question: str = _SUBMIT_QUESTION,
+    no_terminal: str = _SUBMIT_NO_TERMINAL,
+) -> bool:
     """True after an explicit yes: ``--yes``, or "y" typed on a terminal. Anything else,
-    an empty line or the end of input included, is no."""
+    an empty line or the end of input included, is no. ``{command}`` in the two texts is the
+    command; the defaults are the ones of a submission."""
     if yes:
         return True
     if not sys.stdin.isatty():
-        raise ExperimentError(
-            "Nothing was submitted. This command asks before it submits and this is not a "
-            "terminal: read the job script above, then run the command again with --yes."
-        )
-    sys.stderr.write(f"The job is submitted with: {command}\nSubmit it? [y/N] ")
+        raise ExperimentError(no_terminal.format(command=command))
+    sys.stderr.write(question.format(command=command))
     sys.stderr.flush()
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
@@ -918,8 +954,8 @@ def read_submission(out: Path, run_id: str) -> dict[str, object]:
     path = submission_path(out, run_id)
     if not path.is_file():
         raise ExperimentError(
-            f"No submission of run {run_id} under {out}: {path} does not exist. status and "
-            "fetch follow runs that 'coperceive experiment submit' started. For the cells of a "
+            f"No submission of run {run_id} under {out}: {path} does not exist. status, cancel "
+            "and fetch take runs that 'coperceive experiment submit' started. For the cells of a "
             "grid, give the grid's own run id and the --out it was planned with: fetch takes "
             "them all, and grid-status shows their states."
         )
@@ -946,7 +982,7 @@ def read_submission(out: Path, run_id: str) -> dict[str, object]:
     return data
 
 
-# -- status and fetch ----------------------------------------------------------------------
+# -- status, cancel and fetch --------------------------------------------------------------
 
 
 def scheduler_command(argv: list[str], stdin: str | None = None) -> str:
@@ -989,6 +1025,60 @@ def _status(args: argparse.Namespace) -> None:
     record = read_submission(Path(args.out).expanduser(), str(args.run_id))
     state, word = _job_state(record)
     print(f"run {record['run_id']}: job {record['job_id']} is {_state_text(state, word)}")
+
+
+def _cancel(args: argparse.Namespace) -> None:
+    out = Path(args.out).expanduser()
+    given = validate_run_id(str(args.run_id))
+    if not submission_path(out, given).is_file():
+        from coperceive.models.experiment_grid import grid_record_path
+
+        grid = given if grid_record_path(out, given).is_file() else array_run_id(given)
+        if grid is not None and grid_record_path(out, grid).is_file():
+            command = ["coperceive", "experiment", "grid-status", f"--out={out}", "--run-id", grid]
+            raise ExperimentError(
+                f"Nothing was cancelled: {given} belongs to the grid {grid}, whose cells are one "
+                "job array, and this command cancels a run with a job of its own. "
+                f"{shlex.join(command)} names the array's job; scancel and that number cancel "
+                "every cell."
+            )
+    record = read_submission(out, given)
+    run_id, job_id = str(record["run_id"]), str(record["job_id"])
+    state, word = _job_state(record)
+    reads = f"job {job_id} of run {run_id} is {_state_text(state, word)}"
+    status = shlex.join(["coperceive", "experiment", "status", run_id, f"--out={out}"])
+    if state in _ENDED:
+        raise ExperimentError(
+            f"Nothing was cancelled: {reads}, so there is nothing to cancel. 'coperceive "
+            "experiment fetch' copies what the job left."
+        )
+    if state is JobState.UNKNOWN:
+        raise ExperimentError(
+            f"Nothing was cancelled: {reads}, and only a pending or running job is cancelled. "
+            f"Ask again later with {status}"
+        )
+    print(reads)
+    command = shlex.join(cancel_argv(job_id))
+    if not confirmed(
+        command,
+        bool(args.yes),
+        question="The job is cancelled with: {command}\nCancel it? [y/N] ",
+        no_terminal=(
+            "Nothing was cancelled. This command asks before it runs {command} and this is not "
+            "a terminal: run it again with --yes to cancel the job."
+        ),
+    ):
+        raise ExperimentError("Nothing was cancelled.")
+    try:
+        SlurmAdapter(scheduler_command).cancel(job_id)
+    except SchedulerError as exc:
+        reason = str(exc).rstrip(".")
+        raise ExperimentError(
+            f"Slurm did not confirm that job {job_id} is cancelled: {reason}. Look at its state "
+            f"with {status} and, if it still waits or runs, cancel it again."
+        ) from None
+    print(f"asked Slurm to cancel job {job_id} with: {command}")
+    print(f"see its state with {status}")
 
 
 def _fetch(args: argparse.Namespace) -> None:

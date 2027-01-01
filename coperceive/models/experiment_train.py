@@ -95,8 +95,8 @@ def add_train_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None
             "experiment and the bound paths, prints the equivalent 'model train' command "
             "line, then writes and prints exactly the job script that command writes. With "
             "--submit it then submits the script after a confirmation and writes "
-            "<out>/.slurm/<run_id>.submission.json, which experiment status and fetch read. "
-            "A run id that was submitted is refused; with --submit, so is one whose run "
+            "<out>/.slurm/<run_id>.submission.json, which experiment status, cancel and fetch "
+            "read. A run id that was submitted is refused; with --submit, so is one whose run "
             "folder exists."
         ),
     )

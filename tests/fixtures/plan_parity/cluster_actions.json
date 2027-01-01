@@ -1,0 +1,102 @@
+{
+  "about": [
+    "The cluster actions of the desktop app that are not jobs: each is one command on the login node, shown in the confirmation dialog and run only when the confirmed text is the one the app renders again. The command line has the same actions, and both sides are held to the texts here.",
+    "cancel maps a Slurm job id to the command that cancels it: cancel_command in src-tauri/src/job_watch.rs and cancel_argv in coperceive/hpc/scheduler.py. Both refuse every id of refused_job_ids. Their longest accepted ids differ, so the ids here are ones both judge alike.",
+    "previews is the removal of the camera previews on profile (remove_previews_command in src-tauri/src/cluster_datasets.rs). predictions_import is the import of a custom pipeline's predictions.jsonl for the viewer (import_command in src-tauri/src/job_report.rs); its rows carry no scene_id and its metrics.json names one scene, so the command names the scene.",
+    "app_argv is the app's command word for word and command is the same words quoted as they are shown and sent over SSH. tests/test_cluster_actions_parity.py reads command as a shell would and gives it to the command line's own parser.",
+    "The results folder holds a space and a quote to hold the quoting; a saved server cannot have such a folder. Every path and id is invented."
+  ],
+  "cancel": {
+    "4242": "scancel 4242",
+    "12345678": "scancel 12345678"
+  },
+  "refused_job_ids": [
+    "",
+    "12;rm -rf x",
+    "-u me",
+    "123_4",
+    "4242 4243",
+    "123456789012345678901"
+  ],
+  "profile": {
+    "name": "Cluster A",
+    "ssh_alias": "cluster-a",
+    "data_roots": [
+      "/data/scenes",
+      "/data/raw"
+    ],
+    "scratch_template": "/scratch/$USER/$SLURM_JOB_ID",
+    "results_root": "/data/team's results",
+    "code_roots": [
+      "/data/code"
+    ],
+    "scheduler": "slurm",
+    "defaults": {
+      "partition": "gpu-a",
+      "account": null,
+      "qos": null,
+      "gres": null,
+      "time_limit": "04:00:00",
+      "memory": "8G",
+      "cpus_per_task": 2
+    },
+    "environment": {
+      "kind": "modules",
+      "modules": [
+        "python/3.12"
+      ],
+      "interpreter": "/data/code/venv/bin/python",
+      "container_image": null,
+      "coperceive_command": [
+        "/data/code/venv/bin/python",
+        "-m",
+        "coperceive"
+      ],
+      "wheelhouse": null,
+      "compute_has_internet": false
+    },
+    "notes": null
+  },
+  "previews": {
+    "app_argv": [
+      "/data/code/venv/bin/python",
+      "-m",
+      "coperceive",
+      "dataset",
+      "previews",
+      "--cache-root",
+      "/data/team's results/coperceive-cache",
+      "--remove"
+    ],
+    "command": "/data/code/venv/bin/python -m coperceive dataset previews --cache-root '/data/team'\\''s results/coperceive-cache' --remove"
+  },
+  "predictions_import": {
+    "plan_id": "plan-1790000000-aabbccddeeff",
+    "output_dir": "/data/team's results/runs/plan-1790000000-aabbccddeeff",
+    "scenes_root": "/data/team's results/coperceive-cache/opv2v/0123456789ab/test",
+    "predictions_root": "/data/team's results/runs/plan-1790000000-aabbccddeeff/viewer-predictions",
+    "scene": "scene_0000",
+    "app_argv": [
+      "/data/code/venv/bin/python",
+      "-m",
+      "coperceive",
+      "predictions",
+      "import",
+      "/data/team's results/runs/plan-1790000000-aabbccddeeff/predictions.jsonl",
+      "--run",
+      "plan-1790000000-aabbccddeeff",
+      "--root",
+      "/data/team's results/coperceive-cache/opv2v/0123456789ab/test",
+      "--predictions",
+      "/data/team's results/runs/plan-1790000000-aabbccddeeff/viewer-predictions",
+      "--force",
+      "--model",
+      "coperceive-desktop",
+      "--score-note",
+      "pipeline metrics report; imported by coperceive desktop",
+      "--scene",
+      "scene_0000"
+    ],
+    "command": "/data/code/venv/bin/python -m coperceive predictions import '/data/team'\\''s results/runs/plan-1790000000-aabbccddeeff/predictions.jsonl' --run plan-1790000000-aabbccddeeff --root '/data/team'\\''s results/coperceive-cache/opv2v/0123456789ab/test' --predictions '/data/team'\\''s results/runs/plan-1790000000-aabbccddeeff/viewer-predictions' --force --model coperceive-desktop --score-note 'pipeline metrics report; imported by coperceive desktop' --scene scene_0000"
+  }
+}

@@ -2,8 +2,8 @@
 """``coperceive experiment train``, the training block of the experiment and run formats, and
 ``experiment fetch`` of a training.
 
-The plugin is the tests' fake trainer; ``sbatch``, ``squeue`` and ``sacct`` are fakes on
-``PATH`` that record how they were called. Nothing here reaches a scheduler, and every
+The plugin is the tests' fake trainer; ``sbatch``, ``squeue``, ``sacct`` and ``scancel`` are
+fakes on ``PATH`` that record how they were called. Nothing here reaches a scheduler, and every
 value is invented.
 """
 
@@ -67,6 +67,7 @@ def _site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ("sbatch", f"echo 'Submitted batch job {JOB_ID}'"),
         ("squeue", 'printf "%s" "$FAKE_SQUEUE"'),
         ("sacct", 'printf "%s" "$FAKE_SACCT"'),
+        ("scancel", ":"),
     ):
         (fake / name).write_text(f"#!/bin/bash\n{record}{body}\n", encoding="utf-8")
         (fake / name).chmod(0o755)
@@ -420,6 +421,18 @@ def test_submit_with_yes_submits_once_and_records_the_training(
     assert not (paths["out"] / ".slurm" / "r1.train.submitting").exists()
     assert "Run r1 was submitted already" in _refused(argv, capsys)
     assert _calls(tmp_path) == [f"sbatch {script}"]
+
+
+def test_cancel_takes_a_training_by_its_submission_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, paths = _plain(tmp_path)
+    main(_train_argv(path, paths, "--slurm-time=01:00:00", "--submit", "--yes"))
+    capsys.readouterr()
+    monkeypatch.setenv("FAKE_SQUEUE", "RUNNING\n")
+    main(["experiment", "cancel", "r1", f"--out={paths['out']}", "--yes"])
+    assert f"asked Slurm to cancel job {JOB_ID}" in capsys.readouterr().out
+    assert _calls(tmp_path)[-1] == f"scancel {JOB_ID}"
 
 
 def _sbatch(tmp_path: Path, *lines: str) -> None:
