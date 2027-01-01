@@ -146,3 +146,5 @@ This project is licensed under the Apache-2.0 License. See [LICENSE](LICENSE) fo
 ## Acknowledgements
 
 Inspired by [py123d](https://github.com/kesai-labs/py123d) (Coperceive is a clean-room implementation).
+
+This work is part of the project STEADFAST - Swarm Technology Enabling Advanced Drone-Facilitated Active Support Tactics for Military and First Responder Operations, with file number KICH1.VE04.22.004, of the research programme "Collaboration between humans and (semi-)autonomous systems" under the Dutch Knowledge and Innovation Covenant (KIC) grant <https://doi.org/10.61686/SVBGA49631>, which is (partly) financed by the Dutch Research Council (NWO).
