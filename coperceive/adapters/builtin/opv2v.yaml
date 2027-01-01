@@ -13,10 +13,10 @@ licence:
   notice: >-
     No licence is published. The dataset page (https://mobility-lab.seas.ucla.edu/opv2v/)
     states 'Copyright (c) 2021 UCLA Mobility Lab. All Rights Reserved.'; the OpenCOOD
-    code (https://github.com/DerrickXuNu/OpenCOOD) is MIT and says nothing about the
-    data. Terms unknown as of 2026-10-18; cite Xu et al., OPV2V, ICRA 2022,
-    arXiv:2109.07644. Research use on the HPC only; no frames, crops, screenshots or
-    derived scene files in a public repository.
+    code (https://github.com/DerrickXuNu/OpenCOOD) has an Academic Software License,
+    which says nothing about the data. Terms unknown as of 2026-10-18; cite Xu et al.,
+    OPV2V, ICRA 2022, arXiv:2109.07644. Research use on the HPC only; no frames, crops,
+    screenshots or derived scene files in a public repository.
   links:
     - https://mobility-lab.seas.ucla.edu/opv2v/
     - https://github.com/DerrickXuNu/OpenCOOD
