@@ -467,10 +467,10 @@ pub struct AppPersistentState {
     #[serde(default = "default_true")]
     pub annotation_editing: bool,
 
-    /// Settings → Viewer → "Fault studio (preview)": the viewer's fault studio panel
-    /// (v0.2). Off by default until the studio is complete; changed only from the main
-    /// window, read by the viewer.
-    #[serde(default)]
+    /// Settings → Viewer → "Fault studio": the viewer's fault studio panel (v0.2). On by
+    /// default, also for a file without the key; changed only from the main window, read
+    /// by the viewer.
+    #[serde(default = "default_true")]
     pub fault_studio: bool,
 
     /// Cap of the local cache of sweeps and images read over SSH (Settings →
@@ -686,8 +686,8 @@ pub struct ViewerPreferences {
     /// Settings → Viewer → "Edit boxes"; the viewer window only reads it.
     #[serde(default = "default_true")]
     pub annotation_editing: bool,
-    /// Settings → Viewer → "Fault studio (preview)"; the viewer window only reads it.
-    #[serde(default)]
+    /// Settings → Viewer → "Fault studio"; the viewer window only reads it.
+    #[serde(default = "default_true")]
     pub fault_studio: bool,
 }
 
@@ -975,7 +975,7 @@ impl Default for AppPersistentState {
             notify_job_finished: false,
             experiment_builder: false,
             annotation_editing: true,
-            fault_studio: false,
+            fault_studio: true,
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
             dataset_grouping: default_dataset_grouping(),
             camera_strip: default_camera_strip(),
@@ -2555,30 +2555,34 @@ pub mod tests {
         assert!(!saved.annotation_editing, "a saved off stays off");
     }
 
-    /// The fault studio is off in `Default` and for a state file written before the
-    /// setting existed; only the main window can turn it on, and the viewer reads it.
+    /// The fault studio is on in `Default` and for a state file written before the setting
+    /// existed; only the main window can turn it off, the viewer reads it, and a saved off
+    /// stays off.
     #[test]
-    fn the_fault_studio_is_off_until_the_main_window_turns_it_on_and_the_viewer_reads_it() {
+    fn the_fault_studio_is_on_until_the_main_window_turns_it_off_and_the_viewer_reads_it() {
         let mut s = AppPersistentState::default();
-        assert!(!s.fault_studio, "off by default");
-        assert!(!viewer_preferences(&s).fault_studio);
+        assert!(s.fault_studio, "on by default");
+        assert!(viewer_preferences(&s).fault_studio);
         let mut json = serde_json::to_value(&s).expect("serialize");
         json.as_object_mut()
             .expect("an object")
             .remove("fault_studio");
         let older: AppPersistentState = serde_json::from_value(json).expect("deserialize");
         assert!(
-            !older.fault_studio,
-            "a file without the key loads with it off"
+            older.fault_studio,
+            "a file without the key loads with it on"
         );
-        let on = serde_json::json!({ "fault_studio": true });
-        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
-        assert!(!s.fault_studio, "the viewer window cannot turn it on");
-        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
-        assert!(s.fault_studio);
-        assert!(viewer_preferences(&s).fault_studio, "the viewer reads it");
+        let off = serde_json::json!({ "fault_studio": false });
+        assert!(apply_state_patch(&mut s, &off, StatePatchScope::ViewerOnly).is_err());
+        assert!(s.fault_studio, "the viewer window cannot turn it off");
+        apply_state_patch(&mut s, &off, StatePatchScope::Full).expect("full scope applies");
+        assert!(!s.fault_studio);
+        assert!(!viewer_preferences(&s).fault_studio, "the viewer reads it");
         let text = serde_json::to_value(viewer_preferences(&s)).expect("serialize");
-        assert_eq!(text["fault_studio"], serde_json::json!(true));
+        assert_eq!(text["fault_studio"], serde_json::json!(false));
+        let file = serde_json::to_value(&s).expect("serialize");
+        let saved: AppPersistentState = serde_json::from_value(file).expect("deserialize");
+        assert!(!saved.fault_studio, "a saved off stays off");
     }
 
     /// These two settings of the viewer are separate: turning one on or off leaves
@@ -2587,6 +2591,7 @@ pub mod tests {
     fn box_editing_and_the_fault_studio_are_turned_on_and_off_apart() {
         let mut s = AppPersistentState::default();
         for (patch, editing, studio) in [
+            (serde_json::json!({ "fault_studio": false }), true, false),
             (
                 serde_json::json!({ "annotation_editing": true }),
                 true,

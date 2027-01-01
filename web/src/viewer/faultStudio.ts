@@ -147,7 +147,12 @@ export function isFaultModels(body: unknown): body is FaultModels {
     body.repairs.every(isFaultRepair) &&
     Array.isArray(body.plugins) &&
     body.plugins.every(
-      (row) => isRecord(row) && typeof row.name === "string" && Array.isArray(row.models) && row.models.every(isFaultModel),
+      (row) =>
+        isRecord(row) &&
+        typeof row.name === "string" &&
+        isTextOrNull(row.error) &&
+        Array.isArray(row.models) &&
+        row.models.every(isFaultModel),
     )
   );
 }
@@ -350,6 +355,37 @@ export function modelChoices(models: FaultModels | null): ModelChoice[] {
       label: `${model.title ?? model.key} (${plugin.name} ${model.key})${model.faults === "refused" ? ": faults cannot be applied" : ""}`,
       disabled: model.faults === "refused",
     })),
+  );
+}
+
+/**
+ * What the panel says under the empty list where the server has no model plugin (the packaged
+ * app never has one), and under Repair where the list has no model that can be chosen. A job's
+ * or a sweep's model is chosen in the main window, from the cluster's own list; a page without
+ * the app has no such window.
+ */
+export function noModelTexts(inApp: boolean): { list: string; repair: string } {
+  const here = "so there is no model to choose here. The preview needs none: it takes the first agent of the scene as the ego.";
+  const repair = "Without a model there is no repair to choose here.";
+  return inApp
+    ? {
+        list:
+          `This app has no model plugin installed beside it, ${here} ` +
+          "Choose the model of a job or a sweep in the main window, from the cluster's list.",
+        repair: `${repair} Type its name in the main window.`,
+      }
+    : { list: `The server of this page has no model plugin installed, ${here}`, repair };
+}
+
+/** What the panel says of each plugin the server lists but cannot read: none of its models can be chosen. */
+export function unreadablePlugins(models: FaultModels | null): string[] {
+  return (models?.plugins ?? []).flatMap(({ name, error }) =>
+    error === null
+      ? []
+      : [
+          `The model plugin ${name} cannot be read: ${error.replace(/\.$/, "")}. ` +
+            "Reinstall it beside the server of this page. The preview works without a model.",
+        ],
   );
 }
 

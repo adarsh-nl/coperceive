@@ -485,8 +485,8 @@ export function DesktopPreferences() {
           <div style={{ borderTop: "1px solid var(--line-subtle)" }}>
             <SettingRow
               checked={faultStudio}
-              title="Fault studio (preview)"
-              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment (needs Experiment builder). ${defaultNote(onOff(D.viewer.fault_studio))}`}
+              title="Fault studio"
+              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment (needs Experiment builder); Make this a sweep… opens Sweeps. ${defaultNote(onOff(D.viewer.fault_studio))}`}
               onChange={setFaultStudio}
             />
           </div>

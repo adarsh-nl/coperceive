@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useId, useMemo, useState, type ReactNode, type RefObject } from "react";
+import { canAskStudioJob } from "../desktop/local";
 import type { AgentInks } from "./agentPalette";
 import { EyeToggle, Segmented } from "./controls";
 import FaultRecompute from "./FaultRecompute";
@@ -19,8 +20,10 @@ import {
   hasFaults,
   lidarsOf,
   modelChoices,
+  noModelTexts,
   repairChoices,
   repairText,
+  unreadablePlugins,
   withAgent,
   withValue,
   type Field,
@@ -119,6 +122,7 @@ export default function FaultStudioPanel(props: Props) {
   const { models, note: modelsNote } = useFaultModels(on, token);
   const choices = useMemo(() => modelChoices(models), [models]);
   const picked = choices.find((item) => item.value === choice && !item.disabled) ?? null;
+  const noModels = models !== null && choices.every((item) => item.disabled) ? noModelTexts(canAskStudioJob()) : null;
   const plugin = picked?.plugin ?? "";
   const model = picked?.model.key ?? "";
   const egoKey = JSON.stringify([sceneId, plugin, model]);
@@ -194,6 +198,12 @@ export default function FaultStudioPanel(props: Props) {
               ))}
             </Choice>
             {modelsNote ? <p className="muted panel-note">{modelsNote}</p> : null}
+            {noModels && models?.plugins.length === 0 ? <p className="muted panel-note">{noModels.list}</p> : null}
+            {unreadablePlugins(models).map((text) => (
+              <p key={text} className="muted panel-note">
+                {text}
+              </p>
+            ))}
             {choices
               .filter((item) => item.disabled)
               .map((item) => (
@@ -344,7 +354,7 @@ export default function FaultStudioPanel(props: Props) {
             </Choice>
             <p className="muted panel-note">
               {!picked
-                ? "Choose a model: a repair method must read what the model's frames carry."
+                ? noModels?.repair ?? "Choose a model: a repair method must read what the model's frames carry."
                 : repairs.length === 0
                   ? "No repair method reads what this model's frames carry."
                   : chosenRepair

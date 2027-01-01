@@ -4430,7 +4430,7 @@ export default function Viewer({
     stageRef,
   );
   const contribFocusBox = contribution.focusBox;
-  // Fault studio (Settings → Viewer → Fault studio (preview)): absent while the setting is off.
+  // Fault studio (Settings → Viewer → Fault studio): absent while the setting is off.
   const [faultStudioOn] = useFaultStudioSetting();
   // The studio names only agents and sensors of the scene on screen, never a summary still left from the last one.
   const studioSummary = summary !== null && summary.scene_id === frameScene ? summary : null;
