@@ -1361,6 +1361,9 @@ impl StateWriter {
                         Some(&crash_bg),
                     );
                     last_write = Some(Instant::now());
+                    if let Err(err) = &res {
+                        eprintln!("[state] save failed: {err}"); // before the lock: this can block
+                    }
                     {
                         let (lock, _) = &*inner_bg;
                         let mut guard = match lock.lock() {
@@ -1368,18 +1371,12 @@ impl StateWriter {
                             Err(poisoned) => poisoned.into_inner(),
                         };
                         guard.writing = false;
-                        match &res {
-                            Ok(()) => {
-                                write_count_bg.fetch_add(1, Ordering::Relaxed);
-                            }
-                            Err(err) => {
-                                eprintln!("[state] save failed: {err}");
-                                if guard.pending.is_none() {
-                                    guard.pending = Some(snapshot);
-                                    guard.first_pending_at = Some(Instant::now());
-                                    guard.wait_for_new_request = true;
-                                }
-                            }
+                        if res.is_ok() {
+                            write_count_bg.fetch_add(1, Ordering::Relaxed);
+                        } else if guard.pending.is_none() {
+                            guard.pending = Some(snapshot);
+                            guard.first_pending_at = Some(Instant::now());
+                            guard.wait_for_new_request = true;
                         }
                     }
                     for tx in waiters {
