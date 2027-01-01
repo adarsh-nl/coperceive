@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { PageLayout, usePageHeader } from "./components/Page";
 import { errorText } from "./errors";
-import { evaluationPage, handOver } from "./evaluationHandover";
+import { handOver } from "./evaluationHandover";
 import { formatBytes, type ServerEntry } from "./hpc";
 import { listPipelineOptions, listServerProfiles } from "./local";
 import type { PipelineEntry } from "./runPlan";
@@ -113,9 +113,8 @@ function FollowedTraining({ entry, onResume }: { entry: SavedTraining; onResume:
   // Called by the dialog with the command on screen; a failure is thrown so the dialog says it.
   const packageAndOpen = async (checkpoint: TrainingCheckpoint, model: TrainedModel, command: string) => {
     const { archive } = await trainingPackageCheckpoint(profileId, request, entry.out, checkpoint, command);
-    const page = await evaluationPage();
     setPackaging(null);
-    handOver(page, { profileId, ...model, checkpoint: archive, pluginPython: request.plugin_python, source: `epoch ${checkpoint.epoch} of training ${request.run_id}` });
+    handOver("experiment", { profileId, ...model, checkpoint: archive, pluginPython: request.plugin_python, source: `epoch ${checkpoint.epoch} of training ${request.run_id}` });
   };
   return (
     <section ref={section} id={trainingSectionId(entry)} aria-label={`Training ${request.run_id}`} style={column}>

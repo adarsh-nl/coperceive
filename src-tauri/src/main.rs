@@ -1177,9 +1177,7 @@ fn studio_job_in_main_window(
     request: Option<studio_job::StudioRequest>,
 ) -> Result<bool, String> {
     use tauri::{Emitter, Manager};
-    let settings = state::load_state();
-    let sweep = request.as_ref().is_some_and(|asked| asked.sweep);
-    studio_job::allowed(settings.fault_studio, settings.experiment_builder, sweep)?;
+    studio_job::allowed(state::load_state().fault_studio)?;
     let request = request
         .map(studio_job::StudioRequest::checked)
         .transpose()?;
@@ -3854,17 +3852,16 @@ async fn list_eval_presets(profile_id: String) -> Result<run_plan::EvalPresetCho
 /// The run plan request for an experiment, given as an experiment block with its recorded
 /// fault spec text or as a capsule (the experiment builder, v0.2): the cluster's built-in
 /// plugin the experiment names and, when it names a preset, the cluster's evaluation
-/// presets, both read-only over SSH; nothing is planned, saved or submitted. Refused while
-/// the experiment builder setting is off, as it is by default. Config overrides need the
-/// check `overrides_check_run` kept; for a run of registered code the clone and its recorded
-/// interpreter are read again, so a check from before they changed does not count.
+/// presets, both read-only over SSH; nothing is planned, saved or submitted. Config
+/// overrides need the check `overrides_check_run` kept; for a run of registered code the
+/// clone and its recorded interpreter are read again, so a check from before they changed
+/// does not count.
 #[tauri::command]
 async fn experiment_plan_request(
     app_state: tauri::State<'_, Arc<AppState>>,
     profile_id: String,
     mut input: experiment_plan::ExperimentInput,
 ) -> Result<experiment_plan::ExperimentPlan, String> {
-    experiment_builder_on()?;
     let app_state = app_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (experiment, _) = input.resolved()?;
@@ -3898,14 +3895,6 @@ async fn experiment_plan_request(
     .map_err(|error| format!("Could not map the experiment to a run plan: {error}"))?
 }
 
-fn experiment_builder_on() -> Result<(), String> {
-    if state::load_state().experiment_builder {
-        Ok(())
-    } else {
-        Err(experiment_plan::EXPERIMENT_BUILDER_OFF.to_string())
-    }
-}
-
 /// The command that checks an experiment's config overrides against its checkpoint's own
 /// config, as the confirmation dialog shows it. It does not run the command; for a run of
 /// registered code it reads the clone's state on the login node, because the command names
@@ -3916,7 +3905,6 @@ async fn overrides_check_command(
     mut input: experiment_plan::ExperimentInput,
     manifest: String,
 ) -> Result<String, String> {
-    experiment_builder_on()?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         read_listed_code(&profile_id, &entry, &mut input)?;
@@ -3948,7 +3936,6 @@ async fn overrides_check_run(
     manifest: String,
     command: String,
 ) -> Result<overrides_check::Passed, String> {
-    experiment_builder_on()?;
     let app_state = app_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
@@ -3991,7 +3978,6 @@ async fn build_run_plan(
     profile_id: String,
     request: RunPlanRequest,
 ) -> Result<RunPlan, String> {
-    experiment_plan::experiment_fields_allowed(&request, state::load_state().experiment_builder)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
@@ -4011,7 +3997,6 @@ async fn save_run_plan(
     plan: RunPlan,
     request: RunPlanRequest,
 ) -> Result<RunPlan, String> {
-    experiment_plan::experiment_fields_allowed(&request, state::load_state().experiment_builder)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
@@ -4746,12 +4731,11 @@ async fn plan_capsule_rerun(
     bindings: std::collections::BTreeMap<String, String>,
 ) -> Result<experiment_plan::CapsuleRerun, String> {
     let python = resolve_python_binary(&app);
-    let builder_on = state::load_state().experiment_builder;
     tauri::async_runtime::spawn_blocking(move || {
         let (_, card) = coperceive_desktop::repro::read_checked_capsule(&python, Path::new(&path))?;
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        experiment_plan::plan_capsule_rerun(&runner, &entry, &card, &bindings, builder_on)
+        experiment_plan::plan_capsule_rerun(&runner, &entry, &card, &bindings)
     })
     .await
     .map_err(|error| format!("Could not plan the rerun: {error}"))?
@@ -6138,10 +6122,6 @@ fn main() {
                                 .ok_or_else(|| "Plan request needs a request object.".to_string())?,
                         )
                         .map_err(|error| format!("Plan request is not valid: {error}"))?;
-                        experiment_plan::experiment_fields_allowed(
-                            &request,
-                            state::load_state().experiment_builder,
-                        )?;
                         let runner = plan_runner(&entry)?;
                         let built = run_plan::build_run_plan(&runner, &entry, &request)?;
                         let save = payload

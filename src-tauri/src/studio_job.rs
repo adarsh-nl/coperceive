@@ -111,21 +111,12 @@ fn is_method_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 255 && !name.chars().any(char::is_control)
 }
 
-/// Whether the settings let the fault studio hand a job over, or a sweep. The experiment
-/// builder plans a job; Sweeps does not need it.
-pub fn allowed(fault_studio: bool, experiment_builder: bool, sweep: bool) -> Result<(), String> {
+/// Whether the settings let the fault studio hand a job or a sweep over.
+pub fn allowed(fault_studio: bool) -> Result<(), String> {
     if !fault_studio {
         return Err(
             "No job was set up: the fault studio is turned off. Turn on Settings → Viewer → \
              Fault studio."
-                .to_string(),
-        );
-    }
-    if !experiment_builder && !sweep {
-        return Err(
-            "No job was set up: the experiment builder, which plans it, is turned off. Turn on \
-             Settings → General → Experiment builder (preview) in the main window, then try \
-             again."
                 .to_string(),
         );
     }
@@ -393,21 +384,20 @@ mod tests {
     }
 
     #[test]
-    fn both_settings_are_needed_and_each_refusal_names_its_own() {
-        assert_eq!(allowed(true, true, false), Ok(()));
-        // A sweep is not planned by the experiment builder.
-        assert_eq!(allowed(true, false, true), Ok(()));
-        for sweep in [false, true] {
-            let studio = allowed(false, true, sweep).unwrap_err();
-            assert!(
-                studio.ends_with("Turn on Settings → Viewer → Fault studio."),
-                "{studio}"
-            );
-        }
-        let builder = allowed(true, false, false).unwrap_err();
+    fn a_job_or_a_sweep_needs_only_the_fault_studio_setting_and_the_refusal_names_it() {
+        // The settings file of a user who had left the former setting of New experiment off.
+        let allowed_by = |fault_studio: bool| {
+            let file = serde_json::json!({
+                "experiment_builder": false, "fault_studio": fault_studio
+            });
+            let settings: crate::state::AppPersistentState = serde_json::from_value(file).unwrap();
+            allowed(settings.fault_studio)
+        };
+        assert_eq!(allowed_by(true), Ok(()));
+        let refused = allowed_by(false).unwrap_err();
         assert!(
-            builder.contains("Experiment builder (preview)"),
-            "{builder}"
+            refused.ends_with("Turn on Settings → Viewer → Fault studio."),
+            "{refused}"
         );
     }
 
@@ -528,8 +518,7 @@ mod tests {
         assert!(!bridge.contains("submit_run_plan") && !bridge.contains("sbatch"));
         assert!(!bridge.contains("take_studio_request") && !bridge.contains("record_studio_job"));
         let ask = part("fn studio_job_in_main_window(", "\n}\n");
-        assert!(ask.contains("studio_job::allowed("));
-        assert!(ask.contains("request.as_ref().is_some_and(|asked| asked.sweep)"));
+        assert!(ask.contains("studio_job::allowed(state::load_state().fault_studio)?;"));
         // A request is kept, and so planned, only once the main window is on screen.
         let at = |part: &str| ask.find(part).unwrap_or_else(|| panic!("{part}"));
         assert!(at("StudioRequest::checked") < at("present_main_window("));

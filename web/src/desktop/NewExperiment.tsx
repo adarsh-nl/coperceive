@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * "New experiment" (v0.2 experiment builder, behind Settings → General → "Experiment
- * builder (preview)"): choose a dataset the app has indexed, its prepared scenes, a model of
- * the cluster's model list, its checkpoint with optional config overrides, an evaluation
- * preset and optional faults. An experiment file can fill the overrides.
+ * "New experiment" (v0.2 experiment builder): choose a dataset the app has indexed, its
+ * prepared scenes, a model of the cluster's model list, its checkpoint with optional config
+ * overrides, an evaluation preset and optional faults. An experiment file can fill the
+ * overrides.
  *
  * The choices become an experiment (experimentBuilder.ts), which the desktop shell maps
  * onto the plan request New evaluation sends (`experiment_plan_request`, the mapping the
@@ -42,6 +42,7 @@ import {
 import {
   experimentScenes,
   indexedDatasets,
+  zooModelGroups,
   zooModelGroupsFor,
   type ExperimentScenes,
   type ZooModelChoice,
@@ -84,7 +85,7 @@ import {
   type SubmissionPreview,
 } from "./runPlan";
 import { takesOwnCode } from "./runCode";
-import { findIndexedScene, studioAsk, submittedAsk, type NotedJob, type ScenePlace } from "./studioJob";
+import { findIndexedScene, studioAsk, submittedAsk, type NotedJob, type ScenePlace, type StudioRequest } from "./studioJob";
 import type { ServerEntry } from "./hpc";
 import { errorText } from "./errors";
 
@@ -114,14 +115,19 @@ type Submitted = {
 };
 // The choices of a fault studio request that wait for its server's scenes and models.
 type Wanted = ScenePlace & { sceneId: string; modelId: string };
+const askedModel = ({ plugin, model }: StudioRequest) => (plugin !== null && model !== null ? `${plugin}/${model}` : "");
 const placeKey = (place: ScenePlace) => JSON.stringify([place.profileId, place.datasetKey, place.splitName]);
 
-export default function NewExperiment() {
+/** `inFront` is false while the workspace shows another section: this one stays mounted. */
+export default function NewExperiment({ inFront = true }: { inFront?: boolean }) {
   const [profiles, setProfiles] = useState<ServerEntry[]>([]);
   const [profileId, setProfileId] = useState("");
   const [pipelines, setPipelines] = useState<PipelineEntry[] | null>(null);
   const [presets, setPresets] = useState<EvalPresetChoices | null>(null);
   const [indexRead, setIndexRead] = useState(0);
+  // Each grows when "Look again" asks a server for its models, or its presets, once more.
+  const [modelsRead, setModelsRead] = useState(0);
+  const [presetsRead, setPresetsRead] = useState(0);
   const [datasetKey, setDatasetKey] = useState("");
   const [splitName, setSplitName] = useState("");
   const [scenes, setScenes] = useState<Scenes>({ state: "idle" });
@@ -158,6 +164,8 @@ export default function NewExperiment() {
   // `askOpen`: the steps still show it (no job submitted yet, and no other scenes chosen).
   const ask = useSyncExternalStore(studioAsk.subscribe, studioAsk.current);
   const askOpen = useSyncExternalStore(studioAsk.subscribe, studioAsk.isOpen);
+  // The request the steps were last filled in from.
+  const askTaken = useRef<typeof ask>(null);
   const [wanted, setWanted] = useState<Wanted | null>(null);
   const [askNote, setAskNote] = useState("");
   const [askPlaced, setAskPlaced] = useState(true);
@@ -169,11 +177,12 @@ export default function NewExperiment() {
 
   const profile = profiles.find((entry) => entry.id === profileId) ?? null;
   // The datasets the app has indexed on this server (the dataset view's scene indexes).
-  // indexRead grows with "Look again", after a dataset was opened in the dataset view meanwhile.
+  // indexRead grows with "Look again", after a dataset was opened in the dataset view meanwhile;
+  // a fault studio request looks again too.
   const datasets = useMemo(
     () => (profileId ? indexedDatasets(cachedIndexesOf(profileId)) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [profileId, indexRead],
+    [profileId, indexRead, ask],
   );
   const dataset = datasets.find((entry) => `${entry.adapter}|${entry.rawRoot}` === datasetKey) ?? null;
   const split = dataset?.splits.find((entry) => (entry.split ?? "all") === splitName) ?? null;
@@ -245,12 +254,13 @@ export default function NewExperiment() {
     setPreview(null);
     setConfirming(null);
     setError("");
-    setWanted(null); // the user goes on alone
   };
   // The user chose another server, dataset, split or scene: the steps are no longer the fault
-  // studio's, unless it left that choice to the user.
+  // studio's, unless it left that choice to the user. Any other change leaves its request open,
+  // so what of it still waits for the lists stays wanted.
   const changedPlace = () => {
     changed();
+    setWanted(null);
     if (askOpen && askPlaced) studioAsk.finish();
   };
   // A choice's new value, after the checked plan is dropped.
@@ -285,6 +295,8 @@ export default function NewExperiment() {
   const scenesRead = scenes.state === "ready" && scenes.place === placeKey({ profileId, datasetKey, splitName });
   // Whether a checked plan was open here when the checkpoint below arrived.
   const [planClosed, setPlanClosed] = useState(false);
+  // The dataset on which that checkpoint was last filled in.
+  const filledOn = useRef("");
   // A checkpoint handed over from the Training page: its model is on the list once the dataset
   // to evaluate on is chosen, which only the user can say. The newest of this and a fault studio
   // request (below) fills the steps in: this hook stands first, so a new request ends it before
@@ -294,6 +306,7 @@ export default function NewExperiment() {
     chooseServer: choose(setProfileId),
     starts: () => {
       setPlanClosed(plan !== null);
+      setWanted(null);
       if (!studioAsk.isOpen()) return;
       changed();
       studioAsk.finish();
@@ -303,6 +316,7 @@ export default function NewExperiment() {
       scenesRead && models.some((entry) => entry.plugin === wanted.plugin && entry.key === wanted.model),
     fill: (wanted) => {
       changed();
+      filledOn.current = datasetKey;
       if (ownCode) chooseCode(null);
       setModelId(`${wanted.plugin}/${wanted.model}`);
       setTrustPickle(false);
@@ -314,8 +328,8 @@ export default function NewExperiment() {
         setConfigLeftOut(fileName);
       }
     },
-    // Choosing another dataset empties the model; once its scenes are read, only the user does.
-    emptied: () => modelId === "" && !scenesRead,
+    // Choosing another dataset empties the model; on the same one only the user does.
+    emptied: () => modelId === "" && datasetKey !== filledOn.current,
   });
 
   const chooseRepair = choose(setRepairFields);
@@ -325,43 +339,42 @@ export default function NewExperiment() {
       options: repairFields.options.map((row, index) => (index === at ? { ...row, ...part } : row)),
     });
 
+  // The screen stays mounted, so a server saved or removed under Servers meanwhile is followed.
+  // Another server is chosen, and with it read over SSH, only once this screen is in front again.
   useEffect(() => {
+    const updated = (event: Event) => {
+      const next = (event as CustomEvent<{ profiles?: ServerEntry[] }>).detail?.profiles;
+      if (next) setProfiles(next);
+    };
+    window.addEventListener("coperceive-hpc-profiles-updated", updated);
     void listServerProfiles()
-      .then((loaded) => {
-        setProfiles(loaded);
-        if (loaded.length > 0) setProfileId((current) => current || loaded[0].id);
-      })
+      .then((loaded) => setProfiles((current) => (current.length > 0 ? current : loaded)))
       .catch((e) => setError(errorText(e)));
+    return () => window.removeEventListener("coperceive-hpc-profiles-updated", updated);
   }, []);
+  // While no server is listed there is none to choose, and a failed read's error stays. A server
+  // that a checkpoint handed over above chose in the same moment stays too.
+  useEffect(() => {
+    const listed = (id: string) => profiles.some((entry) => entry.id === id);
+    if (!inFront || profiles.length === 0 || listed(profileId)) return;
+    changed();
+    setWanted(null);
+    setProfileId((chosen) => (listed(chosen) ? chosen : profiles[0].id));
+    // The steps filled in from a fault studio request were for the server that is gone.
+    if (askOpen && askPlaced && askTaken.current === ask) studioAsk.finish();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profiles, inFront]);
 
-  // A server's model list, presets and default plugin interpreter, read once per server.
+  // A server's default plugin interpreter, read once per server; the choices start empty.
   useEffect(() => {
     if (!profileId) return;
     let current = true;
-    setPipelines(null);
-    setPresets(null);
     setDatasetKey("");
     setSplitName("");
     setModelId("");
     setPresetId("");
     setOwnCode(null);
     codeChosen.current = false;
-    void listPipelineOptions(profileId)
-      .then((listed) => {
-        if (current) setPipelines(listed);
-      })
-      .catch((e) => {
-        if (!current) return;
-        setPipelines([]);
-        setError(errorText(e));
-      });
-    void listEvalPresets(profileId)
-      .then((listed) => {
-        if (current) setPresets(listed);
-      })
-      .catch((e) => {
-        if (current) setPresets({ presets: [], unavailable: errorText(e) });
-      });
     const starts = (interpreter: string) => {
       if (!current) return;
       setPythonDefault(interpreter);
@@ -375,6 +388,43 @@ export default function NewExperiment() {
       current = false;
     };
   }, [profileId]);
+
+  // A server's model list, read once per server, and again on "Look again" while it has no model
+  // or lacks the one a fault studio request asks for.
+  useEffect(() => {
+    if (!profileId) return;
+    let current = true;
+    setPipelines(null);
+    void listPipelineOptions(profileId)
+      .then((listed) => {
+        if (current) setPipelines(listed);
+      })
+      .catch((e) => {
+        if (!current) return;
+        setPipelines([]);
+        setError(errorText(e));
+      });
+    return () => {
+      current = false;
+    };
+  }, [profileId, modelsRead]);
+
+  // Its evaluation presets, read likewise: again while they could not be read.
+  useEffect(() => {
+    if (!profileId) return;
+    let current = true;
+    setPresets(null);
+    void listEvalPresets(profileId)
+      .then((listed) => {
+        if (current) setPresets(listed);
+      })
+      .catch((e) => {
+        if (current) setPresets({ presets: [], unavailable: errorText(e) });
+      });
+    return () => {
+      current = false;
+    };
+  }, [profileId, presetsRead]);
 
   // The chosen split's prepared scenes, read from the cluster (read-only `dataset status`).
   useEffect(() => {
@@ -409,22 +459,25 @@ export default function NewExperiment() {
       current = false;
     };
     // The split object is rebuilt each render; its identity is the profile, dataset and split.
-    // A fault studio request reads them again: its scene may have been prepared meanwhile.
+    // "Look again" (indexRead) and a fault studio request read them again: scenes may have been
+    // prepared meanwhile.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, datasetKey, splitName, ask]);
+  }, [profileId, datasetKey, splitName, ask, indexRead]);
 
   // A request of the viewer's fault studio fills the steps in as the user would, in order: the
   // faults and the server now, the dataset and split once that server is chosen (after the
   // effect above that clears them), the one scene and the model once both lists are read.
   useEffect(() => {
-    if (!ask || !askOpen || profiles.length === 0) return;
+    // Once per request: a list of servers that changes later leaves what the user went on with.
+    if (!ask || !askOpen || profiles.length === 0 || askTaken.current === ask) return;
+    askTaken.current = ask;
     const { request, dataset: open } = ask;
     changed();
-    setIndexRead((count) => count + 1);
+    setWanted(null);
     setWithFaults(request.spec !== null);
     setFaultText(request.spec ?? "");
     setRepairFields({ name: request.repair ?? "", options: [] });
-    const asked = request.plugin !== null && request.model !== null ? `${request.plugin}/${request.model}` : "";
+    const asked = askedModel(request);
     const found = findIndexedScene(profiles.map((entry) => entry.id), request.scene_id, open);
     // Loading pickled objects runs code, and so does registered code. That consent was given for
     // one model on one server: it stays for the clean job after the faulted one, and never passes
@@ -464,12 +517,34 @@ export default function NewExperiment() {
     setSelected(new Set(ready ? [wanted.sceneId] : []));
     if (listed) setModelId(wanted.modelId);
     const notes = [
-      ready ? "" : "This scene is not prepared on the cluster: prepare it in the dataset view, then set the job up again from the fault studio.",
-      listed || wanted.modelId === "" ? "" : `The cluster's list has no model ${wanted.modelId}: choose another below, or install it there.`,
+      ready ? "" : "This scene is not prepared on the cluster: prepare it in the dataset view, then choose Look again in step 2.",
+      listed || wanted.modelId === "" ? "" : `The cluster's list has no model ${wanted.modelId}: choose another below, or install it there and choose Look again in step 2.`,
     ];
     setAskNote(notes.filter(Boolean).join(" "));
     setWanted(null);
   }, [wanted, scenes, pipelines, models]);
+
+  // "Look again": datasets and scenes always, the models while there are none or the one a request
+  // still asks for is not listed, the presets while there are none.
+  const lookAgain = () => {
+    // An open fault studio request keeps its one scene, and gets what was missing before.
+    const again =
+      ask && askOpen && askPlaced
+        ? (wanted ?? { profileId, datasetKey, splitName, sceneId: ask.request.scene_id, modelId: modelId || askedModel(ask.request) })
+        : null;
+    changed();
+    setWanted(again);
+    setIndexRead((count) => count + 1);
+    if (split) setScenes({ state: "loading" });
+    const listed = zooModelGroups(pipelines ?? []).flatMap((group) => group.models);
+    const missing =
+      again !== null && again.modelId !== "" && !listed.some((entry) => `${entry.plugin}/${entry.key}` === again.modelId);
+    if (pipelines !== null && (listed.length === 0 || missing)) {
+      setPipelines(null);
+      setModelsRead((count) => count + 1);
+    }
+    if (presets?.unavailable) setPresetsRead((count) => count + 1);
+  };
 
   const checkPlan = async () => {
     if (!profile || !choices) return;
@@ -762,14 +837,7 @@ export default function NewExperiment() {
                     ) : null}
                   </>
                 )}
-                <button
-                  type="button"
-                  className="c-secondary"
-                  onClick={() => {
-                    changed();
-                    setIndexRead((count) => count + 1);
-                  }}
-                >
+                <button type="button" className="c-secondary" onClick={lookAgain}>
                   Look again
                 </button>
               </Step>
@@ -811,8 +879,10 @@ export default function NewExperiment() {
                 {pipelines === null ? <span className="c-step-note">Reading the cluster&apos;s model list…</span> : null}
                 {pipelines !== null && groups.length === 0 ? (
                   <span className="c-step-note">
-                    The cluster lists no model that says what it was trained on (a zoo entry). Update
-                    coperceive on the cluster, or use New evaluation for other models.
+                    The app found no model on this server that says what it was trained on. Test the
+                    connection under Servers. On the cluster, update coperceive and install a model
+                    plugin that lists such models, for example OpenCOOD&apos;s. Then choose Look again
+                    in step 2. Models that do not say it are run from New evaluation.
                   </span>
                 ) : null}
                 {groups.length > 0 ? (
@@ -959,7 +1029,9 @@ export default function NewExperiment() {
                     </option>
                   ))}
                 </select>
-                {presets?.unavailable ? <span className="c-step-note">{presets.unavailable}</span> : null}
+                {presets?.unavailable ? (
+                  <span className="c-step-note">{presets.unavailable} Look again in step 2 reads the presets again.</span>
+                ) : null}
                 <span className="c-step-note">
                   The job always scores the run after the model has finished, under the default AP
                   protocol (OpenCOOD-style). For the legacy protocol of v0.1.1, use New evaluation.
@@ -1204,32 +1276,33 @@ export default function NewExperiment() {
                   ) : null}
                 </section>
               ) : null}
-
-              {submitted.map((job) => (
-                <div
-                  key={`${job.profileId}|${job.outcome.job_id}`}
-                  className="c-banner"
-                  role="status"
-                  style={{ marginTop: "0.75rem" }}
-                >
-                  Submitted as job <strong>{job.outcome.job_id}</strong>: {jobStateLabel(job.outcome)}
-                  <JobWatch
-                    profileId={job.profileId}
-                    planId={job.plan.id}
-                    initialOutcome={job.outcome}
-                    evalProtocol={job.plan.eval_protocol}
-                    evalPreset={job.plan.eval_preset}
-                    builtin
-                    evaluate
-                    serverName={job.serverName}
-                    timeLimit={job.walltime}
-                    studio={job.studio}
-                    section="experiment"
-                  />
-                </div>
-              ))}
             </>
           )}
+
+          {/* Also with no server left: the jobs are followed as long as this screen is mounted. */}
+          {submitted.map((job) => (
+            <div
+              key={`${job.profileId}|${job.outcome.job_id}`}
+              className="c-banner"
+              role="status"
+              style={{ marginTop: "0.75rem" }}
+            >
+              Submitted as job <strong>{job.outcome.job_id}</strong>: {jobStateLabel(job.outcome)}
+              <JobWatch
+                profileId={job.profileId}
+                planId={job.plan.id}
+                initialOutcome={job.outcome}
+                evalProtocol={job.plan.eval_protocol}
+                evalPreset={job.plan.eval_preset}
+                builtin
+                evaluate
+                serverName={job.serverName}
+                timeLimit={job.walltime}
+                studio={job.studio}
+                section="experiment"
+              />
+            </div>
+          ))}
         </div>
       </PageLayout>
     </div>

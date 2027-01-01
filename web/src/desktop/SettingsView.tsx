@@ -4,7 +4,6 @@ import { useFocusTrap } from "./components/useFocusTrap";
 import { CarlaMapsSettings } from "./CarlaMapsSettings";
 import { ClusterDatasetSettings } from "./ClusterDatasetSettings";
 import { JobNotificationSetting } from "./JobNotificationSetting";
-import { ExperimentBuilderSetting } from "./ExperimentBuilderSetting";
 import { ModelRunSettings } from "./ModelRunSettings";
 import {
   getPersistentState,
@@ -264,8 +263,6 @@ export function DesktopPreferences() {
         />
         {/* Notifications are sent from the main window; the viewer window may not. */}
         {isViewerWindow() ? null : <JobNotificationSetting resetCount={generalResets} />}
-        {/* The experiment builder is turned on from the main window only. */}
-        {isViewerWindow() ? null : <ExperimentBuilderSetting resetCount={generalResets} />}
         {storageRoot && (
           <div
             style={{
@@ -486,7 +483,7 @@ export function DesktopPreferences() {
             <SettingRow
               checked={faultStudio}
               title="Fault studio"
-              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment (needs Experiment builder); Make this a sweep… opens Sweeps. ${defaultNote(onOff(D.viewer.fault_studio))}`}
+              description={`Shows Fault studio in the viewer: set faults per agent and see at once what a model would be sent at the sample shown (poses and LiDAR sweeps as sent), with no model run. Detections under the faults are a cluster job, set up in New experiment; Make this a sweep… opens Sweeps. ${defaultNote(onOff(D.viewer.fault_studio))}`}
               onChange={setFaultStudio}
             />
           </div>

@@ -74,8 +74,6 @@ export interface AppPersistentState {
   reopen_last_session?: boolean;
   /** A native notification when a watched cluster job ends (default off). */
   notify_job_finished?: boolean;
-  /** Settings → General → "Experiment builder (preview)" (default off; main window only). */
-  experiment_builder?: boolean;
   /** User's loop toggle choice. */
   last_loop?: boolean;
   /** Dataset view "Group scenes": "none" (default), "state" or "day". */
@@ -386,7 +384,7 @@ export async function buildRunPlan(
 /**
  * The experiment builder's experiment as the plan request New evaluation sends (the
  * cluster's model list and presets are read over SSH; nothing is planned, saved or
- * submitted). The desktop shell refuses while the experiment builder setting is off.
+ * submitted).
  */
 export async function experimentPlanRequest(
   profileId: string,

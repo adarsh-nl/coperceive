@@ -1764,11 +1764,11 @@ def test_job_watch_shows_the_capsule_panel_once_the_job_finished(
         context.close()
 
 
-# The experiment builder's desktop commands, answered in the page: the app's saved state (for
-# the Settings row), one server, the plan parity fixture's real OpenCOOD model listing, no
-# preset, a split with three prepared scenes and one stale, and the mapping, plan, save, render
-# and submit of New experiment. The mapping's note is one only an experiment taken from a
-# capsule would carry (the screen's experiment states no hash). Names are placeholders.
+# The experiment builder's desktop commands, answered in the page: an app state with nothing
+# saved, one server, the plan parity fixture's real OpenCOOD model listing, no preset, a split
+# with three prepared scenes and one stale, and the mapping, plan, save, render and submit of
+# New experiment. The mapping's note is one only an experiment taken from a capsule would carry
+# (the screen's experiment states no hash). Names are placeholders.
 _EXPERIMENT_BRIDGE = r"""
 (listing) => {
   const environment = {
@@ -1824,13 +1824,9 @@ _EXPERIMENT_BRIDGE = r"""
   });
   window.__experimentScript = script;
   window.__experimentCalls = [];
-  const saved = {};
   const answers = {
-    get_persistent_state: () => ({ ...saved }),
-    update_persistent_state: (args) => {
-      Object.assign(saved, args.patch);
-      return null;
-    },
+    get_persistent_state: () => ({}),
+    update_persistent_state: () => null,
     list_server_profiles: () => [server],
     get_plugin_python_setting: () => null,
     list_pipeline_options: () => [pipeline],
@@ -1922,6 +1918,20 @@ _EXPERIMENT_BRIDGE = r"""
 }
 """
 
+# Servers holds one server alone, with this name and id, as after saving it and removing the others.
+_ONLY_SERVER = """
+async (name) => {
+  const [server] = await window.__TAURI_INTERNALS__.invoke("list_server_profiles", {});
+  const profiles = [{ ...server, id: name, profile: { ...server.profile, name } }];
+  window.dispatchEvent(
+    new CustomEvent("coperceive-test-hpc-servers-seed", { detail: { profiles } }),
+  );
+}
+"""
+_MODEL_LISTS_READ = """() => window.__experimentCalls
+  .filter((call) => call.command === "list_pipeline_options")
+  .map((call) => call.args.profileId)"""
+
 
 def test_own_model_is_registered_and_cloned_only_from_the_dialog(
     visual_browser: Browser, app_url: str
@@ -1939,10 +1949,6 @@ def test_own_model_is_registered_and_cloned_only_from_the_dialog(
         page.goto(f"{app_url}/#/connect", wait_until="networkidle")
         page.wait_for_selector(".c-sidebar", timeout=15000)
         page.evaluate(_EXPERIMENT_BRIDGE, listing)
-        page.evaluate(
-            "() => window.dispatchEvent("
-            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
-        )
         page.locator(".c-sidebar button", has_text="New experiment").first.click()
         panel = page.get_by_label("Bring your own model")
         opener = panel.get_by_role("button", name="Bring your own model…")
@@ -2017,10 +2023,6 @@ def test_registered_code_is_built_and_run_by_keyboard(
         page.goto(f"{app_url}/#/connect", wait_until="networkidle")
         page.wait_for_selector(".c-sidebar", timeout=15000)
         page.evaluate(_EXPERIMENT_BRIDGE, listing)
-        page.evaluate(
-            "() => window.dispatchEvent("
-            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
-        )
         page.locator(".c-sidebar button", has_text="New experiment").first.click()
         dataset = page.locator('select[aria-label="Dataset"]')
         dataset.wait_for(timeout=10000)
@@ -2244,10 +2246,6 @@ def test_an_experiment_file_fills_the_overrides_of_the_plan_and_starts_nothing(
         page.goto(f"{app_url}/#/connect", wait_until="networkidle")
         page.wait_for_selector(".c-sidebar", timeout=15000)
         page.evaluate(_EXPERIMENT_BRIDGE, listing)
-        page.evaluate(
-            "() => window.dispatchEvent("
-            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
-        )
         page.locator(".c-sidebar button", has_text="New experiment").first.click()
         dataset = page.locator('select[aria-label="Dataset"]')
         dataset.wait_for(timeout=10000)
@@ -2306,17 +2304,17 @@ def test_an_experiment_file_fills_the_overrides_of_the_plan_and_starts_nothing(
         context.close()
 
 
-def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
+def test_new_experiment_screen_from_a_fresh_app_to_a_confirmed_job(
     visual_browser: Browser, app_url: str
 ) -> None:
-    """New experiment in a real browser: listed only once its Settings row is turned on, the
-    chooser chain from an indexed dataset to a model of the cluster's list, one config
-    override typed and checked by keyboard only (both themes, axe), the plan's notes before
-    submit, and the shared confirmation dialog with the exact script and the focus on Cancel.
-    Esc submits nothing; the confirm button submits one job with the hash of the script on
-    screen, and Job watch follows it. Turned off on the screen, the workspace shows New
-    evaluation; turned off from another screen, the window stays there. Every desktop command
-    is answered in the page."""
+    """New experiment in a real browser, with no setting changed first: in the sidebar, with no
+    row in Settings, the HPC workspace still opening on Servers. The chooser chain from an
+    indexed dataset to a model of the cluster's list, one config override typed and checked by
+    keyboard only (both themes, axe), the plan's notes before submit, and the shared
+    confirmation dialog with the exact script and the focus on Cancel. Esc submits nothing; the
+    confirm button submits one job with the hash of the script on screen, and Job watch follows
+    it. A server that Servers puts in the chosen one's place is read once New experiment is in
+    front again, not before. Every desktop command is answered in the page."""
     fixture = Path(__file__).resolve().parent / "fixtures" / "plan_parity"
     listing = json.loads((fixture / "model_list_no_raw.json").read_text(encoding="utf-8"))
     context = visual_browser.new_context(viewport={"width": 1280, "height": 800})
@@ -2325,21 +2323,18 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         page.add_init_script(RICH_FIXTURE_INIT_SCRIPT)
         page.goto(f"{app_url}/#/connect", wait_until="networkidle")
         page.wait_for_selector(".c-sidebar", timeout=15000)
-        entry = page.locator(".c-sidebar button", has_text="New experiment")
-        assert entry.count() == 0, "not listed while the setting is off"
         page.evaluate(_EXPERIMENT_BRIDGE, listing)
         settings = page.locator("div[role=dialog][aria-label='Settings']")
-        builder = settings.locator("label.c-setting-row", has_text="Experiment builder (preview)")
         page.locator("button[aria-label^='Settings (']").click()
-        settings.wait_for(timeout=5000)
-        builder.locator("input").check()
-        entry.first.wait_for(timeout=5000)
-        calls = page.evaluate("() => window.__experimentCalls")
-        saved = [call for call in calls if call["command"] == "update_persistent_state"]
-        assert saved[-1]["args"]["patch"] == {"experiment_builder": True}, "saved, then listed"
+        settings.locator("label.c-setting-row").first.wait_for(timeout=5000)
+        assert "Experiment builder" not in settings.inner_text(), "no setting for it"
         page.locator("button[aria-label='Close settings (Esc)']").click()
         settings.wait_for(state="hidden", timeout=5000)
-        entry.first.click()
+        page.locator(".c-sidebar button", has_text="HPC Workspace").click()
+        current = page.locator(".c-sidebar button[aria-current='page']")
+        current.wait_for(timeout=5000)
+        assert current.inner_text().startswith("Servers"), "the workspace's first tab"
+        page.locator(".c-sidebar button", has_text="New experiment").click()
 
         dataset = page.locator('select[aria-label="Dataset"]')
         dataset.wait_for(timeout=10000)
@@ -2400,38 +2395,13 @@ def test_new_experiment_screen_from_the_setting_to_a_confirmed_job(
         assert submits[0]["args"]["previewHash"] == "hash-of-render-7"
         assert submits[0]["args"]["confirmed"] is True
 
-        # Turned off in Settings while the screen is open: the entry goes, and the workspace
-        # shows New evaluation in its place.
-        page.locator("button[aria-label^='Settings (']").click()
-        settings.wait_for(timeout=5000)
-        # The row reads the saved setting when it opens: on.
-        page.wait_for_function(
-            "() => [...document.querySelectorAll('label.c-setting-row')].some((row) =>"
-            " row.textContent.includes('Experiment builder (preview)')"
-            " && row.querySelector('input').checked)",
-            timeout=5000,
-        )
-        builder.locator("input").uncheck()
-        entry.first.wait_for(state="detached", timeout=5000)
-        page.locator("button[aria-label='Close settings (Esc)']").click()
-        settings.wait_for(state="hidden", timeout=5000)
-        dataset.wait_for(state="hidden", timeout=5000)
-        current = page.locator(".c-sidebar button[aria-current='page']", has_text="New evaluation")
-        current.wait_for(timeout=5000)
-
-        # Turned off while another screen is shown: the window stays on that screen.
-        builder_event = (
-            "(on) => window.dispatchEvent("
-            "new CustomEvent('coperceive-experiment-builder', { detail: on }))"
-        )
-        page.evaluate(builder_event, True)
-        entry.first.click()
-        dataset.wait_for(timeout=5000)
-        library = page.locator("button[role=tab]", has_text="Library")
-        library.click()
-        page.evaluate(builder_event, False)
-        entry.first.wait_for(state="detached", timeout=5000)
-        assert library.get_attribute("aria-selected") == "true", "still on the Library"
+        page.locator(".c-sidebar button", has_text="Servers").first.click()
+        for name in ("Cluster B", "Cluster C"):
+            page.evaluate(_ONLY_SERVER, name)
+            page.locator(f"section[aria-label='Server {name}']").wait_for(timeout=5000)
+        page.locator(".c-sidebar button", has_text="New experiment").click()
+        page.wait_for_function(f"() => ({_MODEL_LISTS_READ})().includes('Cluster C')", timeout=5000)
+        assert page.evaluate(_MODEL_LISTS_READ) == ["cluster-a", "Cluster C"]
     finally:
         context.close()
 
@@ -2456,10 +2426,6 @@ def test_new_experiment_sends_a_repair_with_the_fault_spec_and_says_it_in_the_di
         page.goto(f"{app_url}/#/connect", wait_until="networkidle")
         page.wait_for_selector(".c-sidebar", timeout=15000)
         page.evaluate(_EXPERIMENT_BRIDGE, listing)
-        page.evaluate(
-            "() => window.dispatchEvent("
-            "new CustomEvent('coperceive-experiment-builder', { detail: true }))"
-        )
         page.locator(".c-sidebar button", has_text="New experiment").first.click()
         dataset = page.locator('select[aria-label="Dataset"]')
         dataset.wait_for(timeout=10000)

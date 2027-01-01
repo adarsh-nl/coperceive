@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * A checkpoint of a training, on its way to the page that evaluates it. The Training page
- * packages it and hands it over; New experiment, or New evaluation where that page is not
- * offered, chooses the server and the model, fills in the checkpoint and says so. Nothing is
- * checked, saved or submitted by this, and the consent to unpickle a checkpoint is never
- * filled in.
+ * packages it and hands it to New experiment, whose note can hand it on to New evaluation for
+ * what New experiment does not list. The page chooses the server and the model, fills in the
+ * checkpoint and says so. Nothing is checked, saved or submitted by this, and the consent to
+ * unpickle a checkpoint is never filled in.
  */
 import { useEffect, useState } from "react";
 import type { WorkspaceTab } from "./HpcWorkspace";
-import { getPersistentState } from "./local";
 
 export interface CheckpointToEvaluate {
   profileId: string;
@@ -33,12 +32,6 @@ let waiting: { page: EvaluationPage; wanted: CheckpointToEvaluate } | null = nul
 export function showHpcSection(tab: WorkspaceTab): void {
   window.dispatchEvent(new CustomEvent("coperceive-open-evaluation"));
   window.dispatchEvent(new CustomEvent("coperceive-hpc-section", { detail: { tab } }));
-}
-
-/** New experiment, unless this version of the app has the page and keeps it switched off. */
-export async function evaluationPage(): Promise<EvaluationPage> {
-  const saved = (await getPersistentState()) as { experiment_builder?: boolean } | null;
-  return saved !== null && saved.experiment_builder !== false ? "experiment" : "evaluation";
 }
 
 /** Shows `page` with the checkpoint for it to fill in, also when it was never opened. */

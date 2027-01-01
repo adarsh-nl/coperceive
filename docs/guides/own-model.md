@@ -72,7 +72,7 @@ When the checks pass, the command writes one more file, beside the clone and not
 
 ## Register, clone and build in the app
 
-The desktop app does these steps for a server you have added, over your own SSH connection. **Bring your own model…** is under the model step of New experiment (turn it on in Settings → General → Experiment builder (preview)), and under the pipeline step of New evaluation when the chosen model can take such code (a model of the OpenCOOD plugin).
+The desktop app does these steps for a server you have added, over your own SSH connection. **Bring your own model…** is under the model step of New experiment, and under the pipeline step of New evaluation when the chosen model can take such code (a model of the OpenCOOD plugin).
 
 - **Register.** Fill in the address, the commit, the package and, if you need them, the interpreter and the setup script, then **Register**. A refused value shows its reason at its field, in the command line's own words. The app saves the values in its own state file for this server. Nothing runs.
 - **Clone…** shows the exact command with the commit, the package and the interpreter. Only **Clone** in that dialog sends it.

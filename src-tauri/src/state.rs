@@ -455,12 +455,6 @@ pub struct AppPersistentState {
     #[serde(default)]
     pub notify_job_finished: bool,
 
-    /// The experiment builder (an experiment file as a run plan, v0.2): off by default
-    /// until the builder's screen is complete; while it is off the app plans no
-    /// experiment. Changed only from the main window.
-    #[serde(default)]
-    pub experiment_builder: bool,
-
     /// Settings → Viewer → "Edit boxes": the viewer's edit mode for annotation
     /// patches (v0.2). On by default, also for a file without the key; changed
     /// only from the main window, read by the viewer.
@@ -816,9 +810,6 @@ pub fn apply_state_patch(
         if let Some(notify) = val.get("notify_job_finished").and_then(|v| v.as_bool()) {
             persistent.notify_job_finished = notify;
         }
-        if let Some(on) = val.get("experiment_builder").and_then(|v| v.as_bool()) {
-            persistent.experiment_builder = on;
-        }
         if let Some(on) = val.get("annotation_editing").and_then(|v| v.as_bool()) {
             persistent.annotation_editing = on;
         }
@@ -973,7 +964,6 @@ impl Default for AppPersistentState {
             last_cluster_profile: None,
             open_first_ready_scene: true,
             notify_job_finished: false,
-            experiment_builder: false,
             annotation_editing: true,
             fault_studio: true,
             remote_view_cache_bytes: DEFAULT_REMOTE_VIEW_CACHE_BYTES,
@@ -1876,7 +1866,6 @@ pub mod tests {
             last_cluster_profile: Some("p".into()),
             open_first_ready_scene: false,
             notify_job_finished: true,
-            experiment_builder: true,
             annotation_editing: true,
             fault_studio: true,
             remote_view_cache_bytes: 512 * 1024 * 1024,
@@ -2500,26 +2489,22 @@ pub mod tests {
         assert!(s.notify_job_finished);
     }
 
-    /// The experiment builder is off in `Default` and for a state file written before the
-    /// setting existed, and only the main window can turn it on.
+    /// The experiment builder had a preview setting while it landed in parts. A state file that
+    /// still holds its key is read like any other, whatever the value, and the key is gone
+    /// after the next save; no window can set it any more.
     #[test]
-    fn the_experiment_builder_is_off_until_the_main_window_turns_it_on() {
-        let mut s = AppPersistentState::default();
-        assert!(!s.experiment_builder, "off by default");
-        let mut json = serde_json::to_value(&s).expect("serialize");
-        json.as_object_mut()
-            .expect("an object")
-            .remove("experiment_builder");
-        let older: AppPersistentState = serde_json::from_value(json).expect("deserialize");
-        assert!(
-            !older.experiment_builder,
-            "a file without the key loads with it off"
-        );
-        let on = serde_json::json!({ "experiment_builder": true });
-        assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
-        assert!(!s.experiment_builder, "the viewer window cannot turn it on");
-        apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("full scope applies");
-        assert!(s.experiment_builder);
+    fn a_state_file_with_the_former_experiment_builder_setting_is_read_and_the_key_dropped() {
+        for value in ["true", "false", "\"later\""] {
+            let text =
+                format!("{{\"experiment_builder\": {value}, \"notify_job_finished\": true}}");
+            let mut s: AppPersistentState = serde_json::from_str(&text).expect("an older file");
+            assert!(s.notify_job_finished, "the other settings are kept");
+            let on = serde_json::json!({ "experiment_builder": true });
+            assert!(apply_state_patch(&mut s, &on, StatePatchScope::ViewerOnly).is_err());
+            apply_state_patch(&mut s, &on, StatePatchScope::Full).expect("ignored");
+            let saved = serde_json::to_value(&s).expect("serialize");
+            assert!(saved.get("experiment_builder").is_none(), "{value}");
+        }
     }
 
     /// Box editing in the viewer is on in `Default` and for a state file written before the

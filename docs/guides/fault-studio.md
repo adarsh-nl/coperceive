@@ -9,7 +9,7 @@ Two things take very different times, and the panel says which is which:
 
 ## Before you start
 
-- The panel is there by default. If you do not see it, turn on **Settings → Viewer → Fault studio** in the main window: a setting that was saved as off stays off. To set up a job from the panel, also turn on **Settings → General → Experiment builder (preview)**, which is off by default. The preview and a sweep do not need that one.
+- The panel is there by default. If you do not see it, turn on **Settings → Viewer → Fault studio** in the main window: a setting that was saved as off stays off.
 - The scene must be prepared on the cluster, in a dataset the app has indexed ([Open a dataset on a cluster](cluster.md)). Open it from the dataset view, so that the app knows its server.
 - The cluster's coperceive needs the model plugin and its checkpoint ([Run a model](run-a-model.md)).
 
