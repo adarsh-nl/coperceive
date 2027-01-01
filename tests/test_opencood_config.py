@@ -490,6 +490,10 @@ def test_float_resolution_matches_open_coods_loader(stub_torch: _StubTorch, tmp_
     upstream = _upstream_yaml_utils().load_yaml(str(path))
     assert _same(loaded, upstream)
     assert loaded["k0"] == pytest.approx(1e-3) and loaded["k10"] == pytest.approx(1e3)
+    kinds = [type(loaded[f"k{i}"]).__name__ for i in range(len(scalars))]
+    assert kinds == ["float"] * 11 + [
+        "int", "int", "str", "int", "bool", "NoneType", "str", "str", "str", "date",
+    ]  # fmt: skip
     # Why the resolver is needed, and that it is not added to yaml.SafeLoader itself.
     assert yaml.safe_load("lr: 1e-3") == {"lr": "1e-3"}
 

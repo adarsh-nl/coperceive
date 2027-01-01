@@ -26,25 +26,17 @@ import re
 import numpy as np
 import yaml
 
-# The implicit float resolver upstream registers (YAML 1.1 needs a dot; OpenCOOD's configs
-# write learning rates like 1e-3).
-_FLOAT = re.compile(
-    r"""^(?:
-     [-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+]?[0-9]+)?
-    |[-+]?(?:[0-9][0-9_]*)(?:[eE][-+]?[0-9]+)
-    |\.[0-9_]+(?:[eE][-+][0-9]+)?
-    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*
-    |[-+]?\.(?:inf|Inf|INF)
-    |\.(?:nan|NaN|NAN))$""",
-    re.X,
-)
+# Configs write learning rates as 1e-3, which PyYAML alone reads as text.
+_EXPONENT_FLOAT = re.compile(r"^[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?[eE][-+]?[0-9]+$")
 
 
 class _UpstreamLoader(yaml.Loader):
     """PyYAML's full (code-running) loader, as upstream uses it."""
 
 
-_UpstreamLoader.add_implicit_resolver("tag:yaml.org,2002:float", _FLOAT, list("-+0123456789."))
+_UpstreamLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float", _EXPONENT_FLOAT, list("-+0123456789")
+)
 
 
 def load_yaml(file, opt=None):  # noqa: ANN001, ANN201 - the real signature is untyped
