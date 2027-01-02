@@ -470,6 +470,109 @@ def preset_warning(
     }
 
 
+# ``kind`` of the compare.json warnings for two runs whose scenes were prepared differently.
+SCENE_WARNING = "scene_preparation_differs"
+_NAMED_SCENES = 5  # a warning names this many scenes and counts the rest
+
+
+def scene_preparation(metrics: Mapping[str, object]) -> dict[str, object]:
+    """What one ``metrics.json`` records of its scene: the fingerprints ``scored_on`` and
+    ``boxes_from``, without those it does not know."""
+    recorded = _dict(metrics.get("scene_preparation"))
+    return {key: value for key, value in recorded.items() if isinstance(value, dict)}
+
+
+def recorded_preparations(
+    scenes_root: Path, predictions_root: Path, run_id: str
+) -> dict[str, dict[str, object]]:
+    """:func:`scene_preparation` of every scene :func:`collect` reads."""
+    recorded: dict[str, dict[str, object]] = {}
+    for scene_dir in scene_directories(scenes_root):
+        directory = scene_output_dir(predictions_root, run_id, scene_dir.name)
+        if (directory / METRICS_FILE).is_file():
+            recorded[scene_dir.name] = scene_preparation(read_metrics(directory))
+    return recorded
+
+
+def scene_warnings(
+    a_id: str,
+    a: Mapping[str, Mapping[str, object]],
+    b_id: str,
+    b: Mapping[str, Mapping[str, object]],
+) -> list[dict[str, object]]:
+    """The warnings for two runs whose common scenes were not the same when they were scored or
+    when the boxes were computed. ``a`` and ``b`` hold :func:`scene_preparation` per scene.
+
+    ``difference`` is ``scored_on`` (the scene a run was scored on, labels included),
+    ``boxes_from`` (the sensor data the boxes were computed from) or ``unrecorded`` (only one of
+    the two runs records the one or the other). What neither records is not mentioned. Each
+    entry has the form of :func:`preset_warning`'s.
+    """
+    scored: list[str] = []
+    rescorable: list[str] = []
+    computed: list[str] = []
+    one_sided: list[str] = []
+    for scene_id in sorted(a.keys() & b.keys()):
+        left, right = a[scene_id], b[scene_id]
+        both = left.keys() & right.keys()
+        if left.keys() != right.keys():
+            one_sided.append(scene_id)
+        if "scored_on" in both and left["scored_on"] != right["scored_on"]:
+            scored.append(scene_id)
+            # eval run refuses boxes of another preparation, so it is advice only where the
+            # labels alone differ or where the boxes do not say from what they were computed.
+            boxes_known = "boxes_from" in left or "boxes_from" in right
+            if not boxes_known or _sensors(left, "scored_on") == _sensors(right, "scored_on"):
+                rescorable.append(scene_id)
+        if "boxes_from" in both and _sensors(left, "boxes_from") != _sensors(right, "boxes_from"):
+            computed.append(scene_id)
+    advice = ""
+    if rescorable:
+        which = "" if rescorable == scored else f" for {_scenes_text(rescorable)}"
+        again = f"run `coperceive eval run` again on both runs{which}"
+        advice = f". To compare like with like, {again}"
+    runs = f"warning: runs {a_id!r} and {b_id!r}"
+    found = (
+        (
+            "scored_on",
+            scored,
+            f"{runs} were scored on different preparations of {_scenes_text(scored)}; the "
+            f"differences below include the effect of that{advice}",
+        ),
+        (
+            "boxes_from",
+            computed,
+            f"{runs} computed their boxes from different preparations of "
+            f"{_scenes_text(computed)}, so the differences below are not those of the models "
+            "alone. To compare like with like, run the model of the older run again with --force "
+            "and score it again",
+        ),
+        (
+            "unrecorded",
+            one_sided,
+            f"{runs} do not both record the preparation of {_scenes_text(one_sided)} that they "
+            "were scored on or computed their boxes from, so it is not known whether it was the "
+            "same for both",
+        ),
+    )
+    return [
+        {"kind": SCENE_WARNING, "runs": [a_id, b_id], "difference": kind, "message": message}
+        for kind, scenes, message in found
+        if scenes
+    ]
+
+
+def _sensors(recorded: Mapping[str, object], key: str) -> object:
+    return _dict(recorded[key]).get("sensors")
+
+
+def _scenes_text(scenes: Sequence[str]) -> str:
+    named = ", ".join(repr(scene_id) for scene_id in scenes[:_NAMED_SCENES])
+    more = len(scenes) - _NAMED_SCENES
+    what = "scene" if len(scenes) == 1 else "scenes"
+    return f"{what} {named}" + (f" and {more} more" if more > 0 else "")
+
+
 def _presets_text(found: Sequence[tuple[str, str] | None]) -> str:
     return ", ".join(
         "no evaluation preset" if item is None else f"{item[0]} sha256 {item[1][:12]}"

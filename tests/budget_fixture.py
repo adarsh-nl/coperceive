@@ -67,10 +67,11 @@ def scene(
     shift: float = 0.0,
     points_at: tuple[float, float] = D,
     pose: SE3 | None = None,
+    intensity: float = 1.0,
 ) -> Scene:
     """``shift`` moves ego's box A; ``poses`` replaces the pose times, and an agent then has no
     box or sweep at a time without a pose; ``points_at`` moves every point; ``pose`` is the pose
-    of every agent."""
+    of every agent; ``intensity`` is that of every point."""
     identity = SE3.identity()
     times = POSES[name] if poses is None else poses
     agents = tuple(
@@ -92,7 +93,9 @@ def scene(
     )
     sensors = tuple(Sensor("top", a, Modality.LIDAR, identity) for a in times)
     clouds = tuple(
-        PointCloud(agent, "top", t, n, struct.pack(f"<{n * 4}f", *((*points_at, 0.0, 1.0) * n)))
+        PointCloud(
+            agent, "top", t, n, struct.pack(f"<{n * 4}f", *((*points_at, 0.0, intensity) * n))
+        )
         for (where, agent, t), n in POINTS.items()
         if where == name and t in times[agent]
     )

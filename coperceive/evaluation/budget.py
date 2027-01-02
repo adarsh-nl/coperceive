@@ -33,6 +33,8 @@ from coperceive.evaluation.evaluate import (
 from coperceive.evaluation.matching import IGNORED
 from coperceive.evaluation.predictions import PredictionBox, RunMeta, read_boxes, read_run_meta
 from coperceive.evaluation.report import (
+    PRESET_WARNING,
+    SCENE_WARNING,
     Row,
     aggregate,
     ap_column,
@@ -42,7 +44,9 @@ from coperceive.evaluation.report import (
     preset_warning,
     protocol_block,
     protocol_label,
+    recorded_preparations,
     recorded_presets,
+    scene_warnings,
 )
 from coperceive.model import Annotation, Scene
 from coperceive.models.transmitted import TransmittedError, read_listed_sizes
@@ -129,6 +133,7 @@ def build_budget(
     partial = {run_id: partial_note(predictions_root, evaluated[run_id]) for run_id in order}
     notes = [f"{run_id}: {text}" for run_id, text in partial.items() if text is not None]
     warnings: list[dict[str, object]] = []
+    prepared = {name: recorded_preparations(scenes_root, predictions_root, name) for name in order}
     same_config = True
     for run_id in order[1:]:
         _check_rules(metas[first], rows, metas[run_id], evaluated[run_id])
@@ -139,6 +144,7 @@ def build_budget(
         warning = preset_warning(first, rows, run_id, evaluated[run_id])
         if warning is not None:
             warnings.append(warning)
+        warnings += scene_warnings(first, prepared[first], run_id, prepared[run_id])
     scenes = _SceneTables(scenes_root)
     runs = [
         _load(predictions_root, scenes, metas[run_id], evaluated[run_id], declared.get(run_id))
@@ -720,6 +726,17 @@ def undrawn(document: Mapping[str, object]) -> list[str]:
     ]
 
 
+def warned(document: Mapping[str, object]) -> list[str]:
+    """What the caption and the figure say about ``warnings``: one sentence per kind."""
+    kinds = {item["kind"] for item in cast(list[dict[str, object]], document["warnings"])}
+    sentences = {
+        PRESET_WARNING: "The runs were not all scored under one evaluation preset.",
+        SCENE_WARNING: "Some scenes were prepared again between the runs, or it is not known "
+        "whether they were.",
+    }
+    return [text for kind, text in sentences.items() if kind in kinds]
+
+
 def _caption(document: Mapping[str, object]) -> str:
     evaluation = cast(dict[str, object], document["evaluation"])
     protocol = cast(dict[str, object], evaluation["protocol"])
@@ -736,10 +753,11 @@ def _caption(document: Mapping[str, object]) -> str:
     if not evaluation["same_config"]:
         parts.append("The runs were not all scored with the same config; see the notes.")
     first = cast(list[dict[str, object] | None], runs[0]["presets"])
-    if document["warnings"] or len(first) > 1:
-        parts.append("The runs were not all scored under one evaluation preset.")
-    elif first[0] is not None:
+    warnings = cast(list[dict[str, object]], document["warnings"])
+    one_preset = all(item["kind"] != PRESET_WARNING for item in warnings)
+    if one_preset and first[0] is not None:
         parts.append(f"Evaluation preset: {first[0]['id']}.")
+    parts += warned(document)
     faulted = [str(run["run_id"]) for run in runs if run["faulted"]]
     if faulted:
         parts.append(f"Run with a fault spec: {', '.join(faulted)}.")

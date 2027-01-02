@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -34,7 +35,7 @@ RUN_FILE = "run.json"
 BOXES_FILE = "boxes.parquet"
 QUATERNION_TOLERANCE = 1e-6
 # The key of the boxes.parquet metadata that holds what the file says beside its rows, as one
-# JSON object (§The recorded outputs).
+# JSON object (§The recorded outputs, §The recorded scene).
 RECORD_KEY = b"coperceive"
 
 BOX_SCHEMA = pa.schema(
@@ -60,6 +61,7 @@ BOX_SCHEMA = pa.schema(
 )
 
 _NULLABLE_COLUMNS = frozenset({"track_id"})
+_SHA256 = re.compile("[0-9a-f]{64}")
 
 
 class PredictionError(CoperceiveError):
@@ -328,17 +330,7 @@ def read_outputs(root: Path, run_id: str, scene_id: str) -> tuple[tuple[str, str
     ``boxes.parquet`` records them (§The recorded outputs): empty when it was asked for
     nothing, ``None`` when the file does not say."""
     path = _boxes_path(root, run_id, scene_id)
-    try:
-        metadata = pq.read_schema(path).metadata or {}
-    except Exception as error:  # pyarrow error types are not in the stubs
-        raise PredictionError(f"{path}: {error}") from error
-    if RECORD_KEY not in metadata:
-        return None
-    try:
-        loaded: object = json.loads(metadata[RECORD_KEY])
-    except ValueError as error:
-        raise PredictionError(f"{path}: the record in its metadata is not JSON: {error}") from error
-    record = _as_dict(loaded, f"{path}: the record in its metadata")
+    record = _read_record(path)
     if "outputs" not in record:
         return None
     outputs: dict[tuple[str, str], None] = {}
@@ -352,6 +344,39 @@ def read_outputs(root: Path, run_id: str, scene_id: str) -> tuple[tuple[str, str
             )
         outputs[(str(pair[0]), str(pair[1]))] = None
     return tuple(outputs)
+
+
+def read_recorded_scene(root: Path, run_id: str, scene_id: str) -> dict[str, str] | None:
+    """The fingerprint (:func:`~coperceive.scene_fingerprint.scene_fingerprint`) of the scene
+    these boxes were computed from, as ``boxes.parquet`` records it (§The recorded scene);
+    ``None`` when the file does not say."""
+    path = _boxes_path(root, run_id, scene_id)
+    record = _read_record(path)
+    if "scene" not in record:
+        return None
+    scene = _as_dict(record["scene"], f"{path}: the scene in its metadata")
+    found: dict[str, str] = {}
+    for key in ("sensors", "labels"):
+        digest = scene.get(key)
+        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+            raise PredictionError(f"{path}: the scene its metadata records has no {key} SHA-256")
+        found[key] = digest
+    return found
+
+
+def _read_record(path: Path) -> dict[str, object]:
+    """The object under ``RECORD_KEY`` in the file's metadata; empty without the key."""
+    try:
+        metadata = pq.read_schema(path).metadata or {}
+    except Exception as error:  # pyarrow error types are not in the stubs
+        raise PredictionError(f"{path}: {error}") from error
+    if RECORD_KEY not in metadata:
+        return {}
+    try:
+        loaded: object = json.loads(metadata[RECORD_KEY])
+    except ValueError as error:
+        raise PredictionError(f"{path}: the record in its metadata is not JSON: {error}") from error
+    return _as_dict(loaded, f"{path}: the record in its metadata")
 
 
 class SceneBoxes:
@@ -408,6 +433,7 @@ def write_run(
     force: bool = False,
     scene_ids: Iterable[str] = (),
     outputs: Mapping[str, Iterable[tuple[str, str]]] | None = None,
+    scenes: Mapping[str, Mapping[str, str]] | None = None,
 ) -> tuple[str, ...]:
     """Write ``run.json`` and one ``boxes.parquet`` per scene; return the scene ids.
 
@@ -425,6 +451,8 @@ def write_run(
     ``outputs`` holds, per scene id, the ``(agent_id, source)`` outputs the model was
     asked for there, with or without a row; the scene's file records them (§The
     recorded outputs). A scene named here is covered too. One left out gets no record.
+    ``scenes`` holds, per scene id, the fingerprint of the scene the boxes were computed from,
+    for a caller that knows it (§The recorded scene); it does not add a scene to the run.
     The returned ids are the scenes with rows in order of first row, then the
     other ``scene_ids`` and those of ``outputs`` in the order given.
     """
@@ -469,16 +497,26 @@ def write_run(
     for scene_id, target in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         schema = BOX_SCHEMA
-        if scene_id in records:
-            schema = schema.with_metadata(_record(records[scene_id]))
+        record = _record(records.get(scene_id), (scenes or {}).get(scene_id))
+        if record:
+            schema = schema.with_metadata(record)
         table = pa.Table.from_pylist(by_scene[scene_id], schema=schema)
         pq.write_table(table, target)
     return tuple(targets)
 
 
-def _record(outputs: Iterable[tuple[str, str]]) -> dict[bytes, bytes]:
-    """The file metadata that records ``outputs``, each once and in the order given."""
-    body = {"outputs": [list(output) for output in dict.fromkeys(outputs)]}
+def _record(
+    outputs: Iterable[tuple[str, str]] | None, scene: Mapping[str, str] | None
+) -> dict[bytes, bytes]:
+    """The file metadata that records ``outputs``, each once and in the order given, and the
+    fingerprint of ``scene``. Empty when neither is known."""
+    body: dict[str, object] = {}
+    if outputs is not None:
+        body["outputs"] = [list(output) for output in dict.fromkeys(outputs)]
+    if scene is not None:
+        body["scene"] = dict(scene)
+    if not body:
+        return {}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {RECORD_KEY: text.encode("utf-8")}
 

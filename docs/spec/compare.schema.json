@@ -109,19 +109,25 @@
       }
     },
     "warning": {
-      "description": "Two runs that differ in evaluation preset. difference: id (two presets), sha256 (one id under two hashes), missing (only one run records a preset), mixed (a run whose scenes record different presets).",
+      "description": "Two runs that differ in evaluation preset (kind evaluation_preset_differs), or in the preparation of a scene both scored (kind scene_preparation_differs). difference of the first kind: id (two presets), sha256 (one id under two hashes), missing (only one run records a preset), mixed (a run whose scenes record different presets). Of the second kind: scored_on (scored on different preparations), boxes_from (boxes computed from different preparations), unrecorded (only one run records one of the two).",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "runs", "difference", "message"],
       "properties": {
-        "kind": {"type": "string", "const": "evaluation_preset_differs"},
+        "kind": {
+          "type": "string",
+          "enum": ["evaluation_preset_differs", "scene_preparation_differs"]
+        },
         "runs": {
           "type": "array",
           "minItems": 2,
           "maxItems": 2,
           "items": {"type": "string", "minLength": 1}
         },
-        "difference": {"type": "string", "enum": ["id", "sha256", "missing", "mixed"]},
+        "difference": {
+          "type": "string",
+          "enum": ["id", "sha256", "missing", "mixed", "scored_on", "boxes_from", "unrecorded"]
+        },
         "message": {"type": "string", "minLength": 1}
       }
     },

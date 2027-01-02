@@ -48,6 +48,7 @@ from coperceive.evaluation.requirements import (
     check_requirements,
     refuse_contradictions,
 )
+from coperceive.scene_fingerprint import Fingerprint, scene_fingerprint
 
 EVALUATION_FILE = "evaluation.json"
 RECORD_FORMAT = "coperceive-evaluation"
@@ -174,6 +175,7 @@ def score_run(
     command: str,
     preset: str | None = None,
     strict_requirements: bool = False,
+    fingerprint: Fingerprint = scene_fingerprint,
 ) -> Scoring:
     """Evaluate ``run_id`` and write its ``evaluation.json``.
 
@@ -185,6 +187,7 @@ def score_run(
     directory exists, then raised unchanged. The record of a strict refusal keeps the
     requirement results, so the report the user asked strictness for is not lost; its
     ``preset`` stays ``null`` like every failed record's, since nothing was scored under it.
+    ``fingerprint`` is that of :func:`~coperceive.evaluation.evaluate.evaluate_run`.
     """
     check_run_id(run_id)
     requirements: tuple[RequirementResult, ...] = ()
@@ -205,6 +208,7 @@ def score_run(
             created_utc=created_utc,
             preset=None if chosen is None else chosen.reference,
             record_preset=True,
+            fingerprint=fingerprint,
         )
     except Exception as exc:
         _write_record(

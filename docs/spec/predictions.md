@@ -103,6 +103,29 @@ It is in this file and not in `run.json` because it belongs to one scene and has
 
 Only the source the run asked for is recorded. A model may return boxes of its other sources as well; those are evaluated where they have a row, and are not counted as missed in a scene where they have none.
 
+### The recorded scene
+
+Boxes belong to the scene the model saw. `coperceive model run` therefore records that scene in the same metadata object, under the key `scene`, as two SHA-256 digests of 64 lowercase hex characters:
+
+```json
+{"outputs":[["cav-1","fused"]],"scene":{"labels":"<sha256>","sensors":"<sha256>"}}
+```
+
+Either key may be there without the other. `predictions import` writes no `scene`, because it cannot know what the other tool read; a file without it does not say which scene its boxes were computed from. A `scene` of another form is an error. The digests are computed from the content of the prepared scene:
+
+- **`labels`**: the rows of `annotations.parquet`, then those of `objects.parquet`.
+- **`sensors`**: everything else a model is given: `manifest.json`, the rows of `poses.parquet`, `images.parquet` and `point_index.parquet`, then the bytes of `points.bin`.
+
+Each part is a sequence of lines, each a JSON value in ASCII with sorted keys, no spaces and a line feed. The manifest is one line. A table is the line `[<file name>, <number of rows>]` and one line per row in file order: the list of the values of the [format 1](format.md) columns in schema order, with a float written as its exact hexadecimal text (Python's `float.hex`). The points are the line `["points.bin", <number of bytes>]` and then the bytes themselves; the number is `null` when the file is missing although the index lists sweeps. A scene without sweeps has the same digest with an empty `points.bin`, without the file, and without `point_index.parquet`.
+
+The folder's name and place, file times, `COMPLETE.json` and the encoding of the Parquet files do not count, so a copy of the scene has the same digests. An image file is not read: the scene only names it, so a change inside an image is not seen.
+
+What uses it:
+
+- `model run` refuses to keep a finished scene whose `sensors` changed since, or whose file records no scene, and takes a scene from its cache only when both digests are the same ([model plugins, Cache](model-plugin.md#cache)).
+- `eval run` refuses to score boxes on a scene with other `sensors`. When only `labels` differ it scores them on the labels the scene has now and prints a `warning` line. Boxes that record no scene are scored without one. In an opened result bundle the scene is an excerpt of the one the model saw, so there `eval run` scores the boxes and prints a `warning` line instead.
+- `eval compare`, `eval budget` and the other comparisons of runs warn when a scene was not the same for both ([Evaluate](../eval.md#comparing-runs-of-a-scene-that-was-prepared-again)).
+
 ### Import
 
 `coperceive predictions import <file> --run <run_id> --root <scenes> [--scene <scene_id>] [--predictions <root>] [--model TEXT] --score-note TEXT [--categories a,b] [--source-note NAME=TEXT ...]`
@@ -302,6 +325,8 @@ The spec columns above `status_at_<i>` come first and are the same for every con
 Threshold keys are the shortest `repr` of the float (`"0.5"`, `"2.0"`). Numbers are plain JSON numbers; absent values are `null`, never `NaN`.
 
 `coperceive eval run` and `coperceive model run --evaluate` also write an optional top-level `preset` beside `config`: the same `{"id", "sha256"}` object as in `evaluation.json`, or `null` when no evaluation preset was named. It is never inside `config`, so two scenes with equal configs still pool and a stored config still decides the protocol label. A file without the key (written before v0.2, or by a library call to `evaluate_run` that did not ask for it) records no evaluation preset. `eval report` prints `evaluation preset: <id> (sha256 <hash>)` after the `protocol:` line when every evaluated scene records the same preset, and `evaluation preset: mixed (...)` when they differ.
+
+`eval run` also writes `scene_preparation`, with the digests of [the recorded scene](#the-recorded-scene): `{"scored_on": {"sensors", "labels"}, "boxes_from": {"sensors", "labels"} or null}`. `scored_on` is the scene as it was when it was scored; `boxes_from` is the scene the boxes were computed from, `null` when `boxes.parquet` does not record it. A file written before v0.2 has no such key.
 
 `coperceive eval report <run_id>` prints, for a scenes root, a `protocol:` line (`docs/eval-spec.md` A.12), then a main table with one row per scene and output (`scene`, `agent`, `source`, `gt`, `predictions`, `tp`, `fp`, `miss`, `precision`, `recall`, then per threshold `mAP@<t> (BEV) all` — the pooled mean over every class with ground truth — and `mAP@<t> (BEV) model` — the pooled mean over `run.json` `categories` — then `recovered`, `lost_by_fusion`), one `all` row per output pooling its scenes, and an `all` row over everything; then, after a blank line, a per-class table (`agent`, `source`, `class`, `AP@<t> (BEV)` per threshold) with the pooled AP per class per output and for `all`. The pooled values are §Metrics "Pooled AP". `coperceive eval compare <a> <b>` prints the same tables with `b − a` deltas over the rows both runs share, `n/a` where a row is missing on one side, and a footer `rows: N shared, N only in <a>, N only in <b>`.
 

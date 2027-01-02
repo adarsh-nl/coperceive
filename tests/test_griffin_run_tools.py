@@ -44,11 +44,13 @@ def test_filter_keeps_the_record_of_the_output_it_cuts(tmp_path: Path) -> None:
     fused, single = ("vehicle", "fused"), ("vehicle", "single")
     asked = {"coop": (single, fused), "other": (single,), "quiet": (single, fused)}
     meta, rows = read_run_meta(root, run), read_boxes(root, run, "coop")
-    write_run(root, run, meta, rows, force=True, outputs=asked)
+    prepared = {"sensors": "1" * 64, "labels": "2" * 64}
+    write_run(root, run, meta, rows, force=True, outputs=asked, scenes={"coop": prepared})
     scenes, _ = filter_run(root, run, *fused, tmp_path / "ref", "ref")
     assert scenes == 2
-    for scene_id in ("coop", "quiet"):
-        assert get_record(tmp_path / "ref", "ref", scene_id) == {"outputs": [["vehicle", "fused"]]}
+    outputs = {"outputs": [["vehicle", "fused"]]}
+    assert get_record(tmp_path / "ref", "ref", "coop") == {**outputs, "scene": prepared}
+    assert get_record(tmp_path / "ref", "ref", "quiet") == outputs
     assert read_boxes(tmp_path / "ref", "ref", "quiet") == ()
     assert not (tmp_path / "ref" / "ref" / "other").exists()
 

@@ -658,6 +658,22 @@ def test_runs_that_do_not_record_their_agents_get_one_note(
     assert planned not in render_plan(plan_runs(hand, predictions, "clean", manifest_file=FAKE))
 
 
+def test_a_run_scored_on_another_preparation_of_the_scene_is_named(
+    hand: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scene = _scene()
+    first, *others = scene.annotations
+    write_scene(replace(scene, annotations=(replace(first, visibility=1.0), *others)), hand / SCENE)
+    main(["eval", "run", RUNS[1], "--root", str(hand)])
+    capsys.readouterr()
+    report = ["eval", "contribution", "report", "clean", *RUNS, "--root", str(hand)]
+    main([*report, "--manifest", str(FAKE), "--json", "-"])
+    said = capsys.readouterr().err.splitlines()
+    warnings = [line for line in said if line.startswith("warning:")]
+    assert len(warnings) == 1  # the other run was scored on the scene of the clean run
+    assert f"runs 'clean' and {RUNS[1]!r} were scored on different preparations" in warnings[0]
+
+
 def test_bad_arguments_are_refused(hand: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(ContributionError, match="--moved-m is -1.0"):
         _report(hand, moved_m=-1.0)

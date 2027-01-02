@@ -91,9 +91,11 @@ from coperceive.evaluation.report import (
     protocol_block,
     protocol_label,
     protocol_of,
+    recorded_preparations,
     render_compare,
     render_report,
     run_presets_json,
+    scene_warnings,
 )
 from coperceive.evaluation.requirements import (
     STRICT_FLAG,
@@ -758,8 +760,9 @@ def contribution_report_command(args: argparse.Namespace) -> None:
 def _contribution_report(args: argparse.Namespace) -> None:
     predictions, clean_run = _existing_predictions_root(args), str(args.run_id)
     runs = [str(run) for run in cast(list[object], args.runs)]
+    root = _scenes_root(args)
     document = agent_contribution.contribution_report(
-        _scenes_root(args),
+        root,
         predictions,
         clean_run,
         runs,
@@ -768,6 +771,11 @@ def _contribution_report(args: argparse.Namespace) -> None:
     )
     for note in agent_contribution.unrecorded_agents(predictions, [clean_run, *runs]):
         print(f"note (not in run.json): {note}", file=sys.stderr)
+    clean = recorded_preparations(root, predictions, clean_run)
+    for run in runs:
+        prepared = recorded_preparations(root, predictions, run)
+        for warning in scene_warnings(clean_run, clean, run, prepared):
+            print(warning["message"], file=sys.stderr)
     if args.csv:
         Path(args.csv).write_text(agent_contribution.csv_text(document), encoding="utf-8")
         print(f"wrote {args.csv}", file=sys.stderr)
@@ -916,6 +924,12 @@ def _compare(args: argparse.Namespace) -> None:
         # under another evaluation preset (id or hash), or only one of them under a preset.
         warning = preset_warning(loaded[0][0], loaded[0][1], run_id, rows)
         if warning is not None:
+            warnings.append(warning)
+            print(warning["message"])
+    # Two runs of one scene are comparable only while it is the same scene.
+    prepared = {name: recorded_preparations(root, predictions, name) for name in run_ids}
+    for run_id in run_ids[1:]:
+        for warning in scene_warnings(first_id, prepared[first_id], run_id, prepared[run_id]):
             warnings.append(warning)
             print(warning["message"])
     if len(loaded) == 2:
@@ -1073,7 +1087,7 @@ def _check_comparable(
 
     Runs it does not refuse get a note for another config and the preset warning of
     `eval compare` (another id or hash, a preset on one run only, or a run whose scenes do
-    not all record the same one).
+    not all record the same one), and its warnings for scenes that were prepared again.
     """
     other = _evaluated_rows(root, predictions, reference)
     if _thresholds(other) != _thresholds(rows):
@@ -1094,6 +1108,10 @@ def _check_comparable(
     # The warning of `eval compare`, from the same function: one rule and one wording.
     warning = preset_warning(run_id, rows, reference, other)
     if warning is not None:
+        say(str(warning["message"]))
+    here = recorded_preparations(root, predictions, run_id)
+    there = recorded_preparations(root, predictions, reference)
+    for warning in scene_warnings(run_id, here, reference, there):
         say(str(warning["message"]))
 
 

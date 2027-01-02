@@ -32,6 +32,7 @@ from coperceive.evaluation.predictions import (
     PredictionError,
     RunMeta,
     check_run_id,
+    read_recorded_scene,
     read_run_meta,
     validate_boxes,
     write_run,
@@ -91,6 +92,7 @@ from coperceive.robustness.repair import (
     repair_document,
 )
 from coperceive.robustness.spec import PerturbationSpec
+from coperceive.scene_fingerprint import Fingerprint, fingerprint_once
 from coperceive.store import read_scene
 from coperceive.viewdata import pose_times, scene_directories
 
@@ -176,6 +178,9 @@ class BatchReport:
     # Scenes of a repaired run answered from the cache without the diagnostics of this
     # repair (``perturbed/<scene>/repair.json`` is then absent, never another run's).
     repair_missing: tuple[str, ...] = ()
+    # Scenes that were computed again although the cache has boxes for them: those belong to
+    # another preparation of the scene, or do not say to which.
+    cache_outdated: tuple[str, ...] = ()
     # One line about feature capture, only for a run that asked for it.
     features: str | None = None
     # One line about missing fusion weights, only when this invocation stored maps without them.
@@ -200,6 +205,9 @@ class BatchReport:
 class SceneCacheLike(Protocol):
     """What batch mode asks of a cache (``coperceive.models.cache.SceneCache``)."""
 
+    @property
+    def outdated(self) -> Collection[str]: ...
+
     def lookup(
         self,
         scene: Scene,
@@ -207,6 +215,7 @@ class SceneCacheLike(Protocol):
         environment: Mapping[str, str],
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
     ) -> tuple[TimedResult, ...] | None: ...
 
     def store(
@@ -216,6 +225,7 @@ class SceneCacheLike(Protocol):
         environment: Mapping[str, str],
         manifest_sha256: str,
         options: Mapping[str, object],
+        fingerprint: Mapping[str, str],
         inputs: Sequence[InputFile],
         results: Sequence[TimedResult],
         artifacts: Path | None,
@@ -662,6 +672,58 @@ def _check_stored_settings(
     return marked
 
 
+def _other_preparation(
+    run_dir: Path, scenes: Mapping[str, Path], fingerprint: Fingerprint
+) -> tuple[list[str], list[str]]:
+    """Of ``scenes`` (scene id -> folder), the finished ones of the run whose boxes were computed
+    from another ``sensors`` digest than the scene has now, and those whose file does not say
+    from what. Other labels alone refuse no run: no plugin is sent them, and ``eval run`` says so
+    when it scores the boxes."""
+    changed: list[str] = []
+    unknown: list[str] = []
+    for scene_id, scene_dir in scenes.items():
+        if not (run_dir / scene_id / BOXES_FILE).is_file():
+            continue
+        recorded = read_recorded_scene(run_dir.parent, run_dir.name, scene_id)
+        if recorded is None:
+            unknown.append(scene_id)
+        elif recorded["sensors"] != fingerprint(scene_dir)["sensors"]:
+            changed.append(scene_id)
+    return changed, unknown
+
+
+def check_stored_scenes(
+    run_dir: Path,
+    scenes: Mapping[str, Path],
+    fingerprint: Fingerprint,
+    way_out: str | None = None,
+    *,
+    unrecorded_ok: bool = False,
+) -> None:
+    """Refuses to keep the boxes of a finished scene that was prepared again after them: they
+    would stand for a scene that the model never saw. ``unrecorded_ok`` is for a command that
+    only scores: like ``eval run``, it takes boxes that do not say."""
+    changed, unknown = _other_preparation(run_dir, scenes, fingerprint)
+    said: list[str] = []
+    if changed:
+        said.append(
+            f"run {run_dir.name!r} has finished scenes that were prepared again with other "
+            "sensor data, poses, calibration or manifest entries after this run computed them: "
+            f"{', '.join(changed)}."
+        )
+    if unknown and not unrecorded_ok:
+        said.append(
+            f"run {run_dir.name!r} has finished scenes whose boxes do not record the scene they "
+            "were computed from (an earlier coperceive or another tool wrote them), so it is "
+            f"not known whether the scene was prepared again since: {', '.join(unknown)}."
+        )
+    if said:
+        way_out = way_out or (
+            "Use --force to compute these scenes again, or choose another --run-id"
+        )
+        raise BatchError(f"{' '.join(said)} {way_out}")
+
+
 def _check_job_fault_file(run_dir: Path, options: RunOptions) -> None:
     """A run without faults takes an earlier fault spec out of its folder; a job cannot, and
     readers would take that spec for the job's, whose run.json names none."""
@@ -676,10 +738,11 @@ def _check_job_fault_file(run_dir: Path, options: RunOptions) -> None:
 
 
 def check_job_run(
-    out_root: Path, run_id: str, spec: ModelSpec, options: RunOptions
+    scenes_root: Path, out_root: Path, run_id: str, spec: ModelSpec, options: RunOptions
 ) -> tuple[str, ...]:
     """The checks of a run id that has finished scenes, for a Slurm job before its script is
-    written: the agents, the source, the repair, the model, its options and the fault spec.
+    written: the agents, the source, the repair, the model, its options, the fault spec, and
+    for the scenes the job runs whether they were prepared again since.
     Returns which of ``agents`` and ``source`` the folder does not record; the caller warns.
 
     The job runs in an empty scratch folder and copies its run.json over the one here, so it
@@ -706,6 +769,10 @@ def check_job_run(
     resolve_checkpoint_option(spec, effective)
     _check_stored_settings(stored, spec, effective, repair, planned, finished, run_dir, way_out)
     _check_job_fault_file(run_dir, options)
+    directories = {path.name: path for path in scene_directories(scenes_root)}
+    wanted = directories if options.scene_ids is None else dict.fromkeys(options.scene_ids)
+    staged = {name: directories[name] for name in wanted if name in directories}
+    check_stored_scenes(run_dir, staged, fingerprint_once(), way_out)
     known = {"agents": same_agents, "source": same_source}
     return tuple(key for key, same in known.items() if not same)
 
@@ -943,8 +1010,13 @@ def run_batch(
     created_utc: str,
     cache: SceneCacheLike | None = None,
     parent_env: Mapping[str, str] | None = None,
+    fingerprint: Fingerprint | None = None,
+    unrecorded_ok: bool = False,
 ) -> BatchReport:
-    """Run ``manifest``'s model over the scenes and write ``<out_root>/<run_id>``."""
+    """Run ``manifest``'s model over the scenes and write ``<out_root>/<run_id>``.
+
+    ``fingerprint`` is :func:`~coperceive.scene_fingerprint.fingerprint_once` of a caller that
+    runs the same scenes more than once; ``unrecorded_ok`` as in :func:`check_stored_scenes`."""
     env: dict[str, str] = dict(os.environ if parent_env is None else parent_env)
     check_run_id(run_id)
     check_agent_list(options)
@@ -1020,6 +1092,10 @@ def run_batch(
     for scene_id in selected:
         if scene_id not in directories:
             raise BatchError(f"no scene directory {scene_id!r} under {scenes_root}")
+    chosen = {scene_id: directories[scene_id] for scene_id in selected}
+    fingerprint = fingerprint or fingerprint_once()
+    if not options.force:
+        check_stored_scenes(out_root / run_id, chosen, fingerprint, unrecorded_ok=unrecorded_ok)
 
     _check_fault_agents(directories, selected, spec, options, out_root / run_id, effective)
     if options.perturbation is not None:
@@ -1034,6 +1110,7 @@ def run_batch(
     skipped: list[str] = []
     failed: list[str] = []
     repair_missing: list[str] = []
+    cache_outdated: list[str] = []
     outcomes: list[SceneOutcome] = []
     counters = {"frames": 0, "hits": 0, "boxes": 0}
     reported: dict[str, float] = {}  # the child's own timings (conversion_s, inference_s, ...)
@@ -1117,7 +1194,9 @@ def run_batch(
             manifest, spec, run_id=run_id, created_utc=created_utc, provenance=provenance
         )
 
-    def lookup(scene: Scene, agent_ids: Sequence[str]) -> tuple[TimedResult, ...] | None:
+    def lookup(
+        scene: Scene, agent_ids: Sequence[str], prepared: Mapping[str, str]
+    ) -> tuple[TimedResult, ...] | None:
         if cache is None or not options.cache or "checkpoint_md5" not in environment:
             return None
         if options.capture_features:
@@ -1129,10 +1208,15 @@ def run_batch(
             options=_cache_options(
                 effective, agent_ids, options.perturbation, repair, cached_source
             ),
+            fingerprint=prepared,
         )
 
     def write_scene_run(
-        scene: Scene, agent_ids: Sequence[str], meta: RunMeta, rows: Sequence[PredictionBox]
+        scene: Scene,
+        agent_ids: Sequence[str],
+        prepared: Mapping[str, str],
+        meta: RunMeta,
+        rows: Sequence[PredictionBox],
     ) -> None:
         asked = asked_outputs(scene, spec, agent_ids, source, effective, rows)
         write_run(
@@ -1143,6 +1227,7 @@ def run_batch(
             force=options.force,
             scene_ids=(scene.scene_id,),
             outputs=None if asked is None else {scene.scene_id: asked},
+            scenes={scene.scene_id: prepared},
         )
 
     try:
@@ -1158,6 +1243,7 @@ def run_batch(
             else:
                 discard_scene(out_root / run_id, scene_id)
             transmitted.forget(scene_id)
+            prepared = fingerprint(directories[scene_id])
             scene = read_scene(directories[scene_id])
             agent_ids = select_agents(scene, spec, options.agent_ids)
             ego: str | None = None
@@ -1170,7 +1256,7 @@ def run_batch(
                     out_root / run_id / "perturbed" / scene_id,
                     ego_agent_id=ego,
                 )
-            hit = lookup(scene, agent_ids)
+            hit = lookup(scene, agent_ids, prepared)
             if hit is None and child is None:
                 if spec.depends_on and not dependencies:
                     dependencies.update(
@@ -1182,6 +1268,8 @@ def run_batch(
                             run_id,
                             options,
                             work_dir,
+                            chosen,
+                            fingerprint,
                             created_utc=created_utc,
                             parent_env=env,
                         )
@@ -1209,9 +1297,11 @@ def run_batch(
                 )
                 if checkpoint is None or checkpoint.md5 != restored_md5:
                     noise = {}  # what the stored run recorded is not this checkpoint's
-                hit = lookup(scene, agent_ids)
+                hit = lookup(scene, agent_ids, prepared)
             if hit is not None and cache is not None:
                 cached_code.append(cache.code_of(scene, environment))
+            if hit is None and cache is not None and scene_id in cache.outdated:
+                cache_outdated.append(scene_id)
             meta = meta_now("complete", None)
             # Beside frames.json; only ever this run's repair (_kept_repair, _write_repair).
             repair_path = out_root / run_id / "perturbed" / scene_id / REPAIR_FILE
@@ -1220,7 +1310,7 @@ def run_batch(
                 validate_boxes(scene, meta, rows)
                 if transmitted.put(scene_sizes(scene_id, hit, agent_ids)):
                     meta = meta_now("complete", None)
-                write_scene_run(scene, agent_ids, meta, rows)
+                write_scene_run(scene, agent_ids, prepared, meta, rows)
                 # A scene without selected agents has no frames, so never a repair.json.
                 kept = _kept_repair(repair_path, scene.scene_id, repair, same_agents=same_agents)
                 if not kept and agent_ids:
@@ -1286,7 +1376,7 @@ def run_batch(
             # A finished scene gets a boxes.parquet even when the model found nothing in it,
             # and the file records whose output that is, so its ground truth counts
             # (docs/eval-spec.md A.0).
-            write_scene_run(scene, agent_ids, meta, run.rows)
+            write_scene_run(scene, agent_ids, prepared, meta, run.rows)
             if repair is not None and agent_ids:
                 _write_repair(repair_path, scene, ego, agent_ids, repair)
             if cache is not None and options.cache:
@@ -1297,6 +1387,7 @@ def run_batch(
                     options=_cache_options(
                         effective, agent_ids, options.perturbation, repair, cached_source
                     ),
+                    fingerprint=prepared,
                     inputs=tuple(run.inputs.values()),
                     results=tuple(run.results),
                     artifacts=_artifact_dir(work_dir, spec),
@@ -1333,6 +1424,7 @@ def run_batch(
         reason=reason,
         scenes=tuple(outcomes),
         repair_missing=tuple(repair_missing),
+        cache_outdated=tuple(cache_outdated),
         features=(
             describe(
                 block,
@@ -1375,6 +1467,8 @@ def _resolve_dependencies(
     run_id: str,
     options: RunOptions,
     work_dir: Path,
+    scenes: Mapping[str, Path],
+    fingerprint: Fingerprint,
     *,
     created_utc: str,
     parent_env: Mapping[str, str],
@@ -1385,8 +1479,11 @@ def _resolve_dependencies(
     artefact is what a run of the dependency model writes under ``<work_dir>/artifacts/``,
     and without it the dependency model runs first (``--no-auto-dependencies`` makes that an
     error). The dependency is its own run, ``<run_id>-<model>``, with its own boxes and
-    provenance, in the same work directory. The path reaches the child only through
-    ``configure.artifacts`` (Adarsh, 2026-10-19)."""
+    provenance, in the same work directory. An artefact found there is used only when that run
+    computed every one of ``scenes`` as it is now: otherwise the dependency model runs first
+    here too (without ``--force`` it refuses a finished scene that changed). What ``--artifacts``
+    names is not checked. The path reaches the child only through ``configure.artifacts``
+    (Adarsh, 2026-10-19)."""
     found: dict[str, dict[str, str]] = {}
     ran: set[str] = set()
     for dep in spec.depends_on:
@@ -1397,6 +1494,35 @@ def _resolve_dependencies(
                 raise BatchError(f"--artifacts {options.artifacts_dir}: no {missing}")
         else:
             path = work_dir / "artifacts" / dep.model / dep.artifact
+            if path.exists() and dep.model not in ran:
+                earlier = out_root / f"{run_id}-{dep.model}"
+                absent = [name for name in scenes if not (earlier / name / BOXES_FILE).is_file()]
+                changed, unknown = _other_preparation(earlier, scenes, fingerprint)
+                other = [*absent, *changed, *unknown]
+                if other and not options.auto_dependencies:
+                    raise BatchError(
+                        f"model {spec.key} needs {dep.model}/{dep.artifact}, and run "
+                        f"{earlier.name!r} does not show that the one in {work_dir} was computed "
+                        f"from these scenes as they are now: {', '.join(other)}. Run {dep.model} "
+                        f"again with --run-id {earlier.name}, --work {work_dir} and --force, or "
+                        "drop --no-auto-dependencies. To use it unchecked, pass --artifacts "
+                        f"{work_dir / 'artifacts'}"
+                    )
+                if other:
+                    _run_dependency(
+                        manifest,
+                        dep.model,
+                        scenes_root,
+                        out_root,
+                        run_id,
+                        options,
+                        work_dir,
+                        fingerprint=fingerprint,
+                        created_utc=created_utc,
+                        parent_env=parent_env,
+                        fresh=options.force,
+                    )
+                    ran.add(dep.model)
             if not path.exists():
                 if not options.auto_dependencies:
                     needed = f"{dep.model}/{dep.artifact}"
@@ -1413,6 +1539,7 @@ def _resolve_dependencies(
                         run_id,
                         options,
                         work_dir,
+                        fingerprint=fingerprint,
                         created_utc=created_utc,
                         parent_env=parent_env,
                         fresh=False,
@@ -1428,6 +1555,7 @@ def _resolve_dependencies(
                         run_id,
                         options,
                         work_dir,
+                        fingerprint=fingerprint,
                         created_utc=created_utc,
                         parent_env=parent_env,
                         fresh=True,
@@ -1449,6 +1577,7 @@ def _run_dependency(
     options: RunOptions,
     work_dir: Path,
     *,
+    fingerprint: Fingerprint,
     created_utc: str,
     parent_env: Mapping[str, str],
     fresh: bool,
@@ -1482,6 +1611,7 @@ def _run_dependency(
         dep_options,
         created_utc=created_utc,
         parent_env=parent_env,
+        fingerprint=fingerprint,
     )
     if report.status != "complete":
         raise BatchError(f"dependency {model} {report.status}: {report.reason}")
@@ -1848,6 +1978,7 @@ __all__ = [
     "asked_outputs",
     "check_agent_list",
     "check_job_run",
+    "check_stored_scenes",
     "provenance_json",
     "require_checkpoint",
     "resolve_checkpoint_option",

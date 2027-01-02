@@ -472,6 +472,26 @@ def test_rules_of_eval_compare(root: Path, tmp_path: Path) -> None:
     validate_schema(json.loads(document_text(document)), SCHEMA)
 
 
+def test_a_scene_prepared_again_between_two_scorings_is_a_warning(root: Path) -> None:
+    """Other intensities move no box, so the samples and the ground truth are the same."""
+    write_scenes(root, ("one",), intensity=0.5)
+    evaluate(root, "mid-8")
+    document = _build(root, ["mid-8", "mid-2"])
+    (warning,) = document["warnings"]
+    assert (warning["kind"], warning["difference"]) == ("scene_preparation_differs", "scored_on")
+    assert warning["runs"] == ["mid-2", "mid-8"]
+    said = "were scored on different preparations of scene 'one'"
+    assert said in warning["message"] and said in markdown_text(document)
+    plot = budget_plot(document)
+    assert plot is not None
+    for text in (document["caption"], latex_text(document), plot.note):
+        assert "Some scenes were prepared again between the runs" in text
+        assert "evaluation preset" not in text
+    validate_schema(json.loads(document_text(document)), SCHEMA)
+    evaluate(root, "mid-2")
+    assert _build(root, ["mid-8", "mid-2"])["warnings"] == []
+
+
 def test_one_threshold_of_two_criteria(root: Path, tmp_path: Path) -> None:
     config = tmp_path / "config.yaml"
     for run_id, criterion in (("mid-8", "centre"), ("mid-2", "iou_bev")):

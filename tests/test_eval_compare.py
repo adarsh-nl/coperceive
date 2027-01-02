@@ -654,7 +654,8 @@ def test_the_compare_schema_keeps_old_documents_valid_and_closes_the_new_objects
         {"run": "a", "presets": [reference]},
         {"run": "b", "presets": [None, reference]},
     ]
-    document["warnings"] = [{**warning, "message": "warning: ..."}]
+    other = {"kind": "scene_preparation_differs", "runs": ["a", "b"], "difference": "boxes_from"}
+    document["warnings"] = [{**entry, "message": "warning: ..."} for entry in (warning, other)]
     validate_schema(document, SCHEMA)
     refused: tuple[dict[str, object], ...] = (
         {"run_presets": [{"run": "a"}]},

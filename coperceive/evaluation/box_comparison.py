@@ -48,6 +48,8 @@ from coperceive.evaluation.report import (
     preset_warning,
     protocol_block,
     protocol_label,
+    scene_preparation,
+    scene_warnings,
 )
 
 BOX_COMPARISON_FORMAT = "coperceive-box-comparison"
@@ -102,6 +104,7 @@ def build_box_comparison(
     check_scene_id(scene_id)
     run_ids = {"a": check_run_id(run_a), "b": check_run_id(run_b)}
     headers: dict[str, Row] = {}
+    prepared: dict[str, dict[str, dict[str, object]]] = {}
     stopped: dict[str, str | None] = {}
     records: dict[str, tuple[OutcomeRecord, ...]] = {}
     origins: dict[str, str] = {}
@@ -115,6 +118,7 @@ def build_box_comparison(
             )
         metrics = read_metrics(directory)
         headers[side] = _header(run_ids[side], scene_id, metrics)
+        prepared[side] = {scene_id: scene_preparation(metrics)}
         stopped[side] = _partial_line(directory, run_ids[side], metrics)
         records[side], origins[side] = scene_records(directory, run_ids[side], scene_id)
     first, second = [headers["a"]], [headers["b"]]
@@ -134,6 +138,10 @@ def build_box_comparison(
         *(stopped[side] for side in SIDES),
         config_note(run_a, first, run_b, second),
         _preset_line(run_a, first, run_b, second),
+        *(
+            str(warning["message"])
+            for warning in scene_warnings(run_a, prepared["a"], run_b, prepared["b"])
+        ),
         _distance_note(scene_id, run_ids, origins),
     )
     protocol = protocol_block(first)

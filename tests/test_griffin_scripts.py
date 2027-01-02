@@ -164,7 +164,16 @@ def test_append_keeps_the_recorded_outputs_and_adds_its_own(tmp_path: Path) -> N
     for name in names:
         write_scene(replace(cooperative_scene(), scene_id=name), scenes / name)
     asked = {name: [("vehicle", "single")] for name in names[:2]}
-    write_run(predictions, "synthetic", synthetic_run_meta(), (), scene_ids=names, outputs=asked)
+    prepared = {"sensors": "1" * 64, "labels": "2" * 64}
+    write_run(
+        predictions,
+        "synthetic",
+        synthetic_run_meta(),
+        (),
+        scene_ids=names,
+        outputs=asked,
+        scenes={names[1]: prepared},
+    )
     tables = _tables(tmp_path / "tables", [0, 1])  # one sample per scene, none of Town03-002
     rows = [{"token": f"sc{i}", "name": f"scene-000{i}-{name}"} for i, name in enumerate(names)]
     (tables / "scene.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -180,7 +189,11 @@ def test_append_keeps_the_recorded_outputs_and_adds_its_own(tmp_path: Path) -> N
     assert conv.main([*args, "--source", "fused", "--append"]) == 0
     assert [len(read_boxes(predictions, "synthetic", name)) for name in names] == [1, 0, 0]
     both = {"outputs": [["vehicle", "single"], ["vehicle", "fused"]]}
-    assert [get_record(predictions, "synthetic", name) for name in names] == [both, both, None]
+    assert [get_record(predictions, "synthetic", name) for name in names] == [
+        both,
+        {**both, "scene": prepared},
+        None,
+    ]
 
 
 def test_stage_viewer_staging_root_can_come_from_the_environment(

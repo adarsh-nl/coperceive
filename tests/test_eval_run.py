@@ -1071,7 +1071,7 @@ def test_a_scene_with_a_record_takes_no_output_from_another_scene(tmp_path: Path
     assert (total["gt"], total["tp"], total["miss"]) == (2, 2, 0)
 
 
-@pytest.mark.parametrize("value", [None, {"scene": "x"}], ids=["no-key", "no-outputs"])
+@pytest.mark.parametrize("value", [None, {"other": "x"}], ids=["no-key", "no-outputs"])
 def test_an_empty_scene_nothing_names_an_output_for_is_an_error(
     tmp_path: Path, value: object
 ) -> None:

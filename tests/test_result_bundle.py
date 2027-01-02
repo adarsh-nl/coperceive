@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from coperceive.bundle import BundleError, BundleExportRequest, export_bundle, open_bundle
+from coperceive.cli import main
 from coperceive.demo import create
 from coperceive.evaluation.predictions import read_boxes, read_run_meta
 from coperceive.repro.scrub import scrub_text
@@ -66,14 +67,49 @@ def test_round_trip_scores_boxes_and_frames(bundle: Path, tmp_path: Path, demo_r
     assert open_bundle(bundle, data_root=tmp_path / "data").root == opened.root
 
 
-def test_the_recorded_outputs_travel_with_the_boxes(demo_root: Path, tmp_path: Path) -> None:
+SCENE_RECORD = {"sensors": "ab" * 32, "labels": "cd" * 32}
+
+
+@pytest.mark.parametrize("keys", [("outputs",), ("scene",), ("outputs", "scene")])
+def test_what_a_scene_records_travels_with_the_boxes(
+    demo_root: Path, tmp_path: Path, keys: tuple[str, ...]
+) -> None:
     root = tmp_path / "demo"
     shutil.copytree(demo_root, root)
     box = read_boxes(root / "predictions", RUN, "demo-junction")[0]
-    record = {"outputs": [[box.agent_id, box.source]]}
+    both = {"outputs": [[box.agent_id, box.source]], "scene": SCENE_RECORD}
+    record = {key: both[key] for key in keys}
     set_record(root / "predictions", RUN, "demo-junction", record)
     opened = open_bundle(_export(root, tmp_path / "out.cpbundle"), data_root=tmp_path / "data")
     assert get_record(opened.root / "predictions", RUN, "demo-junction") == record
+
+
+def test_the_rerun_command_of_a_bundle_scores_the_excerpt(
+    demo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bundle holds only the chosen frames of the scene the boxes were computed from."""
+    from coperceive.scene_fingerprint import scene_fingerprint
+
+    root = tmp_path / "demo"
+    shutil.copytree(demo_root, root)
+    record = {"scene": scene_fingerprint(root / "scenes" / "demo-junction")}
+    set_record(root / "predictions", RUN, "demo-junction", record)
+    opened = open_bundle(_export(root, tmp_path / "out.cpbundle"), data_root=tmp_path / "data")
+    copy = tmp_path / "copy"
+    shutil.copytree(opened.root, copy)
+    metrics = copy / "predictions" / RUN / "demo-junction" / "metrics.json"
+    metrics.unlink(missing_ok=True)
+    roots = ["--root", str(copy / "scenes"), "--predictions", str(copy / "predictions")]
+    main(["eval", "run", RUN, *roots])
+    said = capsys.readouterr().out
+    assert "warning\tdemo-junction: this scene is an excerpt in a result bundle" in said
+    prepared = json.loads(metrics.read_text(encoding="utf-8"))["scene_preparation"]
+    assert prepared["boxes_from"] == record["scene"] != prepared["scored_on"]
+    # Outside a bundle the same boxes and scene are refused.
+    (copy / "bundle.json").unlink()
+    with pytest.raises(SystemExit):
+        main(["eval", "run", RUN, *roots])
+    assert "the boxes belong to another preparation of this scene" in capsys.readouterr().out
 
 
 def test_the_recorded_outputs_are_scrubbed_like_the_rows(tmp_path: Path) -> None:
@@ -84,11 +120,15 @@ def test_the_recorded_outputs_are_scrubbed_like_the_rows(tmp_path: Path) -> None
     path = tmp_path / "work" / "r" / "s" / "boxes.parquet"
     path.parent.mkdir(parents=True)
     pq.write_table(pa.table({"agent_id": ["zoe-car"]}), path)
-    set_record(tmp_path / "work", "r", "s", {"outputs": [["zoe-car", "fused"]]})
-    _scrub_work(tmp_path / "work", ("zoe",))
+    record = {"outputs": [["zoe-car", "fused"]], "scene": SCENE_RECORD}
+    set_record(tmp_path / "work", "r", "s", record)
+    _scrub_work(tmp_path / "work", ("zoe", "abab"))  # a marker never breaks a digest
     (agent_id,) = pq.read_table(path).column("agent_id").to_pylist()
     assert "zoe" not in agent_id
-    assert get_record(tmp_path / "work", "r", "s") == {"outputs": [[agent_id, "fused"]]}
+    assert get_record(tmp_path / "work", "r", "s") == {
+        "outputs": [[agent_id, "fused"]],
+        "scene": SCENE_RECORD,
+    }
 
 
 def test_every_file_has_a_hash_and_sizes_are_listed(bundle: Path) -> None:

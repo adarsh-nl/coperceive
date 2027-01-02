@@ -53,6 +53,7 @@ from coperceive.evaluation.predictions import (
     PredictionBox,
     read_boxes,
     read_outputs,
+    read_recorded_scene,
     read_run_meta,
     write_run,
 )
@@ -741,9 +742,13 @@ def _scrub_work(
         columns = []
         changed = False
         if stored is not None:
-            # The agents and sources in the record are scrubbed like those in the rows.
-            record: object = json.loads(stored)
-            after_record = scrub_json(record, markers, roots)
+            # The agents and sources in the record are scrubbed like those in the rows. The
+            # digests of the scene are not text: a marker that is hex would break them.
+            record = cast(dict[str, object], json.loads(stored))
+            after_record = {
+                key: value if key == "scene" else scrub_json(value, markers, roots)
+                for key, value in record.items()
+            }
             changed = after_record != record
             text = json.dumps(
                 after_record, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -856,6 +861,7 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
     meta = read_run_meta(sources.predictions_root, run_id)
     box_rows: list[PredictionBox] = []
     recorded: dict[str, tuple[tuple[str, str], ...]] = {}
+    recorded_scenes: dict[str, dict[str, str]] = {}
     # A model run keeps its plugin cache in the run folder; that folder is not a scene.
     for scene_dir in sorted(p for p in run_dir.iterdir() if p.is_dir()):
         if scene_dir.name not in RESERVED_SCENE_IDS:
@@ -863,6 +869,9 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
             asked = read_outputs(sources.predictions_root, run_id, scene_dir.name)
             if asked is not None:
                 recorded[scene_dir.name] = asked
+            computed_from = read_recorded_scene(sources.predictions_root, run_id, scene_dir.name)
+            if computed_from is not None:
+                recorded_scenes[scene_dir.name] = computed_from
     frames = _choose_frames(run_dir, request.frames, box_rows, request.scenes_root, run_id)
     if not frames:
         raise BundleExportError("no frames selected")
@@ -943,10 +952,19 @@ def _export(request: BundleExportRequest, sources: _Sources) -> Path:
                 (work / rel_pred).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(metrics, work / rel_pred)
                 staging.files[rel_pred] = "predictions"
-        # filtered predictions, with what the run records of each included scene's outputs
+        # filtered predictions, with what the run records of each included scene: its outputs,
+        # and the whole scene the boxes were computed from (the bundle holds a cut one)
         included = {scene_id for scene_id, _time_us in frames}
         outputs = {name: asked for name, asked in recorded.items() if name in included}
-        write_run(work / "predictions", run_id, meta, filtered, force=True, outputs=outputs)
+        write_run(
+            work / "predictions",
+            run_id,
+            meta,
+            filtered,
+            force=True,
+            outputs=outputs,
+            scenes=recorded_scenes,
+        )
         # The viewer draws a run's boxes from its matches, so the included
         # frames' rows travel too (a bundle without them shows no predictions).
         for scene_id in dict.fromkeys(scene_id for scene_id, _time_us in frames):

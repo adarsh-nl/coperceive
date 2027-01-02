@@ -37,11 +37,11 @@
     },
     "notes": {"description": "The note lines of `eval compare` and those of this report.", "$ref": "#/$defs/texts"},
     "warnings": {
-      "description": "The evaluation-preset warnings of `eval compare`.", "type": "array",
+      "description": "The warnings of `eval compare`: for another evaluation preset (evaluation_preset_differs), and for a scene that was prepared again between the runs (scene_preparation_differs).", "type": "array",
       "items": {"type": "object", "additionalProperties": false, "required": ["kind", "runs", "difference", "message"],
         "properties": {
-          "kind": {"const": "evaluation_preset_differs"}, "runs": {"$ref": "#/$defs/texts"},
-          "difference": {"enum": ["id", "sha256", "missing", "mixed"]}, "message": {"$ref": "#/$defs/text"}
+          "kind": {"enum": ["evaluation_preset_differs", "scene_preparation_differs"]}, "runs": {"$ref": "#/$defs/texts"},
+          "difference": {"enum": ["id", "sha256", "missing", "mixed", "scored_on", "boxes_from", "unrecorded"]}, "message": {"$ref": "#/$defs/text"}
         }
       }
     },
