@@ -79,6 +79,7 @@ import { errorText } from "./errors";
 import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
+import { sameRunNote } from "./sameRun";
 import { InspectorSection, MiniBar, PageLayout, usePageHeader } from "./components/Page";
 
 /**
@@ -1552,6 +1553,14 @@ export default function NewEvaluation() {
                       commandLabel="Job script"
                       confirmLabel="Submit job"
                       busyLabel="Submitting…"
+                      sameRun={() =>
+                        sameRunNote({
+                          profileId,
+                          serverName: profileName,
+                          jobName: confirming.job_name,
+                          submittedAs: submitOutcome?.job_id,
+                        })
+                      }
                       onConfirm={() => submitConfirmedPlan(confirming)}
                       onCancel={() => setConfirming(null)}
                     />

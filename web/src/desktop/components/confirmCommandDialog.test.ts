@@ -634,6 +634,49 @@ test("when the text could not be loaded the confirm button stays disabled and th
   }
 });
 
+test("the question about a job of the same run is asked once, holds Confirm back and never refuses", async () => {
+  for (const said of ["Job 4242 of this same run is already queued.", ""]) {
+    let answer: (text: string) => void = () => undefined;
+    let asked = 0;
+    const sameRun = () => {
+      asked += 1;
+      return new Promise<string>((resolve) => {
+        answer = resolve;
+      });
+    };
+    const opened = await open({ sameRun });
+    try {
+      const line = opened.dialog.querySelector<HTMLElement>(".c-confirm-same-run");
+      assert.ok(line, "there from the opening, so that a screen reader reads the answer out");
+      assert.equal(line.getAttribute("role"), "status");
+      assert.equal(line.textContent, "Asking the scheduler whether a job of this run is already queued or running…");
+      assert.equal(opened.button("Submit job").disabled, true);
+      assert.equal(opened.dialog.getAttribute("aria-busy"), "false", "a busy dialog would keep the answer silent");
+      assert.equal(document.activeElement, opened.button("Cancel"));
+      await click(opened.button("Submit job"));
+      assert.deepEqual(opened.confirmed, [], "nothing is confirmed before the answer");
+      await opened.rerender({ sameRun: () => sameRun() });
+      assert.equal(asked, 1, "one question for each opening");
+
+      await act(async () => answer(said));
+      assert.equal(opened.dialog.querySelector(".c-confirm-same-run"), line, "the same element gets the answer");
+      assert.equal(line.textContent, said);
+      assert.equal(document.activeElement, opened.button("Cancel"), "the focus stays on Cancel");
+      await click(opened.button("Submit job"));
+      assert.deepEqual(opened.confirmed, [SCRIPT], "the user can go on whatever the answer is");
+    } finally {
+      await opened.close();
+    }
+  }
+  const plain = await open();
+  try {
+    assert.equal(plain.dialog.querySelector(".c-confirm-same-run"), null, "a dialog that is no submission asks nothing");
+    assert.equal(plain.button("Submit job").disabled, false);
+  } finally {
+    await plain.close();
+  }
+});
+
 test("a double click confirms once, and nothing can be pressed while the action runs", async () => {
   let finish: () => void = () => undefined;
   const calls: string[] = [];
@@ -751,6 +794,28 @@ test("a failed action is reported in the dialog with what to do", async () => {
   }
 });
 
+test("a failure that says how to go on gets no second instruction, and takes the same-run line's place", async () => {
+  const reason = "The job may have been submitted. Choose Cancel, then open the confirmation again.";
+  const opened = await open({
+    sameRun: async () => "Job 4242 of this same run is already queued.",
+    onConfirm: async () => {
+      throw new Error(reason);
+    },
+  });
+  try {
+    await act(async () => undefined);
+    assert.equal(opened.button("Submit job").disabled, false, "the answer is in");
+    await click(opened.button("Submit job"));
+    assert.equal(
+      opened.dialog.querySelector('[role="alert"]')?.textContent,
+      `${reason} Nothing more runs from this dialog.`,
+    );
+    assert.equal(opened.dialog.querySelector(".c-confirm-same-run")?.textContent, "", "the earlier answer is out of date");
+  } finally {
+    await opened.close();
+  }
+});
+
 test("a very long script with a very long line is one text node and its length is stated", async () => {
   const longLine = `export LONG=${"x".repeat(20_000)}`;
   const text = `${Array.from({ length: 5000 }, (_, index) => `echo line ${index}`).join("\n")}\n${longLine}\n`;
@@ -800,10 +865,13 @@ test("the panel never grows past the window, the text block scrolls and long lin
   assert.match(limited, /overflow: auto;/);
 });
 
-test("the Copy live region is never taken off the page by the style sheet", () => {
+test("the live regions are never taken off the page by the style sheet", () => {
   const own = css.slice(css.indexOf("\n.c-confirm-backdrop {"), css.indexOf("/* Run history: state labels"));
   assert.doesNotMatch(own, /display:\s*none/);
-  assert.match(rule(".c-confirm-notes p.c-confirm-live:empty"), /margin: 0;/);
+  assert.match(
+    rule(".c-confirm-notes p.c-confirm-same-run:empty,\n.c-confirm-notes p.c-confirm-live:empty"),
+    /margin: 0;/,
+  );
 });
 
 test("the dialog is drawn over every other layer of the app except the toasts", () => {

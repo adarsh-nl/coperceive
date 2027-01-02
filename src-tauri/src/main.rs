@@ -24,7 +24,7 @@ use coperceive_desktop::job_submit::{
     self as job_submit, JobSubmitOutcome, SubmissionPreview, SubmitOptions,
 };
 use coperceive_desktop::job_watch::{
-    self as job_watch, JobCancelResult, JobLogTail, JobWatchStatus,
+    self as job_watch, JobCancelResult, JobLogTail, JobWatchStatus, LiveJob,
 };
 use coperceive_desktop::job_report::{
     self as job_report, ImportedPredictions, MetricsReport, PredictionTail,
@@ -4066,6 +4066,19 @@ async fn submit_run_plan(
     .map_err(|error| format!("Could not submit the run plan: {error}"))?
 }
 
+/// The user's queued and running jobs with exactly this name, read only (`squeue`). The
+/// confirmation of a submission asks it each time it opens: a job of the same run is named there.
+#[tauri::command]
+async fn jobs_of_same_run(profile_id: String, job_name: String) -> Result<Vec<LiveJob>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = find_server_entry(&profile_id)?;
+        let runner = plan_runner(&entry)?;
+        job_watch::live_jobs_named(&runner, &job_name)
+    })
+    .await
+    .map_err(|error| format!("Could not look for a job of the same run: {error}"))?
+}
+
 /// Live state, elapsed and remaining wall time for a run submitted by this app.
 #[tauri::command]
 async fn job_watch_status(
@@ -6065,6 +6078,7 @@ fn main() {
             save_run_plan,
             preview_submission,
             submit_run_plan,
+            jobs_of_same_run,
             job_watch_status,
             job_watch_logs,
             diagnostics_build_report,

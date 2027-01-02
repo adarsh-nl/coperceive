@@ -45,6 +45,7 @@ const { emptyProfile } = await import("./hpc.ts");
 const { forgetCachedIndex, writeCachedIndex } = await import("./indexCache.ts");
 import type { ClusterIndexDocument } from "./clusterDatasets.ts";
 import type { ServerEntry } from "./hpc.ts";
+import type { LiveJob } from "./local.ts";
 import type { BuiltinPlugin, CodeFacts, PipelineEntry, RunPlan } from "./runPlan.ts";
 import type { NotedJob, StudioAsk } from "./studioJob.ts";
 
@@ -205,6 +206,8 @@ let notify = false;
 let onNotificationClick: ((event: { payload: number }) => void) | null = null;
 let unreachable = "";
 let nextJob = "4242";
+// The jobs of the same run that the scheduler has queued or running.
+let liveJobs: LiveJob[] = [];
 const CHECK_COMMAND = "coperceive model overrides --option 'config_overrides=[...]' --json";
 // While set, overrides_check_command waits for it: the dialog can be left before its answer.
 let holdCommand: Promise<void> | null = null;
@@ -315,6 +318,8 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
         };
       case "submit_run_plan":
         return { job_id: nextJob, state: "pending", queue_reason: "Priority", plan_id: "plan-7" };
+      case "jobs_of_same_run":
+        return liveJobs;
       case "job_watch_status":
         if (unreachable) throw unreachable;
         return {
@@ -379,6 +384,14 @@ async function until(what: string, ready: () => boolean): Promise<void> {
     });
   }
   assert.fail(`timed out waiting for ${what}`);
+}
+
+/** The dialog's confirm button, which waits for the answer about a job of the same run. */
+async function confirmButton(): Promise<HTMLButtonElement> {
+  const find = () =>
+    Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Submit job");
+  await until("the answer about a job of the same run", () => find()?.disabled === false);
+  return find()!;
 }
 
 async function change(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string): Promise<void> {
@@ -532,9 +545,7 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     await click(button("Submit job…"));
     shown = dialog();
     assert.ok(shown);
-    const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
-    assert.ok(confirm);
-    await click(confirm, 2);
+    await click(await confirmButton(), 2);
     await until("the dialog to close", () => dialog() === null);
     assert.equal(called("submit_run_plan").length, 1, "a double click submits one job");
     assert.deepEqual(called("submit_run_plan")[0].args, {
@@ -546,6 +557,20 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     });
     await until("Job watch", () => document.querySelector('[aria-label="Job watch"]') !== null);
     assert.match(document.body.textContent ?? "", /Submitted as job 4242/);
+
+    // Opened once more, the dialog asks once more and names the job of this run.
+    liveJobs = [{ job_id: "4242", job_name: "coperceive-run-plan-7", state: "pending" }];
+    await click(button("Submit job…"));
+    assert.equal((await confirmButton()).disabled, false, "the user can go on");
+    assert.ok(
+      dialog()?.textContent?.includes("Job 4242 (coperceive-run-plan-7) of this same run is already queued on Cluster A."),
+      dialog()?.textContent ?? "",
+    );
+    const question = { profileId: "server-1", jobName: "coperceive-run-plan-7" };
+    assert.deepEqual(called("jobs_of_same_run").map((call) => call.args), [question, question, question], "one for each opening");
+    await click(document.activeElement as HTMLButtonElement);
+    assert.equal(dialog(), null);
+    assert.equal(called("submit_run_plan").length, 1);
 
     // A changed choice drops the plan and its script, so nothing stale can be submitted; Job
     // watch keeps following the job that was submitted.
@@ -562,6 +587,7 @@ test("the chooser chain builds the experiment, shows its notes and submits only 
     assert.ok(watched.length > 0);
     assert.deepEqual([...new Set(watched.map((call) => call.args.profileId))], ["server-1"]);
   } finally {
+    liveJobs = [];
     await act(async () => {
       root.unmount();
     });
@@ -1377,7 +1403,7 @@ test("a fault studio request fills the steps in; its job is noted only once the 
     assert.deepEqual([called("submit_run_plan").length, noted().length], [submits, 0]);
 
     await click(button("Submit job…"));
-    await click(Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await click(await confirmButton());
     await until("the first note", () => noted().length > 0);
     assert.equal(called("submit_run_plan").length, submits + 1);
     // The dataset is the one the viewer has open: the shell compares the two word for word.
@@ -1410,8 +1436,8 @@ test("a fault studio request fills the steps in; its job is noted only once the 
     nextJob = "4243";
     watched = { state: "running", queue_reason: null };
     assert.match(banner(), /The steps below are filled in from it\./);
-    const again = await submitFromDialog();
-    await click(Array.from(again.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await submitFromDialog();
+    await click(await confirmButton());
     await until("the clean job's note", () => noted().at(-1)?.job_id === "4243" && noted().at(-1)?.state === "running");
     assert.deepEqual(noted().at(-1)?.request, { ...request, spec: null, repair: null });
     assert.equal(document.querySelectorAll('[aria-label="Job watch"]').length, 2);
@@ -2198,7 +2224,7 @@ test("a click on the notification of a job submitted here leads back to that job
   const submitAs = async (jobId: string) => {
     nextJob = jobId;
     await click(button("Submit job…"));
-    await click(Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent === "Submit job")!);
+    await click(await confirmButton());
     await until(`job ${jobId}, seen running`, () => panels().some((panel) => (panel.textContent ?? "").includes(`Job ${jobId}RUNNING`)));
   };
   try {

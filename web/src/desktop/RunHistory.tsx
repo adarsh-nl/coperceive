@@ -31,6 +31,7 @@ import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { useFocusAfterDialog } from "./components/useFocusAfterDialog";
 import { useOpenPredictions } from "./useOpenPredictions";
 import { JobSpecDetails } from "./JobSpecDetails";
+import { sameRunNote } from "./sameRun";
 import { openBundleViewer, pickBundleFile } from "./local";
 import {
   Facts,
@@ -438,6 +439,9 @@ export default function RunHistory() {
           commandLabel="Job script"
           confirmLabel="Submit job"
           busyLabel="Submitting…"
+          sameRun={() =>
+            sameRunNote({ profileId, serverName: serverName || "the server", jobName: rerun.preview.job_name })
+          }
           onConfirm={submitRerun}
           onCancel={() => setRerun(null)}
         />

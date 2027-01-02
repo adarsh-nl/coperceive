@@ -1227,7 +1227,20 @@ pub fn submit_listed_plan(
     }
     let submitted = runner
         .run("sbatch --parsable", SUBMIT_TIMEOUT, Some(&preview.script))
-        .map_err(|error| format!("Could not submit the job: {error}"))?;
+        .map_err(|error| {
+            if error != crate::ssh::no_answer_within(SUBMIT_TIMEOUT) {
+                return format!("Could not submit the job: {error}");
+            }
+            // The scheduler may have taken the job, or still take it, so its job spec stays as
+            // it was written. The words also stand on the page, after the dialog was closed.
+            format!(
+                "{}, so the job may or may not have been submitted. Choose Cancel if this \
+                 confirmation is still open, wait a minute, then open it again: it names job {} \
+                 if that job is queued or running.",
+                error.trim_end_matches('.'),
+                preview.job_name
+            )
+        })?;
     if !submitted.success {
         let left = if builtin { undo_job_spec(runner, &plan, &step) } else { "" };
         return Err(format!(
@@ -3916,5 +3929,46 @@ exit "${FAKE_EXIT:-0}"
             assert!(calls.last().unwrap().0.contains(undo), "the undo is sent: {calls:?}");
             assert!(!calls.iter().any(|(cmd, _)| cmd.contains("sbatch")), "{calls:?}");
         }
+    }
+
+    #[test]
+    fn a_lost_sbatch_answer_says_the_job_may_be_submitted_and_names_it() {
+        /// The time limit passes while sbatch runs.
+        struct Late(FakeRunner);
+        impl RemoteRunner for Late {
+            fn run(&self, cmd: &str, limit: Duration, stdin: Option<&str>) -> Result<CommandResult, String> {
+                let answer = self.0.run(cmd, limit, stdin);
+                if cmd.contains("sbatch --parsable") {
+                    return Err(crate::ssh::no_answer_within(limit));
+                }
+                answer
+            }
+        }
+        let (profile, plan) = plan_with_facts();
+        let options = SubmitOptions::default();
+        let hash = render_run_script(&profile, &plan, &options).expect("render").preview_hash;
+        let runner = Late(builtin_saved_runner(&profile, &plan));
+        let error = submit_saved_plan(&runner, &profile, &plan.id, &options, &hash, true)
+            .expect_err("no job id");
+        assert_eq!(
+            error,
+            format!(
+                "The cluster did not answer within 30 seconds, so the job may or may not have been \
+                 submitted. Choose Cancel if this confirmation is still open, wait a minute, then \
+                 open it again: it names job {} if that job is queued or running.",
+                safe_job_name(&plan.id)
+            )
+        );
+        let calls = runner.0.calls.lock().unwrap();
+        assert!(calls.last().unwrap().0.contains("sbatch --parsable"), "nothing is undone: {calls:?}");
+
+        // A failure that is no time limit keeps its own words.
+        let runner = Dropped {
+            inner: builtin_saved_runner(&profile, &plan),
+            silent: vec!["sbatch --parsable"],
+        };
+        let error = submit_saved_plan(&runner, &profile, &plan.id, &options, &hash, true)
+            .expect_err("not submitted");
+        assert_eq!(error, "Could not submit the job: The connection was closed.");
     }
 }

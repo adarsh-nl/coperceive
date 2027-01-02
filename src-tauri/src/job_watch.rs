@@ -21,6 +21,8 @@ use crate::ssh::shell_quote;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const LOG_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// The confirmation dialog waits for this answer, so it is short.
+const SAME_RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default and hard bounds for a log tail; a caller can ask for 10..=200 lines.
 pub const DEFAULT_LOG_LINES: u32 = 50;
 pub const MIN_LOG_LINES: u32 = 10;
@@ -310,6 +312,66 @@ fn array_line<'a>(output: &'a str, separator: char, priority: &[&str]) -> Option
         .find_map(|wanted| lines.iter().find(|line| state(line).starts_with(wanted)))
         .or_else(|| lines.first())
         .copied()
+}
+
+/// A job of the user that is still queued or running, as [`live_jobs_named`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveJob {
+    pub job_id: String,
+    pub job_name: String,
+    pub state: JobState,
+}
+
+/// The user's jobs with exactly this name that the queue holds and that have not ended. The
+/// confirmation of a submission asks it, because a second job of a run writes into the same
+/// run folder. Read-only. A scheduler that fails or does not answer is an error, never an
+/// empty list.
+pub fn live_jobs_named(
+    runner: &dyn RemoteRunner,
+    job_name: &str,
+) -> Result<Vec<LiveJob>, String> {
+    let plain = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-');
+    if job_name.is_empty() || job_name.len() > 256 || !job_name.chars().all(plain) {
+        return Err(format!("{job_name:?} is not a job name this app writes; refusing to query it."));
+    }
+    let command = format!(
+        "squeue -h -u \"$USER\" --name={} -o '%i|%.256j|%T'",
+        shell_quote(job_name)
+    );
+    let result = runner.run(&command, SAME_RUN_TIMEOUT, None)?;
+    if !result.success {
+        return Err(format!("The scheduler did not list your jobs: {}", result.stderr.trim()));
+    }
+    let mut jobs: Vec<LiveJob> = Vec::new();
+    for line in result.stdout.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        // Anything else is no job line (a login banner).
+        let [id, name, state] = fields[..] else {
+            continue;
+        };
+        // Every line of an array (`77_1`, `77_[2-9%2]`) carries the array's one job id.
+        let id = id.split('_').next().unwrap_or(id);
+        let state = match map_slurm_state(state) {
+            JobState::Completed | JobState::Failed | JobState::Cancelled => continue,
+            // The queue still holds it in a state this app has no word for (`REQUEUE_HOLD`),
+            // so it can still write into the run folder.
+            JobState::Unknown => JobState::Pending,
+            live => live,
+        };
+        if name != job_name || validate_job_id(id).is_err() {
+            continue;
+        }
+        match jobs.iter_mut().find(|job| job.job_id == id) {
+            Some(job) if state == JobState::Running => job.state = state,
+            Some(_) => {}
+            None => jobs.push(LiveJob {
+                job_id: id.to_string(),
+                job_name: name.to_string(),
+                state,
+            }),
+        }
+    }
+    Ok(jobs)
 }
 
 /// The state of one task of a job array: the shared state and the scheduler's own word
@@ -1255,5 +1317,62 @@ mod tests {
                 .ends_with("then refresh its task states.")
         );
         assert!(runner.calls().lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn live_jobs_named_finds_the_exact_name_and_its_state() {
+        let runner = FakeRunner::default().with(
+            "squeue -h -u \"$USER\" --name=model-x-run-1 -o",
+            "Welcome | to the | cluster\n\
+             811|  model-x-run-1|PENDING\n\
+             812|model-x-a-run-1|RUNNING\n\
+             813|model-x-run-1|COMPLETED\n\
+             814|model-x-run-1|REQUEUE_HOLD\n",
+        );
+        let jobs = live_jobs_named(&runner, "model-x-run-1").expect("an answer");
+        assert_eq!(
+            jobs,
+            ["811", "814"].map(|job_id| LiveJob {
+                job_id: job_id.to_string(),
+                job_name: "model-x-run-1".to_string(),
+                state: JobState::Pending,
+            })
+        );
+        let calls = runner.calls();
+        assert_eq!(calls.lock().unwrap().len(), 1, "one question");
+        // A name that could carry a command never reaches the shell.
+        for bad in ["", "a b", "run;id", "run,other", "$(id)"] {
+            assert!(live_jobs_named(&runner, bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_array_is_named_once_by_its_base_id() {
+        let runner = FakeRunner::default()
+            .with("--name=score-1", "77_[2-9%2]|score-1|PENDING\n77_1|score-1|RUNNING\n");
+        let jobs = live_jobs_named(&runner, "score-1").expect("an answer");
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!((jobs[0].job_id.as_str(), jobs[0].state), ("77", JobState::Running));
+    }
+
+    #[test]
+    fn a_scheduler_that_fails_or_times_out_is_an_error_not_no_job() {
+        struct Silent;
+        impl RemoteRunner for Silent {
+            fn run(&self, _: &str, limit: Duration, _: Option<&str>) -> Result<CommandResult, String> {
+                Err(crate::ssh::no_answer_within(limit))
+            }
+        }
+        let error = live_jobs_named(&Silent, &expected_name()).unwrap_err();
+        assert_eq!(error, "The cluster did not answer within 10 seconds.");
+        let failing = FakeRunner::default().without("--name=");
+        let error = live_jobs_named(&failing, &expected_name()).unwrap_err();
+        assert!(error.contains("did not list your jobs: missing"), "{error}");
+        let command = failing.calls().lock().unwrap()[0].0.clone();
+        assert!(!command.contains("/dev/null"), "the reason is kept: {command}");
+        // An answer with no line is the one that means no job.
+        let none = FakeRunner::default().with("--name=", "");
+        assert_eq!(live_jobs_named(&none, &expected_name()), Ok(Vec::new()));
     }
 }

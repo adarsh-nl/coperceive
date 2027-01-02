@@ -38,7 +38,7 @@ const { default: CapsuleRerunPanel } = await import("./CapsuleRerunPanel.tsx");
 const { default: RunHistory } = await import("./RunHistory.tsx");
 const { emptyProfile } = await import("./hpc.ts");
 import type { ServerEntry } from "./hpc.ts";
-import type { CapsuleImport, CapsuleRerun } from "./local.ts";
+import type { CapsuleImport, CapsuleRerun, LiveJob } from "./local.ts";
 import type { CodeFacts, RunHistoryEntry, SubmissionPreview } from "./runPlan.ts";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -95,9 +95,14 @@ const imported: CapsuleImport = {
   rerun: { capsule_id: "abc", rerun_of: "plan-1", plugin: "opencood", model: "example", bindings: [] },
 };
 
+// A job of the run that was submitted after the list on the page was read.
+const liveJob: LiveJob = { job_id: "1003", job_name: "coperceive-run-plan-9", state: "pending" };
 const calls: string[] = [];
+const questions: unknown[] = [];
+/** What the last dialog said about a job of the same run, once the scheduler had answered. */
+let saidOfSameRun = "";
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-  invoke: async (command: string) => {
+  invoke: async (command: string, args?: unknown) => {
     calls.push(command);
     const rendered = code ? { ...preview, code } : preview;
     switch (command) {
@@ -123,6 +128,9 @@ const calls: string[] = [];
       }
       case "preview_submission":
         return rendered;
+      case "jobs_of_same_run":
+        questions.push(args);
+        return [liveJob];
       default:
         throw new Error(`unexpected command ${command}`);
     }
@@ -159,6 +167,7 @@ async function press(label: string): Promise<void> {
 /** The lines of the dialog that the buttons of `screen`, pressed in turn, open. */
 async function dialogLines(screen: React.ReactElement, title: string, presses: string[]): Promise<string[]> {
   calls.length = 0;
+  questions.length = 0;
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -172,6 +181,8 @@ async function dialogLines(screen: React.ReactElement, title: string, presses: s
     assert.ok(shown?.textContent?.includes(title), title);
     assert.equal(shown.querySelector("pre")?.textContent, SCRIPT);
     assert.equal(document.activeElement?.textContent, "Cancel");
+    await until("a usable confirm button", () => buttons("Submit job")[0]?.disabled === false);
+    saidOfSameRun = shown.querySelector(".c-confirm-same-run")?.textContent ?? "";
     assert.ok(!calls.includes("submit_run_plan"), "opening the dialog submits nothing");
     return Array.from(shown.querySelectorAll("li")).map((item) => item.textContent ?? "");
   } finally {
@@ -218,6 +229,14 @@ test("the dialog of a capsule's rerun names the registered code and its trust se
 test("the dialog of Re-run with same plan names the registered code and its trust settings", async () => {
   code = facts;
   assertCodeFacts(await againLines());
+});
+
+test("both dialogs ask once for a job of the same run and name it, also when the list is older", async () => {
+  for (const openDialog of [rerunLines, againLines]) {
+    await openDialog();
+    assert.deepEqual(questions, [{ profileId: "server-1", jobName: "coperceive-run-plan-9" }]);
+    assert.match(saidOfSameRun, /^Job 1003 \(coperceive-run-plan-9\) of this same run is already queued on Cluster A\./);
+  }
 });
 
 test("a rerun of the plugin's own code says nothing about registered code", async () => {

@@ -23,6 +23,7 @@ import { HandedOverNote } from "./HandedOverNote";
 import { replacedText, useHandedOver } from "./evaluationHandover";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
+import { sameRunNote } from "./sameRun";
 import { InspectorSection, PageLayout, usePageHeader } from "./components/Page";
 import { datasetStatus } from "./clusterDatasets";
 import { cachedIndexesOf } from "./indexCache";
@@ -1270,6 +1271,16 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
                       commandLabel="Job script"
                       confirmLabel="Submit job"
                       busyLabel="Submitting…"
+                      sameRun={() =>
+                        sameRunNote({
+                          profileId: checked.profileId,
+                          serverName: checked.serverName,
+                          jobName: confirming.job_name,
+                          submittedAs: submitted.find(
+                            (job) => job.profileId === checked.profileId && job.plan.id === confirming.plan_id,
+                          )?.outcome.job_id,
+                        })
+                      }
                       onConfirm={() => submit(confirming)}
                       onCancel={() => setConfirming(null)}
                     />

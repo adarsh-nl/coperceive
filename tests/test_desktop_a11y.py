@@ -682,9 +682,17 @@ RERUN_INIT_JS = r"""
       return { job_id: args.planId === fresh ? "4343" : "4344", state: "pending",
                queue_reason: "Priority", plan_id: args.planId };
     }
+    if (cmd === "jobs_of_same_run") return [];
     return base(cmd, args);
   };
 })();
+"""
+
+
+# A submission's confirm button waits for the scheduler's answer about a job of the same run.
+CONFIRM_ANSWERED = """
+() => document.querySelector('[role="alertdialog"] .c-confirm-actions button:last-child')
+  ?.disabled === false
 """
 
 
@@ -791,6 +799,7 @@ def test_run_history_reruns_a_capsule_by_keyboard(desktop_server_url: str) -> No
 
             page.keyboard.press("Enter")
             dialog.wait_for(timeout=5000)
+            page.wait_for_function(CONFIRM_ANSWERED, timeout=5000)
             page.keyboard.press("Tab")
             assert _active(page) == "Submit job"
             page.keyboard.press("Enter")
@@ -887,6 +896,7 @@ def test_run_history_reruns_the_same_plan_after_the_shared_dialog(desktop_server
 
             page.keyboard.press("Enter")
             dialog.wait_for(timeout=5000)
+            page.wait_for_function(CONFIRM_ANSWERED, timeout=5000)
             page.keyboard.press("Tab")
             assert _active(page) == "Submit job"
             page.keyboard.press("Enter")
