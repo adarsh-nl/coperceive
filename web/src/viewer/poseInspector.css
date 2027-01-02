@@ -1,7 +1,7 @@
 /* "Pose over time" (PoseInspector.tsx) and the shared line chart (LineChart.tsx).
    The plot is drawn from --text, --line and --accent only. The dark-only viewer styles
    (viewerStyles.css) keep dark panels in the light theme and set those tokens, but not
-   --sunken, --line-elevated or --danger, so a plot built on these would lose its cursor. */
+   --line-elevated or --danger, so a plot built on these would lose its cursor. */
 
 /* The theme's alert colour is too dark for those dark panels in the light theme. */
 .viewer[data-viewer-style="studio"],

@@ -15,7 +15,7 @@ Open one schema 1 scene in the app or in the local page. The screenshot is the s
 
 3. Open `http://127.0.0.1:8731/`. The default host and port are in `coperceive serve --help`.
 
-In the desktop app, open the scene from the library after **Open the demo** or **Open Folder**.
+In the desktop app, open the scene from the library after **Open the demo** or **Open Folder**. When the window is too narrow for the whole table, the Library leaves out the columns Modalities, Agents, Size and Duration, in that order, until the rest fits. Select a scene to read its sensors, agents, size and duration in the panel beside the table (below it in a window up to 1100 px wide).
 
 To point someone else, or yourself tomorrow, at the sample you are looking at, use **Export → Copy link**: see [Share a place with a link](links.md).
 

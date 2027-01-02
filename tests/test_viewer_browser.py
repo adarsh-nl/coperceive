@@ -48,6 +48,8 @@ from coperceive.dataset_stats.compare import compare_stats, load_stats
 from coperceive.dataset_stats.compute import dataset_stats
 from coperceive.dataset_stats.report import render_html
 from coperceive.dataset_stats.spec import SIDECAR, dump_stats, write_text
+from coperceive.demo import create as create_demo
+from coperceive.demo.generate import SCENE_ID as DEMO_SCENE
 from coperceive.diagnostics import shared_objects
 from coperceive.disagreement import DisagreementThresholds
 from coperceive.evaluation.box_comparison import (
@@ -124,6 +126,7 @@ from tests.ros2_live_drive import config as live_config
 from tests.ros2_live_drive import image as live_image
 from tests.ros2_live_drive import live_session, objects, pose1, pose2
 from tests.ros2_live_drive import sweep as live_sweep
+from tests.test_design_system_visual import _contrast  # pyright: ignore[reportPrivateUsage]
 from tests.test_hdmap import _straight  # pyright: ignore[reportPrivateUsage]
 from tests.test_repro_capsule import capsule as synthetic_capsule
 from tests.test_scene_query_llm import FakeModel, chat
@@ -10234,6 +10237,318 @@ def test_the_paper_panel_packs_capsules_when_asked_and_says_which_runs_have_none
         saved = capsule_viewer.scenes / "exports" / f"{SCENE_FULL}-paper.zip"
         with zipfile.ZipFile(saved) as archive:
             assert archive.read(f"capsules/run-{PLAIN_RUN}.json") == written.read_bytes()
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+@pytest.fixture(scope="module")
+def demo_viewer_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The synthetic demo scene with its evaluated run, as `coperceive demo create` writes it."""
+    bundle = _bundle_dir()
+    if bundle is None:
+        _unavailable("no web bundle: set COPERCEIVE_WEB_DIST to a vite build directory")
+    demo = create_demo(tmp_path_factory.mktemp("demo-viewer"))
+    app = create_app(root=demo.scenes, token=None, predictions=demo.predictions, static=bundle)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="viewer-demo-e2e", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "uvicorn did not start"
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
+def demo_session(browser: Browser, demo_viewer_url: str) -> Iterator[_Session]:
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        session = _Session(page, demo_viewer_url)
+        page.goto(f"{demo_viewer_url}/#/viewer", wait_until="networkidle")
+        session.wait_status(DEMO_SCENE)
+        session.wait_for(lambda: page.locator(".spark-eval").count() == 2, "the run's curves")
+        yield session
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def _use_theme(page: Page, theme: Literal["dark", "light"]) -> None:
+    page.emulate_media(color_scheme=theme)
+    page.wait_for_function(f"document.documentElement.dataset.theme === '{theme}'")
+
+
+# Each group of options: its name, its ground, the chosen option's fill and text, and the text
+# of another option. The other options have no fill of their own, so they stand on the ground.
+_SEGMENTS_JS = """() => [...document.querySelectorAll('.seg')].map((group) => {
+    const chosen = group.querySelectorAll('[aria-pressed="true"], [aria-checked="true"]');
+    const other = [...group.children].find((option) => option !== chosen[0]);
+    const look = (node) => getComputedStyle(node);
+    return {
+        name: group.getAttribute('aria-label'),
+        chosen: chosen.length,
+        ground: look(group).backgroundColor,
+        fill: look(chosen[0]).backgroundColor,
+        text: look(chosen[0]).color,
+        otherFill: look(other).backgroundColor,
+        otherText: look(other).color,
+    };
+})"""
+
+# The other controls and the empty card that stand on the same ground as the groups.
+_ON_THE_GROUND_JS = """() => [
+    ['the Run menu', document.querySelector('.viewer .menu-button')],
+    ['Loop', document.querySelector('.viewer .loop-btn')],
+    ['No object selected', document.querySelector('.viewer .side-card .panel-state-title')],
+].map(([name, node]) => {
+    let ground = node;
+    while (getComputedStyle(ground).backgroundColor === 'rgba(0, 0, 0, 0)')
+        ground = ground.parentElement;
+    return [name, getComputedStyle(node).color, getComputedStyle(ground).backgroundColor];
+})"""
+
+
+def test_the_selected_option_stands_out_in_both_themes_and_every_viewer_style(
+    demo_session: _Session, shots: Path
+) -> None:
+    """Colour by, Boxes, Speed and the camera strip's All | Agent: the chosen option differs
+    from its group by 3:1 or more and every option's text is 4.5:1 or more on what is behind
+    it, in the light and the dark theme and in the viewer styles that are dark in both. So is
+    the text of the Run menu, Loop and the empty card of the selected object."""
+    page = demo_session.page
+    page.get_by_role("group", name="Boxes", exact=True).scroll_into_view_if_needed()
+    # The strip comes with the camera frame, which is an answer of its own.
+    strip = page.locator(".cam-strip").get_by_role("radiogroup", name="Camera strip")
+    strip.wait_for(timeout=10000)
+    seen: list[tuple[str, dict[str, Any]]] = []
+    problems: list[str] = []
+    for style in ("classic", "studio", "instrument", "cinema"):
+        page.evaluate(
+            "(style) => window.dispatchEvent(new CustomEvent('coperceive-viewer-style',"
+            " { detail: { viewer_style: style } }))",
+            style,
+        )
+        page.wait_for_function(
+            "(style) => document.querySelector('.viewer').dataset.viewerStyle === style",
+            arg=style,
+        )
+        for theme in ("dark", "light"):
+            _use_theme(page, theme)
+            groups = cast(list[dict[str, Any]], page.evaluate(_SEGMENTS_JS))
+            seen += [(f"{style} {theme} {group['name']}", group) for group in groups]
+            for name, text, ground in cast(list[list[str]], page.evaluate(_ON_THE_GROUND_JS)):
+                ratio = _contrast(text, ground)
+                if ratio < 4.5:
+                    problems.append(f"{style} {theme} {name}: {ratio:.2f}:1, 4.5:1 is needed")
+            if style == "classic":
+                page.screenshot(path=str(shots / f"selected-options-{theme}.png"))
+            elif style == "studio" and theme == "light":
+                page.screenshot(path=str(shots / "selected-options-studio-light.png"))
+
+    names = {"Colour by", "Boxes", "Speed", "Camera strip"}
+    assert names <= {str(group["name"]) for _, group in seen}, seen
+    assert len(seen) >= 8 * len(names), seen
+    for where, group in seen:
+        assert group["chosen"] == 1, (where, group)
+        assert group["otherFill"] == "rgba(0, 0, 0, 0)", (where, group)
+        for what, least, front, back in (
+            ("the selected option", 3.0, group["fill"], group["ground"]),
+            ("its text", 4.5, group["text"], group["fill"]),
+            ("another option's text", 4.5, group["otherText"], group["ground"]),
+        ):
+            ratio = _contrast(front, back)
+            if ratio < least:
+                problems.append(f"{where}: {what} is {ratio:.2f}:1, {least}:1 is needed")
+    assert problems == [], "\n".join(problems)
+
+
+def test_the_paper_checkboxes_stand_beside_their_labels(
+    demo_session: _Session, shots: Path
+) -> None:
+    """Every checkbox of the Paper panel is on one line with its label: the box first, the
+    text right after it at the same height, as it is written and not in capitals. Decimals and
+    Web address are on one line too, the text first and the field right after it."""
+    page = demo_session.page
+    _open_export(page)
+    page.check("#paper-qualitative")
+    page.check("#paper-capsules")
+    for theme in ("dark", "light"):
+        _use_theme(page, theme)
+        page.locator(".paper-export").screenshot(path=str(shots / f"paper-panel-{theme}.png"))
+
+    rows = cast(
+        list[dict[str, Any]],
+        page.evaluate(
+            """() => [...document.querySelectorAll('.paper-export input[type=checkbox],'
+                + ' #paper-decimals, #paper-capsule-address')].map((input) => {
+                const checkbox = input.type === 'checkbox';
+                const label = input.closest('label');
+                const text = [...label.childNodes].find((node) => node.nodeType === 3);
+                const range = document.createRange();
+                range.selectNode(text);
+                const box = input.getBoundingClientRect();
+                const words = range.getBoundingClientRect();
+                return {
+                    name: text.textContent,
+                    checkbox,
+                    width: box.width,
+                    gap: checkbox ? words.left - box.right : box.left - words.right,
+                    lower: (words.top + words.bottom) / 2 - (box.top + box.bottom) / 2,
+                    capitals: getComputedStyle(label).textTransform,
+                };
+            })"""
+        ),
+    )
+    names = {row["name"] for row in rows}
+    assert {"Object counts", "Qualitative frames", "Reproducibility capsules"} <= names, rows
+    assert {"Decimals", "Web address (optional)"} <= names, rows
+    wrong = [
+        row
+        for row in rows
+        if (row["checkbox"] and row["width"] > 20)
+        or not 0 <= row["gap"] <= 12
+        or abs(row["lower"]) > 3
+        or row["capitals"] != "none"
+    ]
+    assert wrong == [], wrong
+
+
+def test_the_curve_labels_do_not_cover_the_curves(demo_session: _Session, shots: Path) -> None:
+    """The names "Precision · Recall" and "FP" stand left of their curves, clear of "boxes in
+    range" and of each other, and the curves are as wide as the slider, so a sample is at one
+    place in both."""
+    page = demo_session.page
+    for theme in ("dark", "light"):
+        _use_theme(page, theme)
+        page.locator(".timeline").screenshot(path=str(shots / f"timeline-{theme}.png"))
+
+    found = cast(
+        dict[str, Any],
+        page.evaluate(
+            """() => {
+                const edges = (node) => {
+                    const box = node.getBoundingClientRect();
+                    return [box.left, box.top, box.right, box.bottom];
+                };
+                const labels = [...document.querySelectorAll('.spark-eval span')];
+                return {
+                    timeline: edges(document.querySelector('.timeline')),
+                    track: edges(document.querySelector('.timeline .track')),
+                    curves: [...document.querySelectorAll('.spark-eval svg')].map(edges),
+                    labels: [document.querySelector('.hist-label'), ...labels].map((node) => ({
+                        text: node.textContent,
+                        edges: edges(node),
+                        cut: node.scrollWidth > node.clientWidth,
+                    })),
+                };
+            }"""
+        ),
+    )
+
+    def meet(a: list[float], b: list[float]) -> bool:
+        return min(a[2], b[2]) - max(a[0], b[0]) > 0.5 and min(a[3], b[3]) - max(a[1], b[1]) > 0.5
+
+    labels = cast(list[dict[str, Any]], found["labels"])
+    assert [label["text"] for label in labels] == ["boxes in range", "Precision · Recall", "FP"]
+    for index, label in enumerate(labels):
+        for curve in found["curves"]:
+            assert not meet(label["edges"], curve), (label, curve)
+        for other in labels[index + 1 :]:
+            assert not meet(label["edges"], other["edges"]), (label, other)
+        assert not label["cut"], label
+        assert label["edges"][0] >= found["timeline"][0], (label, found["timeline"])
+        assert label["edges"][3] <= found["timeline"][3], (label, found["timeline"])
+    for curve in found["curves"]:
+        assert curve[0] == pytest.approx(found["track"][0], abs=0.5), found
+        assert curve[2] == pytest.approx(found["track"][2], abs=0.5), found
+
+
+def _library_scene(number: int) -> dict[str, object]:
+    """One made-up scene as the desktop library lists it."""
+    scene_id = f"demo_crossing_{number:05d}"
+    agents = [
+        {"agent_id": f"car_{index}", "agent_type": "vehicle", "cameras": 4, "lidars": 1}
+        for index in range(1, 2 + number)
+    ]
+    return {
+        "scene_id": scene_id,
+        "path": f"/scenes/{scene_id}",
+        "dataset": "Example dataset",
+        "town": "Example town",
+        "duration_s": 8.0 + 2 * number,
+        "sample_count": 80 + 20 * number,
+        "rate_hz": 10.0,
+        "agent_count": len(agents),
+        "agents": agents,
+        "sensor_modalities": ["camera", "lidar"],
+        "size_bytes": 120_000_000 * number,
+        "has_images": "full",
+        "has_thumbnail": False,
+        "has_map": True,
+        "is_complete": True,
+        "is_valid": True,
+    }
+
+
+def test_the_library_keeps_check_and_open_in_view_in_a_1280_pixel_window(
+    browser: Browser, demo_viewer_url: str, shots: Path
+) -> None:
+    """At 1280x800 the Library leaves out Modalities and Agents, which the panel beside it
+    shows, so the table fits and Check and Open are in view without scrolling sideways. In a
+    1600 px window every column is there."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    session = _Session(page, demo_viewer_url)
+    # Get Data, a hidden tab of the same page, has a table and a panel too.
+    grid = page.get_by_role("grid", name="Library scenes")
+    headers = grid.locator("[role=columnheader]")
+    try:
+        page.goto(f"{demo_viewer_url}/#/connect", wait_until="networkidle")
+        page.get_by_role("button", name=f"Open scene {DEMO_SCENE}").wait_for(timeout=10000)
+        page.evaluate(
+            "(scenes) => window.dispatchEvent("
+            "new CustomEvent('coperceive-test-library-seed', { detail: { scenes } }))",
+            [_library_scene(number) for number in (1, 2, 3, 4)],
+        )
+        panel = page.get_by_role("complementary", name="Selected scene")
+        panel.get_by_text("demo_crossing_00001").wait_for(timeout=10000)
+        for theme in ("dark", "light"):
+            _use_theme(page, theme)
+            page.screenshot(path=str(shots / f"library-1280x800-{theme}.png"))
+
+        needed, room = grid.evaluate(
+            "(grid) => [grid.parentElement.scrollWidth, grid.parentElement.clientWidth]"
+        )
+        assert needed <= room, f"the table needs {needed} px and has {room} px"
+        narrow = ["Scene", "Dataset · town", "Duration", "Size", "Check", ""]
+        assert headers.all_text_contents() == narrow
+        beside = panel.bounding_box()
+        assert beside is not None
+        opens = page.get_by_role("button", name=re.compile("^Open scene "))
+        assert opens.count() == 4
+        for index in range(opens.count()):
+            box = opens.nth(index).bounding_box()
+            assert box is not None and box["x"] + box["width"] <= beside["x"], (box, beside)
+        # What the table leaves out is in the panel.
+        told = panel.inner_text()
+        assert "2 agents" in told.lower(), told
+        assert "4 cam · 1 LiDAR" in told, told
+
+        page.set_viewport_size({"width": 1600, "height": 1000})
+        headers.nth(7).wait_for(state="attached", timeout=10000)
+        assert headers.all_text_contents() == [
+            "Scene",
+            "Dataset · town",
+            "Duration",
+            "Agents",
+            "Modalities",
+            "Size",
+            "Check",
+            "",
+        ]
         assert session.errors == [], session.errors
     finally:
         page.close()
