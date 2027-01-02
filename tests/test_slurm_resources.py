@@ -381,6 +381,7 @@ def test_the_runs_own_values_win_over_the_manifest_and_the_default(
     ]
     head = ["#SBATCH --job-name=model-fake-r1", "#SBATCH --partition=test-partition"]
     middle = ["#SBATCH --cpus-per-task=1", "#SBATCH --mem=2G", "#SBATCH --time=00:20:00"]
+    middle.append("#SBATCH --signal=B:TERM@120")
 
     # The default: a GPU model asks for gpu:1, a CPU model for nothing; no constraint.
     plan = _plan(roots, _manifest(gpu=True), tmp_path)
@@ -483,7 +484,7 @@ def test_without_the_options_a_shipped_models_header_is_its_manifests(
     assert resources.gpu
     pinned = resources.slurm_constraint or None
     header = _sbatch_lines(text)
-    expected = ["job-name", "partition", "gres", "cpus-per-task", "mem", "time"]
+    expected = ["job-name", "partition", "gres", "cpus-per-task", "mem", "time", "signal"]
     expected += ["constraint"] if pinned else []
     expected += ["output", "error", "mail-type"]
     assert [line.split("=", 1)[0] for line in header] == [f"#SBATCH --{name}" for name in expected]
@@ -569,7 +570,7 @@ def test_without_the_new_flags_the_cli_prints_what_it_printed_before(
     roots: Roots, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """No flag and no variable: no source line, no comment, and the header of a CPU model
-    without a constraint, exactly as before the flags existed."""
+    without a constraint."""
     main(_cli(roots, tmp_path))
     text = capsys.readouterr().out
     logs = (tmp_path / "logs").resolve()
@@ -579,6 +580,7 @@ def test_without_the_new_flags_the_cli_prints_what_it_printed_before(
         "#SBATCH --cpus-per-task=1",
         "#SBATCH --mem=2G",
         "#SBATCH --time=00:20:00",
+        "#SBATCH --signal=B:TERM@120",
         f"#SBATCH --output={logs}/%x-%j.out",
         f"#SBATCH --error={logs}/%x-%j.err",
         "#SBATCH --mail-type=END,FAIL",
@@ -714,7 +716,8 @@ def test_a_job_that_loads_no_modules_runs_on_without_module(roots: Roots, tmp_pa
         pytest.skip("no bash")
     script = _plan(roots, _manifest(), tmp_path, scratch_template=_job_scratch(tmp_path)).script
     lines = script.splitlines()
-    assert "module purge" not in lines and not any(line in lines for line in MODULE_GUARD)
+    # All of the guard but its last line, a plain `fi`.
+    assert "module purge" not in lines and not any(line in lines for line in MODULE_GUARD[:-1])
     guarded = lines.index(MODULE_PURGE_IF_PRESENT[-1])
     assert tuple(lines[guarded - 2 : guarded + 1]) == MODULE_PURGE_IF_PRESENT
 

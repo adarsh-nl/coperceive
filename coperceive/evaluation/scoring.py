@@ -6,7 +6,8 @@
 recorded in ``run.json``, else the default), evaluates every scene, and writes
 ``<predictions>/<run_id>/evaluation.json``: that scoring ran, under which protocol and
 config (its SHA-256), with what result (docs/spec/predictions.md, §``evaluation.json``).
-The record is written on failure as well, so an older record never outlives a rerun.
+A scoring that fails is recorded too. When the run has the results of an earlier scoring they
+stay as they are, and the failure goes beside their record, into ``evaluation.failed.json``.
 
 With an evaluation preset (``--preset``) the config is the preset's, whatever ``run.json``
 recorded, and the preset's id and hash are written beside the config, never inside it: as
@@ -23,7 +24,9 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import cast
 
 from coperceive.evaluation.config import (
     ConfigError,
@@ -34,10 +37,13 @@ from coperceive.evaluation.config import (
 )
 from coperceive.evaluation.evaluate import RunReport, evaluate_run
 from coperceive.evaluation.predictions import (
+    EVALUATION_FILE,
+    FAILURE_FILE,
     RUN_FILE,
     PredictionError,
     check_run_id,
     read_run_meta,
+    replace_file,
 )
 from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import config_protocol_label
@@ -50,7 +56,6 @@ from coperceive.evaluation.requirements import (
 )
 from coperceive.scene_fingerprint import Fingerprint, scene_fingerprint
 
-EVALUATION_FILE = "evaluation.json"
 RECORD_FORMAT = "coperceive-evaluation"
 RECORD_FORMAT_VERSION = 1
 
@@ -184,7 +189,11 @@ def score_run(
     anything is scored; with ``strict_requirements`` a contradicted one stops the scoring.
     A user error (bad config, unknown preset, a contradiction in strict mode, no
     ``run.json``, ...) is written into the record as ``status: failed`` when the run
-    directory exists, then raised unchanged. The record of a strict refusal keeps the
+    directory exists, then raised unchanged. With a :func:`good_record` from before, that
+    record and the files it describes stay, and the failure is written to
+    ``evaluation.failed.json``; so is a scoring in which a scene failed while the record
+    from before is ``ok`` (:func:`replace_earlier`), and one that found no scene with boxes,
+    which is then an error too. The record of a strict refusal keeps the
     requirement results, so the report the user asked strictness for is not lost; its
     ``preset`` stays ``null`` like every failed record's, since nothing was scored under it.
     ``fingerprint`` is that of :func:`~coperceive.evaluation.evaluate.evaluate_run`.
@@ -209,11 +218,20 @@ def score_run(
             preset=None if chosen is None else chosen.reference,
             record_preset=True,
             fingerprint=fingerprint,
+            before_install=partial(replace_earlier, predictions_root, run_id),
         )
+        nothing = not report.evaluated and not report.errors
+        if nothing and good_record(predictions_root, run_id) is not None:
+            raise PredictionError(
+                "no scene of this run was scored: none of the selected scenes has boxes. Run the "
+                "model on them first, or select scenes that it has finished"
+            )
     except Exception as exc:
+        kept = good_record(predictions_root, run_id) is not None
         _write_record(
             predictions_root,
             run_id,
+            FAILURE_FILE if kept else EVALUATION_FILE,
             _record(
                 run_id,
                 command=command,
@@ -227,9 +245,11 @@ def score_run(
             ),
         )
         raise
+    kept = _keeps_earlier(predictions_root, run_id, report)
     _write_record(
         predictions_root,
         run_id,
+        FAILURE_FILE if kept else EVALUATION_FILE,
         _record(
             run_id,
             command=command,
@@ -245,14 +265,28 @@ def score_run(
     return Scoring(report=report, config=config, preset=chosen, requirements=requirements)
 
 
-def discard_record(predictions_root: Path, run_id: str) -> None:
-    """Remove the run's ``evaluation.json``, if it has one.
+def replace_earlier(predictions_root: Path, run_id: str, report: RunReport) -> bool:
+    """The ``before_install`` of ``evaluate_run``: may the files of this scoring replace those
+    of an earlier one? Not when a scene failed and the record from before is ``ok``, and not
+    when no scene was scored and that record stands for results.
 
-    For a caller that scores the run again through ``evaluate_run`` and writes no record of
-    its own (the robustness sweep without ``--preset``): the record of an earlier scoring
-    would otherwise describe ``metrics.json`` files it did not write.
+    Otherwise the records go first. A process that is killed between the files then leaves a
+    run that is not scored, never a record of other files. A caller that writes no record of its
+    own (the robustness sweep without ``--preset``) leaves none that describes ``metrics.json``
+    files it did not write.
     """
-    (predictions_root / check_run_id(run_id) / EVALUATION_FILE).unlink(missing_ok=True)
+    if _keeps_earlier(predictions_root, run_id, report):
+        return False
+    for name in (EVALUATION_FILE, FAILURE_FILE):
+        (predictions_root / check_run_id(run_id) / name).unlink(missing_ok=True)
+    return True
+
+
+def _keeps_earlier(predictions_root: Path, run_id: str, report: RunReport) -> bool:
+    earlier = good_record(predictions_root, run_id)
+    if earlier is None:
+        return False
+    return not report.evaluated or (bool(report.errors) and earlier["status"] == "ok")
 
 
 def read_record(predictions_root: Path, run_id: str) -> dict[str, object] | None:
@@ -262,6 +296,34 @@ def read_record(predictions_root: Path, run_id: str) -> dict[str, object] | None
         return None
     value = json.loads(path.read_text(encoding="utf-8"))
     return value if isinstance(value, dict) else None  # pyright: ignore[reportUnknownVariableType]
+
+
+def good_record(predictions_root: Path, run_id: str) -> dict[str, object] | None:
+    """The run's ``evaluation.json`` when it stands for results (``ok`` or ``errors``), which a
+    scoring that fails must leave alone. ``None`` also for a file that cannot be read."""
+    record = _readable(predictions_root, run_id, EVALUATION_FILE)
+    return record if record is not None and record.get("status") in ("ok", "errors") else None
+
+
+def read_failure(predictions_root: Path, run_id: str) -> dict[str, object] | None:
+    """The run's ``evaluation.failed.json``: the last scoring, when it failed and the results of
+    an earlier one were kept. ``None`` without that one's ``evaluation.json``, and when a later
+    scoring wrote it."""
+    failure = _readable(predictions_root, run_id, FAILURE_FILE)
+    record = _readable(predictions_root, run_id, EVALUATION_FILE)
+    if failure is None or record is None:
+        return None
+    older = str(failure.get("created_utc")) < str(record.get("created_utc"))
+    return None if older else failure
+
+
+def _readable(predictions_root: Path, run_id: str, name: str) -> dict[str, object] | None:
+    try:
+        path = predictions_root / check_run_id(run_id) / name
+        value: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, PredictionError):
+        return None
+    return cast(dict[str, object], value) if isinstance(value, dict) else None
 
 
 def _record(
@@ -312,24 +374,28 @@ def _record(
     return record
 
 
-def _write_record(predictions_root: Path, run_id: str, record: dict[str, object]) -> None:
+def _write_record(
+    predictions_root: Path, run_id: str, name: str, record: dict[str, object]
+) -> None:
     directory = predictions_root / run_id
     if not (directory / RUN_FILE).is_file():
         return
-    (directory / EVALUATION_FILE).write_text(
-        json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+    replace_file(directory / name, lambda path: path.write_text(text, encoding="utf-8"))
 
 
 __all__ = [
     "EVALUATION_FILE",
+    "FAILURE_FILE",
     "RECORD_FORMAT",
     "RECORD_FORMAT_VERSION",
     "Scoring",
     "config_sha256",
-    "discard_record",
+    "good_record",
+    "read_failure",
     "read_record",
     "recorded_protocol",
+    "replace_earlier",
     "resolve_config",
     "resolve_scoring",
     "score_run",

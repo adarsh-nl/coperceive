@@ -13,9 +13,10 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -33,6 +34,9 @@ FORMAT = "coperceive-predictions"
 FORMAT_VERSION = 1
 RUN_FILE = "run.json"
 BOXES_FILE = "boxes.parquet"
+# The records of a scoring (§``evaluation.json``, §``evaluation.failed.json``).
+EVALUATION_FILE = "evaluation.json"
+FAILURE_FILE = "evaluation.failed.json"
 QUATERNION_TOLERANCE = 1e-6
 # The key of the boxes.parquet metadata that holds what the file says beside its rows, as one
 # JSON object (§The recorded outputs, §The recorded scene).
@@ -441,7 +445,10 @@ def write_run(
     row needs a ``scene_id`` and a ``source`` listed in ``meta``. Checks against
     the scene itself (agent, pose time) are :func:`validate_boxes`, run by the
     caller before this. A scene that already has ``boxes.parquet`` is refused
-    unless ``force``; nothing is written before every row and target passed.
+    unless ``force``; nothing is written before every row and target passed. Each file
+    replaces the earlier one in one step, so a process that is killed leaves the earlier file or
+    the new one, never a part of one. When boxes are replaced the records of the run's scoring
+    go: the scores were those of the earlier boxes.
 
     ``scene_ids`` names scenes the run covers whether or not they have a row: a
     model that found nothing in a scene still processed it. Each gets a
@@ -493,7 +500,8 @@ def write_run(
             )
         targets[scene_id] = target
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / RUN_FILE).write_text(json.dumps(meta.to_json(), indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(meta.to_json(), indent=2) + "\n"
+    replace_file(run_dir / RUN_FILE, lambda path: path.write_text(text, encoding="utf-8"))
     for scene_id, target in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         schema = BOX_SCHEMA
@@ -501,8 +509,31 @@ def write_run(
         if record:
             schema = schema.with_metadata(record)
         table = pa.Table.from_pylist(by_scene[scene_id], schema=schema)
-        pq.write_table(table, target)
+        _write_table(table, target)
     return tuple(targets)
+
+
+def _write_table(table: pa.Table, target: Path) -> None:
+    def write(path: Path) -> None:
+        pq.write_table(table, path)
+        if target.exists():
+            # Before the earlier boxes go: a kill in between leaves a run that is not scored.
+            for name in (EVALUATION_FILE, FAILURE_FILE):
+                (target.parent.parent / name).unlink(missing_ok=True)
+
+    replace_file(target, write)
+
+
+def replace_file(target: Path, write: Callable[[Path], object]) -> None:
+    """``write`` a file beside ``target`` and put it in its place. A part that a killed process
+    left there is written over."""
+    part = target.with_name(f".{target.name}.part")
+    try:
+        write(part)
+        os.replace(part, target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def _record(

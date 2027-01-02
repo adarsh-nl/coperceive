@@ -444,6 +444,25 @@ def test_a_sweep_with_a_cell_of_an_earlier_scene_is_refused_before_any_cell_runs
     assert len(starts) == 2
 
 
+@pytest.mark.parametrize("form", [(), ("--slurm-array",)])
+def test_the_jobs_of_a_sweep_with_a_cell_of_an_earlier_scene_are_refused_before_a_script(
+    scenes: Path, capsys: pytest.CaptureFixture[str], form: tuple[str, ...]
+) -> None:
+    """A job goes on with the cell's run folder, so it would refuse the cell itself."""
+    slurm = ["--slurm", "--slurm-partition", "test-partition", *form]
+    slurm += ["--slurm-scratch-template", "/scratch/$USER/$SLURM_JOB_ID"]
+    slurm += ["--slurm-logs", str(scenes.parent / "logs")]
+    slurm += ["--slurm-results", str(scenes.parent / "results")]
+    scripts = _out(scenes) / ".slurm"
+    main(_sweep(scenes, "pose_noise_xy: [1.0]"))
+    _prepare_again(scenes)
+    error = _refused(_sweep(scenes, TWO_CELLS, *slurm), capsys)
+    assert "No script was written: run 'job-" in error and "prepared again with other" in error
+    assert "Use --force to compute these scenes again" in error and not scripts.exists()
+    main(_sweep(scenes, TWO_CELLS, *slurm, "--force"))
+    assert scripts.is_dir()
+
+
 def test_score_only_refuses_an_earlier_scene_with_a_way_out_that_it_allows(
     scenes: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -501,6 +520,25 @@ def test_boxes_of_another_preparation_are_not_scored(
     main(["eval", "run", "a", "--root", str(earlier), "--predictions", str(_out(scenes))])
     recorded = _metrics(scenes, "a")["scene_preparation"]
     assert recorded["scored_on"] == recorded["boxes_from"] == _fingerprint(earlier / "coop")
+
+
+def test_a_scene_prepared_again_does_not_cost_the_scores_it_had(
+    scenes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(scenes)
+    _eval(scenes, "a")
+    files = _files(_out(scenes) / "a")
+    _prepare_again(scenes)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        _eval(scenes, "a")
+    assert stopped.value.code == 1
+    assert "1 of 1 scenes could not be scored, so the earlier scoring" in capsys.readouterr().err
+    after = _files(_out(scenes) / "a")
+    failure = after.pop("evaluation.failed.json", None)
+    assert after == files
+    assert failure is not None
+    assert "belong to another preparation of this scene" in json.loads(failure)["errors"][0]
 
 
 def test_boxes_that_record_no_scene_are_scored_and_a_comparison_says_it_is_not_known(

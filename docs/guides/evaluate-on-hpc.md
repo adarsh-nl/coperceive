@@ -163,6 +163,13 @@ A job that loads environment modules first checks that its shell has the `module
    ```
 4. Verifies `run.json` (and `boxes.parquet` when `boxes_written` is non-zero) and exits with `$RC`.
 
+### At the time limit or after a cancel
+
+- **What happens.** The scheduler signals the job before its time limit: a tenth of the limit before it, at least 60 and at most 300 seconds (no signal for a limit below 5 minutes). The job passes the signal on. The run stops within seconds, drops the scene it is in, and writes `run.json` with the status `partial`.
+- **What is kept.** Every finished scene, with the logs. Nothing is scored in that job: the error log says `eval run skipped: the job was asked to stop`.
+- **What you see.** The job ends with exit 4 and the output log has `model run exit 4`. The error log has `stop requested: this job ends early, its finished scenes are kept`. After a cancel, Slurm may kill the job before it has written these lines; the finished scenes are kept all the same.
+- **What to do.** Use **Re-run with same plan** ([Run a job again](#run-a-job-again)). It runs only the scenes that are missing, and scores the run when the plan scores.
+
 ---
 
 ## 5. Job watch
@@ -174,11 +181,14 @@ After you confirm **Submit job** in the dialog, **Job watch** (`JobWatch.tsx`) o
 - While active, **Live output** counts streamed predictions (`<N> new prediction(s)`).
 - When ended:
   - **Custom pipelines**: **Run report** reads `metrics.json` or shows `"The pipeline wrote no metrics.json, so the run is incomplete or partial. The contract requires metrics.json before a successful exit."` On failure (`state === "failed"`), shows **Run failed.**, the last 50 stderr lines, and `"Next action: Open the stderr tail above, fix the reported cause (checkpoint, environment, or split), then submit a new run from this plan."`
+  - **Built-in runs that stopped early** (a failed job with exit `4`): `The model run stopped before every scene was done: it reached a time limit or was cancelled.`, the last 50 stderr lines, and `Next action: The finished scenes are kept. In Run history, choose "Re-run with same plan" to run only the missing ones.` Any other failure of a built-in run shows **Run failed.** as above.
   - **Built-in runs — Scoring panel (`PR #245`)** (when **Score the run after it finishes** was enabled):
     - `Reading the scoring record…` while reading `evaluation.json`.
     - `Scored.` — shows `AP protocol: <protocol>`, `Evaluation preset: <id> (sha256 <first 12 characters>)` when `evaluation.json` records one, `<N> scene(s) scored[, <N> skipped][, <N> failed to score]`, and `"Per-scene AP is in each scene's metrics.json; the run's pooled AP is what coperceive eval report prints."`
-    - `Model finished, scoring failed.` (red, on exit `5`) — shows the `evaluation.json` error (or `"No evaluation.json was written (the run left no run.json to score); the stderr tail below says why."`), up to 5 failing scenes, protocol/counts, and `"The model run itself completed."` below.
-    - `The model's finished scenes were scored.` — partial model run (exit `3` or `4`) whose finished scenes were scored; keeps the **Run failed.** panel below.
+    - `Model finished, scoring failed.` (red, on exit `5`) — shows the `evaluation.json` error (or `"No evaluation.json was written (the run left no run.json to score, or the job was asked to stop before the run was scored); the stderr tail below says why."`), up to 5 failing scenes, protocol/counts, and `"The model run itself completed."` below. When the run had been scored before, the reason comes from `evaluation.failed.json` and `The earlier scores are still there, from <time>:` stands above the protocol and counts, which are those of the earlier scoring.
+    - `The last scoring failed. The earlier scores are still there.` (red) — a later scoring of the run failed and replaced nothing; its reason, then the facts of the earlier one.
+    - `The model's finished scenes were scored.` — partial model run (exit `3`) whose finished scenes were scored; keeps the failure panel below.
+    - `The run stopped early. It has scores, perhaps from an earlier job.` — the job ended with exit `4`, was cancelled or reached its time limit, and the run has an `evaluation.json`. The next line says when it was scored: a job that was asked to stop is not scored, so the scores can be older than the scenes it finished.
     - `Not scored: the model did not finish, so the job did not score it.` — model failure or timeout with no `evaluation.json`.
     - `Not scored: the job wrote no evaluation.json.` (red) — job exited `0` without writing `evaluation.json`.
     - `Scoring had errors.` / `Scoring failed.` — `evaluation.json` recorded `status: "errors"` or `"failed"`.

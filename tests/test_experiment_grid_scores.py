@@ -194,6 +194,19 @@ def test_a_cell_whose_run_is_not_whole_has_a_reason_and_no_number(
     assert "\n" not in cells[2]["reason"]
 
 
+def test_a_cell_keeps_its_scores_when_it_is_scored_again_by_mistake(
+    grid: Grid, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grid.run(0)
+    assert grid.scores(capsys)[0] == 0
+    before = grid.document()
+    words = ["eval", "run", grid.tasks[0].run_id, "--root", str(grid.site.scenes)]
+    assert _code([*words, "--predictions", str(grid.site.out), "--preset", "nope-v1"]) == 1
+    code, _, err = grid.scores(capsys)
+    assert code == 0, err
+    assert grid.document() == before
+
+
 def test_a_reason_that_quotes_a_file_is_one_short_line_of_printable_text(
     grid: Grid, capsys: pytest.CaptureFixture[str]
 ) -> None:

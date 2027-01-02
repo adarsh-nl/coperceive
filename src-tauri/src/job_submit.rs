@@ -40,6 +40,62 @@ pub const DEFAULT_WALLTIME: &str = "04:00:00";
 /// Number of frames a contract check runs (the plan's stored script), for reference.
 pub const SUBMIT_TIMEOUT_SECS: u64 = SUBMIT_TIMEOUT.as_secs();
 
+/// A built-in run's job gets its signal a tenth of its time limit before the limit, but at
+/// least STOP_NOTICE_MIN_S and at most STOP_NOTICE_MAX_S; a job below STOP_NOTICE_FLOOR_S gets
+/// none. The CLI's job has the same numbers (coperceive/models/slurm.py).
+const STOP_NOTICE_MIN_S: u64 = 60;
+const STOP_NOTICE_MAX_S: u64 = 300;
+const STOP_NOTICE_FLOOR_S: u64 = 300;
+
+/// How many seconds before the time `limit` a built-in run's job is asked to stop; None for a
+/// limit too short to give some of it away, and for one that is no duration (`UNLIMITED`).
+fn stop_notice_s(limit: &str) -> Option<u64> {
+    let seconds = crate::run_plan::slurm_seconds(limit)?;
+    (seconds >= STOP_NOTICE_FLOOR_S)
+        .then(|| (seconds / 10).clamp(STOP_NOTICE_MIN_S, STOP_NOTICE_MAX_S))
+}
+
+/// The stop of a built-in run's job, word for word `STOP_LINES` of coperceive/models/slurm.py
+/// (tests/test_plan_parity.py compares them). A step (the run, then the scoring) runs in the
+/// background: for a command in the foreground bash would run the trap only after that command
+/// has ended. The trap passes the stop on and the loop waits again, because a signal ends
+/// `wait` early. rsync sets its own handlers, also for a signal that its shell ignores, so
+/// `trap ''` alone does not protect a copy.
+const STOP_LINES: [&str; 32] = [
+    "# Before its time limit or after a cancel the job gets a signal. It is passed on to the step",
+    "# that runs, which then ends early. Every finished scene is kept.",
+    "STOPPED=",
+    "STEP=",
+    "run_step() {",
+    "  \"$@\" &",
+    "  STEP=$!",
+    "  [ -z \"$STOPPED\" ] || kill -TERM \"$STEP\" 2>/dev/null || true",
+    "  WAITING=1",
+    "  while [ -n \"$WAITING\" ]; do",
+    "    WAITING=",
+    "    wait \"$STEP\"",
+    "    STEP_RC=$?",
+    "  done",
+    "  STEP=",
+    "  return \"$STEP_RC\"",
+    "}",
+    "# A signal ends rsync with 20 even when this shell ignores it: that copy is started again.",
+    "rsync() {",
+    "  local rc=20",
+    "  while [ \"$rc\" -eq 20 ]; do",
+    "    rc=0",
+    "    command rsync \"$@\" || rc=$?",
+    "  done",
+    "  return \"$rc\"",
+    "}",
+    "trap '",
+    "  STOPPED=1",
+    "  WAITING=1",
+    "  [ -z \"$STEP\" ] || kill -TERM \"$STEP\" 2>/dev/null || true",
+    "  echo \"stop requested: this job ends early, its finished scenes are kept\" >&2",
+    "' TERM INT",
+];
+
 /// What the user can change in Advanced before submitting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -392,6 +448,10 @@ pub fn render_run_script(
         "#SBATCH --time={}",
         defaults.time_limit.clone().unwrap_or_default()
     ));
+    if let Some(notice) = defaults.time_limit.as_deref().filter(|_| builtin).and_then(stop_notice_s) {
+        // B: the job's shell alone, whose trap passes it on (STOP_LINES).
+        lines.push(format!("#SBATCH --signal=B:TERM@{notice}"));
+    }
     // The run's own node features first, as plan_sbatch takes --slurm-constraint: that pair
     // is the user's statement, and the scheduler judges it. Else the manifest's GPU pin,
     // written whatever type discovery found, with a typed GPU request checked against it.
@@ -500,15 +560,19 @@ pub fn render_run_script(
     if builtin {
         // As plan_sbatch: the run's status is kept so the work directory's logs and
         // artefacts come home whether or not it finished; then the job exits with it.
+        lines.extend(STOP_LINES.map(str::to_string));
         lines.push(
             "# The run's exit status is kept: its logs and artefacts come home below either way."
                 .to_string(),
         );
         lines.push("set +e".to_string());
+        lines.push("run_step \\".to_string());
         lines.push(run_line);
         lines.push("RC=$?".to_string());
         lines.push("set -e".to_string());
         lines.push("echo \"model run exit $RC\"".to_string());
+        lines.push("(  # A second signal ends no copy: only this job's shell notes it.".to_string());
+        lines.push("trap '' TERM INT".to_string());
         // `model run` made the run directory unless it failed early; made here either way
         // so the record lands, as plan_sbatch's `mkdir -p "$SCRATCH/out/$RUN_ID"`.
         lines.push(format!("mkdir -p -m 0700 -- \"$OUT_DIR/{}\"", plan.id));
@@ -525,6 +589,7 @@ pub fn render_run_script(
             "rsync -a {} \"$SCRATCH_DIR/work/\" \"$OUT_DIR/work/\"",
             work_copy_filter(plan)?.join(" ")
         ));
+        lines.push(")".to_string());
         if plan.evaluate {
             lines.extend(evaluate_lines(plan, &|command| match container_image {
                 Some(image) => format!(
@@ -847,9 +912,10 @@ fn capture_interpreter(plan: &RunPlan) -> Result<(String, Option<String>), Strin
 /// `model run --evaluate --slurm` job writes it (`coperceive/models/slurm.py`
 /// `evaluate_lines`): `eval run` on the run's scenes and predictions, guarded by its
 /// `run.json` (none = a failure, never a silent skip), and `RC=5` only when the model
-/// exited 0 and scoring did not. The model's own non-zero code always wins. Unlike the
-/// CLI's job, the app's run writes straight to `$OUT_DIR` and reads its scenes in place,
-/// so there is nothing to stage or copy home. `wrap` puts a container's
+/// exited 0 and scoring did not. The model's own non-zero code always wins. A job that was
+/// asked to stop starts no scoring (`STOPPED` and `run_step` are those of [`STOP_LINES`]).
+/// Unlike the CLI's job, the app's run writes straight to `$OUT_DIR` and reads its scenes in
+/// place, so there is nothing to stage or copy home. `wrap` puts a container's
 /// `apptainer exec` in front, as on the run line.
 fn evaluate_lines(plan: &RunPlan, wrap: &dyn Fn(String) -> String) -> Result<Vec<String>, String> {
     let start = plan
@@ -895,8 +961,13 @@ fn evaluate_lines(plan: &RunPlan, wrap: &dyn Fn(String) -> String) -> Result<Vec
         String::new(),
         "# Score the run after it finishes: as 'eval run' does, on the run's scenes.".to_string(),
         "EVAL_RC=0".to_string(),
-        format!("if [ -f {run_json} ]; then"),
+        "if [ -n \"$STOPPED\" ]; then".to_string(),
+        "  echo \"eval run skipped: the job was asked to stop; submit it again to go on\" >&2"
+            .to_string(),
+        "  EVAL_RC=1".to_string(),
+        format!("elif [ -f {run_json} ]; then"),
         "  set +e".to_string(),
+        "  run_step \\".to_string(),
         format!("  {score}"),
         "  EVAL_RC=$?".to_string(),
         "  set -e".to_string(),
@@ -1774,7 +1845,7 @@ mod tests {
                 id = plan.id
             )
         );
-        assert!(script.contains(&format!("if [ -f \"$OUT_DIR/{}/run.json\" ]; then", plan.id)));
+        assert!(script.contains(&format!("\nelif [ -f \"$OUT_DIR/{}/run.json\" ]; then", plan.id)));
         assert!(script.contains(&format!("  echo \"eval run skipped: no run.json for {}\" >&2", plan.id)));
         // The run line itself is unchanged: scoring is a step of the job, not a flag.
         assert_eq!(lines[run], plain.script.lines().find(|l| l.contains(" model run --manifest ")).unwrap());
@@ -1843,8 +1914,8 @@ mod tests {
         );
     }
 
-    /// The scoring step and the exit after it, run in bash with a stand-in interpreter
-    /// that exits `eval_rc`: the same combinations as the CLI's job test.
+    /// The stop lines, the scoring step and the exit after it, run in bash with a stand-in
+    /// interpreter that exits `eval_rc`: the same combinations as the CLI's job test.
     #[cfg(unix)]
     #[test]
     fn the_scored_jobs_exit_code_combines_as_the_clis() {
@@ -1853,16 +1924,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("root");
         let fake = root.join("python");
-        for (model_rc, eval_rc, has_run_json, expected, skipped) in [
-            (0, 0, true, 0, false),
-            (0, 1, true, 5, false),
-            (3, 0, true, 3, false),
-            (3, 1, true, 3, false),
-            (4, 1, true, 4, false),
-            (1, 0, true, 1, false),
+        for (model_rc, eval_rc, has_run_json, expected, skipped, stopped) in [
+            (0, 0, true, 0, false, false),
+            (0, 1, true, 5, false, false),
+            (3, 0, true, 3, false, false),
+            (3, 1, true, 3, false, false),
+            (4, 1, true, 4, false, false),
+            (1, 0, true, 1, false, false),
             // The model exited 0 without run.json: never scored silently.
-            (0, 0, false, 5, true),
-            (3, 0, false, 3, true),
+            (0, 0, false, 5, true, false),
+            (3, 0, false, 3, true, false),
+            // The job was asked to stop: no scoring is started, and a finished run says so.
+            (4, 0, true, 4, false, true),
+            (0, 0, true, 5, false, true),
         ] {
             std::fs::write(&fake, format!("#!/bin/sh\nexit {eval_rc}\n")).expect("fake");
             std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
@@ -1885,6 +1959,8 @@ mod tests {
                 format!("OUT_DIR={}", shell_quote(&out.display().to_string())),
             ]
             .into_iter()
+            .chain(STOP_LINES.map(str::to_string))
+            .chain(stopped.then(|| "STOPPED=1".to_string()))
             .chain(lines[start..=exit].iter().map(|line| line.to_string()))
             .chain(["exit 0".to_string()])
             .collect::<Vec<_>>()
@@ -1895,6 +1971,11 @@ mod tests {
             assert_eq!(
                 stderr.contains(&format!("eval run skipped: no run.json for {}", plan.id)),
                 skipped,
+                "{stderr}"
+            );
+            assert_eq!(
+                stderr.contains("eval run skipped: the job was asked to stop"),
+                stopped,
                 "{stderr}"
             );
         }
@@ -2688,6 +2769,42 @@ mod tests {
         assert_eq!(SubmitOptions::default().walltime, "", "no implicit 04:00:00");
     }
 
+    /// tests/test_model_slurm.py holds the CLI's job to the same numbers.
+    #[test]
+    fn a_builtin_job_asks_for_a_signal_before_its_time_limit() {
+        for (limit, notice) in [
+            ("00:04:59", None),
+            ("00:05:00", Some(60)),
+            ("00:20:00", Some(120)),
+            ("00:50:00", Some(300)),
+            ("24:00:00", Some(300)),
+            ("1-00:00:00", Some(300)),
+            ("UNLIMITED", None),
+        ] {
+            assert_eq!(stop_notice_s(limit), notice, "{limit}");
+        }
+        let profile = profile("ps");
+        let signals = |plan: &RunPlan, walltime: &str| -> Vec<String> {
+            let options = SubmitOptions { walltime: walltime.into(), ..SubmitOptions::default() };
+            let script = render_run_script(&profile, plan, &options).expect(walltime).script;
+            let lines: Vec<&str> = script.lines().collect();
+            (1..lines.len())
+                .filter(|at| lines[*at].contains("--signal"))
+                .map(|at| format!("{} {}", lines[at - 1], lines[at]))
+                .collect()
+        };
+        let plan = builtin_plan(&profile);
+        assert_eq!(
+            signals(&plan, "0:20:00"),
+            ["#SBATCH --time=00:20:00 #SBATCH --signal=B:TERM@120"]
+        );
+        for short in ["00:04:00", "UNLIMITED"] {
+            assert!(signals(&plan, short).is_empty(), "{short}");
+        }
+        // A custom pipeline does not know the signal: its job is unchanged.
+        assert!(signals(&plan_for_custom(&profile), "04:00:00").is_empty());
+    }
+
     #[test]
     fn a_walltime_over_the_partitions_limit_is_refused_before_the_preview() {
         let profile = profile("ps");
@@ -3156,6 +3273,28 @@ mod tests {
         .expect("unchanged inputs submit");
     }
 
+    /// A built-in plan whose folders are all under `root` and whose interpreter is `python`.
+    #[cfg(unix)]
+    fn plan_under(root: &std::path::Path, python: &std::path::Path) -> (ServerProfile, RunPlan) {
+        let mut profile = profile("ps");
+        profile.data_roots = vec![root.join("data").to_string_lossy().to_string()];
+        profile.code_roots = Vec::new();
+        profile.results_root = root.join("results").to_string_lossy().to_string();
+        profile.scratch_template = format!("{}/scratch/$SLURM_JOB_ID", root.display());
+        profile.environment = EnvironmentSetup {
+            kind: EnvironmentKind::None,
+            ..EnvironmentSetup::default()
+        };
+        let mut plan = builtin_plan(&profile);
+        plan.environment = profile.environment.clone();
+        plan.argv[0] = python.to_string_lossy().to_string();
+        // As save_run_plan records it for this `<python> -m coperceive`.
+        if let Some(found) = plan.run_interpreter.as_mut() {
+            found.python = Some(plan.argv[0].clone());
+        }
+        (profile, plan)
+    }
+
     /// Runs the rendered job with bash against a fake `python` that parses `model run`'s
     /// flags as strictly as argparse does and writes what `model run` writes.
     #[test]
@@ -3197,22 +3336,7 @@ exit "${FAKE_EXIT:-0}"
 "#,
         )
         .expect("write fake python");
-        let mut profile = profile("ps");
-        profile.data_roots = vec![root.join("data").to_string_lossy().to_string()];
-        profile.code_roots = Vec::new();
-        profile.results_root = root.join("results").to_string_lossy().to_string();
-        profile.scratch_template = format!("{}/scratch/$SLURM_JOB_ID", root.display());
-        profile.environment = EnvironmentSetup {
-            kind: EnvironmentKind::None,
-            ..EnvironmentSetup::default()
-        };
-        let mut plan = builtin_plan(&profile);
-        plan.environment = profile.environment.clone();
-        plan.argv[0] = python.to_string_lossy().to_string();
-        // As save_run_plan records it for this `<python> -m coperceive`.
-        if let Some(found) = plan.run_interpreter.as_mut() {
-            found.python = Some(plan.argv[0].clone());
-        }
+        let (profile, plan) = plan_under(&root, &python);
         let script = render_run_script(&profile, &plan, &SubmitOptions::default())
             .expect("render")
             .script;
@@ -3301,6 +3425,92 @@ exit "${FAKE_EXIT:-0}"
         assert_eq!(partial.status.code(), Some(3), "{}", String::from_utf8_lossy(&partial.stderr));
         assert!(run_dir.join("environment.json").is_file(), "{script}");
         assert!(std::path::Path::new(&plan.output_dir).join("work/vehicle-side/worker.log").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The signal before the time limit reaches the job's shell alone. The shell passes it on
+    /// to `model run`, brings the logs home and ends with that run's exit 4, without scoring.
+    #[test]
+    #[cfg(unix)]
+    fn a_job_asked_to_stop_passes_it_on_and_keeps_the_finished_scenes() {
+        if !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let root = std::env::temp_dir()
+            .join(format!("cp-builtin-stop-{}", std::process::id()))
+            .canonicalize_or_create();
+        let python = root.join("venv/bin/python");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("results")).unwrap();
+        // One scene is done; the next one runs until the signal comes.
+        crate::test_seams::write_executable_atomically(
+            &python,
+            r#"#!/bin/bash
+if [ "$1" = "-" ]; then cat >/dev/null; printf '{}\n' > "$2"; exit 0; fi
+if [ "$3" = eval ]; then : > "$FAKE_ROOT/scored"; exit 0; fi
+while [ $# -gt 0 ]; do
+  case "$1" in --work) WORK=$2 ;; --out) OUT=$2 ;; --run-id) RID=$2 ;; esac
+  shift
+done
+mkdir -p "$OUT/$RID/val00" "$WORK/vehicle-side"
+printf 'log\n' > "$WORK/vehicle-side/worker.log"
+printf 'PAR1' > "$OUT/$RID/val00/boxes.parquet"
+sleep 60 &
+trap 'kill $!; printf "partial\n" > "$OUT/$RID/run.json"; exit 4' TERM
+: > "$FAKE_ROOT/running"
+wait
+"#,
+        )
+        .expect("write fake python");
+        let (profile, mut plan) = plan_under(&root, &python);
+        plan.evaluate = true;
+        let script = render_run_script(&profile, &plan, &SubmitOptions::default())
+            .expect("render")
+            .script;
+        let path = root.join("job.sbatch");
+        crate::test_seams::write_executable_atomically(&path, &script).expect("write job script");
+        // Files, not pipes: a step that outlives the job would keep a pipe open.
+        let log = |name: &str| std::fs::File::create(root.join(name)).expect(name);
+        let mut job = std::process::Command::new("/bin/bash")
+            .arg(&path)
+            .env("SLURM_JOB_ID", "7")
+            .env("USER", "tester")
+            .env("FAKE_ROOT", &root)
+            .stdout(log("out"))
+            .stderr(log("err"))
+            .spawn()
+            .expect("bash");
+        let text = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut asked = false;
+        let status = loop {
+            if let Some(status) = job.try_wait().expect("the job's status") {
+                break status;
+            }
+            if !asked && root.join("running").exists() {
+                // The shell alone, as `--signal=B:TERM@<n>` does.
+                assert_eq!(unsafe { libc::kill(job.id() as i32, libc::SIGTERM) }, 0);
+                asked = true;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = job.kill();
+                panic!("the job did not end after the signal ({asked}): {}", text("err"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let (out, err) = (text("out"), text("err"));
+        assert_eq!(status.code(), Some(4), "{out}{err}");
+        assert!(out.contains("model run exit 4"), "{out}{err}");
+        assert!(err.contains("stop requested: this job ends early"), "{err}");
+        assert!(err.contains("eval run skipped: the job was asked to stop"), "{err}");
+        assert!(!root.join("scored").exists(), "a stopped run is not scored");
+        let run_dir = std::path::Path::new(&plan.output_dir).join(&plan.id);
+        assert!(run_dir.join("val00/boxes.parquet").is_file());
+        assert_eq!(std::fs::read_to_string(run_dir.join("run.json")).unwrap(), "partial\n");
+        assert!(run_dir.join("environment.json").is_file());
+        let work = std::path::Path::new(&plan.output_dir).join("work");
+        assert!(work.join("vehicle-side/worker.log").is_file(), "{out}{err}");
+        assert!(!root.join("scratch/7").exists(), "the trap removed the scratch");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3466,7 +3676,8 @@ exit "${FAKE_EXIT:-0}"
         );
         assert_eq!(dropped, [&"#SBATCH --constraint=\"typea\""]);
         let time = own_lines.iter().position(|line| line.starts_with("#SBATCH --time=")).unwrap();
-        assert_eq!(own_lines[time + 1], "#SBATCH --constraint=\"feata|featb\"", "{}", own.script);
+        assert_eq!(own_lines[time + 1], "#SBATCH --signal=B:TERM@300", "{}", own.script);
+        assert_eq!(own_lines[time + 2], "#SBATCH --constraint=\"feata|featb\"", "{}", own.script);
         // A model without a pin, and a custom pipeline, take the run's own features too.
         let mut unpinned = with_resources(builtin_plan(&profile), griffin_resources());
         unpinned.gres = Some("gpu:1".to_string());

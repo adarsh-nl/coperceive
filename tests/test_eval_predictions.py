@@ -148,6 +148,42 @@ def test_a_malformed_record_is_an_error(tmp_path: Path, value: object) -> None:
         read_outputs(tmp_path, "synthetic", "coop-fixture")
 
 
+def test_a_write_that_is_cut_short_leaves_the_earlier_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that is killed while it writes must not leave a part of a file that a later
+    command takes for a finished scene."""
+    meta, rows = synthetic_predictions(cooperative_scene())
+    write_run(tmp_path, "synthetic", meta, rows)
+    run = tmp_path / "synthetic"
+    before = {path: path.read_bytes() for path in run.rglob("*") if path.is_file()}
+
+    def cut(_table: object, where: object, **_options: object) -> None:
+        Path(str(where)).write_bytes(b"PAR1 and no more")
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(pq, "write_table", cut)
+    with pytest.raises(OSError, match="no space left"):
+        write_run(tmp_path, "synthetic", meta, rows[:1], force=True)
+    after = {path: path.read_bytes() for path in run.rglob("*") if path.is_file()}
+    assert after == before
+
+
+def test_boxes_that_are_replaced_take_the_record_of_their_scores_with_them(
+    tmp_path: Path,
+) -> None:
+    meta, rows = synthetic_predictions(cooperative_scene())
+    write_run(tmp_path, "synthetic", meta, rows)
+    records = [tmp_path / "synthetic" / f"evaluation{kind}.json" for kind in ("", ".failed")]
+    for record in records:
+        record.write_text("{}", encoding="utf-8")
+    write_run(tmp_path, "synthetic", meta, (), force=True)  # run.json alone
+    write_run(tmp_path, "synthetic", meta, (), force=True, scene_ids=("another",))
+    assert all(record.is_file() for record in records)
+    write_run(tmp_path, "synthetic", meta, rows[:1], force=True)
+    assert not any(record.exists() for record in records)
+
+
 def test_write_run_refuses_a_second_write_without_force(tmp_path: Path) -> None:
     scene = cooperative_scene()
     meta, rows = synthetic_predictions(scene)

@@ -25,6 +25,7 @@ from coperceive.models.slurm import (
     model_closure,
     plan_sbatch,
     staged_files,
+    stop_notice_s,
     submit,
     time_limit,
     validate_partition,
@@ -223,6 +224,31 @@ def test_gpu_script_lines(roots: tuple[Path, Path, Scene], tmp_path: Path) -> No
     ], exports
     assert plan.partition == "test-partition" and plan.gres == "gpu:1"
     assert plan.estimate_source.startswith("the manifest")
+
+
+@pytest.mark.parametrize(
+    ("limit", "notice"),
+    [
+        ("00:04:59", None),
+        ("00:05:00", 60),
+        ("00:20:00", 120),
+        ("00:50:00", 300),
+        ("24:00:00", 300),
+        ("1-00:00:00", 300),
+    ],
+)
+def test_the_notice_before_the_time_limit(limit: str, notice: int | None) -> None:
+    """A tenth of the limit, 60 to 300 s; the desktop app writes the same numbers."""
+    assert stop_notice_s(limit) == notice
+
+
+def test_the_job_asks_for_a_signal_before_its_time_limit(
+    roots: tuple[Path, Path, Scene], tmp_path: Path
+) -> None:
+    lines = _plan(roots, load_manifest(FAKE), tmp_path).script.splitlines()
+    at = lines.index("#SBATCH --time=00:20:00")
+    assert lines[at + 1] == "#SBATCH --signal=B:TERM@120"
+    assert [line for line in lines if "--signal" in line] == [lines[at + 1]]
 
 
 def test_cpu_script_has_no_gres(roots: tuple[Path, Path, Scene], tmp_path: Path) -> None:

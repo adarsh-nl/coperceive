@@ -851,6 +851,149 @@ def test_a_preset_wins_over_the_protocol_recorded_in_run_json(
     assert metrics["preset"]["id"] == DEFAULT_PRESET
 
 
+# --- a scoring that fails beside an earlier one (docs/spec/predictions.md) ---------------------
+
+
+def _run_files(root: Path, run_id: str) -> dict[str, bytes]:
+    run = root / "predictions" / run_id
+    paths = sorted(path for path in run.rglob("*") if path.is_file())
+    return {path.relative_to(run).as_posix(): path.read_bytes() for path in paths}
+
+
+def _scoring_fails(root: Path, capsys: pytest.CaptureFixture[str], *flags: str) -> str:
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as caught:
+        main(["eval", "run", "synthetic", "--root", str(root), *flags])
+    assert caught.value.code == 1
+    return capsys.readouterr().err
+
+
+def _failure(root: Path) -> dict[str, Any]:
+    path = root / "predictions" / "synthetic" / "evaluation.failed.json"
+    return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+
+
+def test_a_scoring_that_cannot_start_leaves_the_earlier_one_as_it_was(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    before = _run_files(root, "synthetic")
+    scored = json.loads(before["evaluation.json"])["created_utc"]
+    for flags, reason in (
+        (("--preset", "nope-v1"), "unknown evaluation preset 'nope-v1'"),
+        (("--preset", DEFAULT_PRESET, "--protocol", "legacy"), "Drop --protocol to score"),
+    ):
+        err = _scoring_fails(root, capsys, *flags)
+        after = _run_files(root, "synthetic")
+        after.pop("evaluation.failed.json", None)
+        assert after == before
+        assert reason in err and f"The earlier scoring of run 'synthetic' ({scored}, " in err
+        assert "is unchanged: this attempt replaced nothing" in err
+        failure = _failure(root)
+        assert failure["status"] == "failed" and reason in failure["error"]
+        assert failure["command"] == "eval run" and failure["evaluated"] == []
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    (note, *_) = capsys.readouterr().out.splitlines()
+    assert note.startswith("note: the last scoring of synthetic failed (--protocol legacy means")
+    assert note.endswith(f"the numbers below are those of the scoring of {scored}")
+
+    # The next scoring that succeeds replaces the results and the note goes.
+    main(["eval", "run", "synthetic", "--root", str(root), "--protocol", "legacy"])
+    after = _run_files(root, "synthetic")
+    assert set(after) == set(before)
+    assert _evaluation(root, "synthetic")["protocol"] == "legacy (pooled, ego-only)"
+    assert _scene_metrics(root, "synthetic")["config"]["ranking_scope"] == "pooled"
+    capsys.readouterr()
+    main(["eval", "report", "synthetic", "--root", str(root)])
+    assert "the last scoring" not in capsys.readouterr().out
+
+
+def test_a_scene_that_fails_replaces_nothing_while_every_scene_of_the_earlier_scoring_is_good(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    before = _run_files(root, "synthetic")
+    flags = ("--scenes", f"{SCENE_ID},nope", "--protocol", "legacy")
+    err = _scoring_fails(root, capsys, *flags)
+    after = _run_files(root, "synthetic")
+    after.pop("evaluation.failed.json", None)
+    assert after == before
+    assert "1 of 2 scenes could not be scored, so the earlier scoring of run 'synthetic'" in err
+    failure = _failure(root)
+    assert (failure["status"], failure["error"]) == ("errors", None)
+    assert failure["evaluated"] == [SCENE_ID] and failure["errors"][0].startswith("nope: ")
+
+    # Without a good record the scenes that could be scored are written, as for a first scoring.
+    run = root / "predictions" / "synthetic"
+    (run / "evaluation.json").write_text("{ not JSON", encoding="utf-8")
+    assert "earlier scoring" not in _scoring_fails(root, capsys, *flags)
+    assert _evaluation(root, "synthetic")["status"] == "errors"
+    assert _scene_metrics(root, "synthetic")["config"]["ranking_scope"] == "pooled"
+    assert set(_run_files(root, "synthetic")) == set(before)
+    # A record with errors gives way to another one with errors, but not to a failure.
+    err = _scoring_fails(root, capsys, "--scenes", f"{SCENE_ID},nope")
+    assert "earlier scoring" not in err
+    assert _scene_metrics(root, "synthetic")["config"]["ranking_scope"] == "per_frame"
+    before = _run_files(root, "synthetic")
+    assert "is unchanged" in _scoring_fails(root, capsys, "--preset", "nope-v1")
+    after = _run_files(root, "synthetic")
+    assert json.loads(after.pop("evaluation.failed.json"))["status"] == "failed"
+    assert after == before
+
+
+def test_a_scoring_that_finds_no_scene_with_boxes_leaves_the_earlier_one_as_it_was(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    before = _run_files(root, "synthetic")
+    write_scene(replace(cooperative_scene(), scene_id="coop2"), root / "coop2")
+    err = _scoring_fails(root, capsys, "--scenes", "coop2")
+    after = _run_files(root, "synthetic")
+    after.pop("evaluation.failed.json", None)
+    assert after == before
+    reason = "no scene of this run was scored: none of the selected scenes has boxes"
+    assert reason in err and "is unchanged: this attempt replaced nothing" in err
+    failure = _failure(root)
+    assert failure["status"] == "failed" and reason in failure["error"]
+
+
+def test_a_scoring_clears_the_folder_that_a_killed_one_left(tmp_path: Path) -> None:
+    root, jsonl = _prepare(tmp_path)
+    _import(root, jsonl)
+    left = root / "predictions" / "synthetic" / SCENE_ID / ".scoring-killed"
+    left.mkdir()
+    (left / "metrics.json").write_text("{", encoding="utf-8")
+    main(["eval", "run", "synthetic", "--root", str(root)])
+    assert not left.exists()
+    assert _evaluation(root, "synthetic")["status"] == "ok"
+
+
+def test_a_failure_older_than_the_record_is_not_the_last_scoring(tmp_path: Path) -> None:
+    from coperceive.evaluation.scoring import read_failure
+
+    run = tmp_path / "r"
+    run.mkdir()
+    failure = {"status": "failed", "created_utc": "2026-12-30T10:00:00Z"}
+    (run / "evaluation.failed.json").write_text(json.dumps(failure), encoding="utf-8")
+    assert read_failure(tmp_path, "r") is None  # nothing was kept
+    for created, last in (
+        ("2026-12-30T09:59:59Z", failure),
+        ("2026-12-30T10:00:00Z", failure),
+        ("2026-12-30T10:00:01Z", None),
+    ):
+        record = {"status": "ok", "created_utc": created}
+        (run / "evaluation.json").write_text(json.dumps(record), encoding="utf-8")
+        assert read_failure(tmp_path, "r") == last
+    (run / "evaluation.failed.json").write_text("{", encoding="utf-8")
+    assert read_failure(tmp_path, "r") is None
+
+
 # --- an evaluation preset's requirements against run.json (docs/eval.md) -----------------------
 
 REQUIREMENT_NAMES = ["dataset", "split", "classes", "noise", "min_prediction_score"]

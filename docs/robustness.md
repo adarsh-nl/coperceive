@@ -138,8 +138,9 @@ same sweep therefore reuses each cell's run directory:
   computed from, are computed again once.
 - A sweep with a finished cell whose scene was prepared again since, or whose boxes do not record
   the scene they were computed from (an earlier version wrote them), is refused without `--force`
-  before any cell runs ([the same run id again](models.md#commands)). With `--score-only` boxes
-  that do not record it are scored, as `coperceive eval run` scores them.
+  before any cell runs, and with `--slurm` before a script is written, because each job goes on
+  with the run folder of its cell ([the same run id again](models.md#commands)). With
+  `--score-only` boxes that do not record it are scored, as `coperceive eval run` scores them.
 - A cell whose `run.json` records other agents, another source, other options or another fault
   spec (`model run` wrote it again under the cell's run id) is refused without `--force`, also
   when the cell belongs to a finished job array.
@@ -212,7 +213,8 @@ existed. Such a sweep writes no `evaluation.json`. Cell run ids do not depend on
 cells are scored, so a sweep run again in the same `--out` scores the same run directories
 again: without `--preset` it removes an `evaluation.json` that an earlier scoring left in
 a cell (a sweep with `--preset`, or `coperceive eval run` on the cell), because that record
-would name a preset and a config the new `metrics.json` files were not scored under.
+would name a preset and a config the new `metrics.json` files were not scored under. When
+the cell cannot be scored again, the record and the earlier files stay as they were.
 
 ## `sweep.json`
 
@@ -416,6 +418,10 @@ wrote /data/sweeps/.slurm/noise.array.json
   cell count is written as the cell count. A wider run is the per-cell form.
 - **Time limit per task** is the longest of the cells' own estimates (the estimate of
   `model run --slurm`); every task gets it.
+- **At the time limit** a task brings its finished scenes home, as a `model run --slurm` job
+  does ([Models](models.md#slurm-mode-and-provenance-timings)). Its cell counts as `failed`.
+  A task that runs the same cell again runs only the scenes that are missing; when none is,
+  it ends with exit code 1 and changes no boxes.
 - **Upper bound** = cells x time limit per task x what one task holds: the GPUs of its
   request when it asks for one (GPU hours), otherwise its CPUs (CPU hours), rounded up to
   the next hundredth of an hour. It is the most the array can be charged, not a forecast:

@@ -46,7 +46,7 @@ from tests.test_repro_card import PLAN_ID, TOKEN, _profile_tree, _remote_run
 #: The sha256 of the card's text, with the coperceive version and checkout commit pinned.
 V1_PROFILE_CARD_SHA256 = "0fa160d0a617423d3ed848bb2033ebd2dd4b77e72806f865a06a064354bb4637"
 #: The sha256 of the local card's text (a fake-plugin model run whose options hold no path).
-V1_LOCAL_CARD_SHA256 = "ddcb01b41625fc7c3310defc7d8857662ddcad601ad9c91101b4f8e4340869b7"
+V1_LOCAL_CARD_SHA256 = "160d3653a9228d466d5b7531cda140f17ea95b3ef7b57b322e35a94e634bc367"
 #: The sha256 of the bundle's ``repro/card.json``, and of its listing (see ``_listing``).
 BUNDLE_CARD_SHA256 = "0a575fd1d5d66ea3c7f5d3a69897cc6a89a16a8f675159e0829c24ee6a8f4d04"
 BUNDLE_LISTING_SHA256 = "7c3efae8a8605c2a3b4669455484c50914a200f7a202ea9e7fe0b1fecd5506e8"

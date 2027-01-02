@@ -24,7 +24,12 @@ import yaml
 
 from coperceive.adapters.ingest import outdated_warnings
 from coperceive.adapters.paths import PathError, Template
-from coperceive.evaluation.commands import EVAL_USER_ERRORS, print_preset, print_scoring
+from coperceive.evaluation.commands import (
+    EVAL_USER_ERRORS,
+    print_kept,
+    print_preset,
+    print_scoring,
+)
 from coperceive.evaluation.config import ConfigError
 from coperceive.evaluation.predictions import PredictionError
 from coperceive.evaluation.scoring import resolve_scoring, score_run
@@ -103,6 +108,7 @@ from coperceive.models.spec import (
     ModelSpecError,
     check_options,
     code_folder,
+    manifest_sha256,
     render_argv,
     select_model,
 )
@@ -1058,14 +1064,30 @@ def _run(args: argparse.Namespace) -> None:
         return
     if args.submit:
         raise BatchError("--submit needs --slurm")
-    report = run_batch(
-        manifest,
-        Path(args.scenes),
-        out,
-        str(args.run_id),
-        options,
-        created_utc=utc_now(),
-    )
+    with noted_stops() as asked:
+        report = run_batch(
+            manifest,
+            Path(args.scenes),
+            out,
+            str(args.run_id),
+            options,
+            created_utc=utc_now(),
+            stops=asked,
+        )
+        code = _end_run(args, report, options, out)
+    if options.evaluate:
+        if asked:
+            print("The run was not scored, because it was asked to stop.", file=sys.stderr)
+            scored = False
+        else:
+            scored = _evaluate(Path(args.scenes), out, str(args.run_id), options)
+        code = combined_exit_code(code, scored)
+    if code != 0:
+        raise SystemExit(code)
+
+
+def _end_run(args: argparse.Namespace, report: BatchReport, options: RunOptions, out: Path) -> int:
+    """Print how the run ended; its exit code."""
     for unknown, what, flag in (
         (report.agents_unknown, "agents", "--agents"),
         (report.source_unknown, "source", "another --source"),
@@ -1101,7 +1123,8 @@ def _run(args: argparse.Namespace) -> None:
         print(report.weights_missing)
     if report.transmitted is not None:
         print(report.transmitted)
-    if report.completed == () and report.skipped and not options.force:
+    # A run that was stopped, or in which a scene failed, has scenes left to do.
+    if report.status == "complete" and report.skipped and not (report.completed or options.force):
         print(
             f"run {args.run_id!r} already has every selected scene; use --force to redo it",
             file=sys.stderr,
@@ -1110,11 +1133,15 @@ def _run(args: argparse.Namespace) -> None:
     code = report.exit_code
     if code != 0:
         print(f"run {report.status}: {report.reason}", file=sys.stderr)
-    if options.evaluate:
-        scored = _evaluate(Path(args.scenes), out, str(args.run_id), options)
-        code = combined_exit_code(code, scored)
-    if code != 0:
-        raise SystemExit(code)
+    if report.stopped:
+        kept = len(report.completed) + len(report.skipped)
+        again = (
+            "The same command runs every scene again, because of --force."
+            if options.force
+            else "Run the same command again, or submit the same job again, to run the others."
+        )
+        print(f"Finished scenes are kept: {kept}. {again}", file=sys.stderr)
+    return code
 
 
 def _selected_folders(root: Path, scene_ids: Sequence[str] | None) -> list[Path]:
@@ -1207,7 +1234,7 @@ def _check_evaluate(options: RunOptions) -> None:
 def _evaluate(scenes: Path, out: Path, run_id: str, options: RunOptions) -> bool:
     """Score the run as ``eval run --scenes <the run's scenes>`` does; True when every scene
     scored. Never raises a
-    user error: a scoring failure is reported, recorded in evaluation.json, and returned."""
+    user error: a scoring failure is reported, recorded, and returned."""
     try:
         scoring = score_run(
             scenes,
@@ -1223,14 +1250,18 @@ def _evaluate(scenes: Path, out: Path, run_id: str, options: RunOptions) -> bool
         )
     except EVAL_USER_ERRORS as exc:
         print(f"evaluate failed: {exc}", file=sys.stderr)
+        print_kept(out, run_id)
         return False
     except Exception:
         # Not a user error: a bug. Print it, but keep the model's own exit code.
         print("evaluate failed:", file=sys.stderr)
         traceback.print_exc()
+        print_kept(out, run_id)
         return False
     print_scoring(scoring.report)
     print_preset(scoring, run_id)
+    if not scoring.ok:
+        print_kept(out, run_id)
     return scoring.ok
 
 
@@ -1269,14 +1300,28 @@ def plan_slurm(args: argparse.Namespace, manifest: Manifest, options: RunOptions
     plan = job.plan
     model = select_model(manifest, options.model)
     scenes, out = Path(args.scenes), Path(args.out)
-    for what in check_job_run(scenes, out, str(args.run_id), model, options):
+    unrecorded = check_job_run(
+        scenes,
+        out,
+        str(args.run_id),
+        model,
+        options,
+        manifest_digest=manifest_sha256(manifest),
+    )
+    for what in unrecorded:
         says, flag = {
             "agents": ("none were named", "--agents"),
             "source": (f"it was {model.outputs.sources[0][0]!r}", "another --source"),
         }[what]
+        # A forced job starts from an empty folder; any other one sees the record and keeps it.
+        then = (
+            f"the run.json of this job will say that {says}"
+            if options.force
+            else "this job keeps them as they are"
+        )
         print(
             f"warning: run {args.run_id!r} does not record which {what} its finished scenes "
-            f"were made with, and the run.json of this job will say that {says}. If "
+            f"were made with, and {then}. If "
             f"they may have been made with {flag}, choose another --run-id",
             file=sys.stderr,
         )

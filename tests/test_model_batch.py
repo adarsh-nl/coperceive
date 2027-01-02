@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from coperceive.evaluation.predictions import (
 )
 from coperceive.evaluation.report import aggregate, collect
 from coperceive.model import AgentType, Scene
+from coperceive.models import batch
 from coperceive.models.batch import RunOptions, run_batch
 from coperceive.models.inputs import build_frame
 from coperceive.models.spec import EgoRule, ModelSpecError, load_manifest, select_model
@@ -171,6 +173,67 @@ def test_run_timeout_marks_partial(roots: tuple[Path, Path, Scene]) -> None:
     provenance = read_run_meta(out, "r1").provenance
     assert provenance is not None and provenance["status"] == "partial"
     assert str(provenance["reason"]).startswith("timeout")
+
+
+@pytest.fixture
+def writes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The provenance of every ``run.json`` a run writes, in order."""
+    seen: list[dict[str, Any]] = []
+    original = batch.write_run
+
+    def recording(root: Path, run_id: str, meta: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(dict(meta.provenance))
+        return original(root, run_id, meta, *args, **kwargs)
+
+    monkeypatch.setattr(batch, "write_run", recording)
+    return seen
+
+
+def test_run_json_says_partial_until_the_run_has_ended(
+    roots: tuple[Path, Path, Scene], writes: list[dict[str, Any]]
+) -> None:
+    """A process that is killed after its first scene leaves the record of that moment."""
+    scenes, _, scene = roots
+    write_scene(replace(scene, scene_id="coop2"), scenes / "coop2")
+    _run(roots)
+    assert [written["status"] for written in writes] == ["partial", "partial", "complete"]
+    assert writes[0]["reason"].startswith("cancelled: the run has not ended")
+    assert writes[-1]["reason"] is None
+
+
+def test_a_stop_keeps_the_finished_scenes_and_the_same_run_goes_on(
+    roots: tuple[Path, Path, Scene], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes, out, scene = roots
+    write_scene(replace(scene, scene_id="coop2"), scenes / "coop2")
+    stops: list[int] = []
+    original = batch.write_run
+
+    def stopping(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("scene_ids"):
+            stops.append(signal.SIGTERM)  # as noted_stops does, while the scene is written
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, "write_run", stopping)
+        report = run_batch(
+            load_manifest(FAKE),
+            scenes,
+            out,
+            "r1",
+            RunOptions(),
+            created_utc=CREATED,
+            parent_env=_env(),
+            stops=stops,
+        )
+    assert report.completed == ("coop",) and report.failed == ("coop2",)
+    assert (report.status, report.exit_code, report.stopped) == ("partial", 4, True)
+    provenance = read_run_meta(out, "r1").provenance
+    assert provenance is not None and provenance["completed_scenes"] == ["coop"]
+    assert str(provenance["reason"]).startswith("cancelled: the run was asked to stop")
+    _run(roots)
+    again = _run.last  # type: ignore[attr-defined]
+    assert again.skipped == ("coop",) and again.completed == ("coop2",)
 
 
 def test_frame_timeout_fails_the_scene_and_the_run_goes_on(

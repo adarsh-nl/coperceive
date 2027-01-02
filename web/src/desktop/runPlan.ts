@@ -683,6 +683,8 @@ export interface EvaluationRecord {
   evaluated: string[];
   skipped: string[];
   errors: string[];
+  /** A later scoring that failed and left this record and its scores as they were. */
+  last_failure?: EvaluationRecord | null;
 }
 
 /** A recorded evaluation preset: its id and the SHA-256 of its locked content. */
@@ -747,6 +749,9 @@ export function evalPresetLabel(id: string | null | undefined): string {
   return id && id.trim() !== "" ? id : "None: scored under the AP protocol alone";
 }
 
+/** The job exit code of a model run that reached a time limit or was asked to stop. */
+export const EXIT_RUN_STOPPED = 4;
+
 /** The job exit code that means "the model completed, but scoring it failed". */
 export const EXIT_SCORING_FAILED = 5;
 
@@ -765,6 +770,8 @@ export interface ScoringSummary {
  * `record` is its evaluation.json (undefined while being read, null when absent).
  * Exit 5 is "Model finished, scoring failed" with the record's error, never a model
  * failure; a model failure (any other non-zero exit, a timeout) keeps its own panel.
+ * A scoring that failed after an earlier one replaced nothing: both are said, and the
+ * facts are the earlier one's.
  * No AP number is shown here: the pooled AP of a run is what `eval report` prints.
  */
 export function scoringSummary(input: {
@@ -792,14 +799,24 @@ export function scoringSummary(input: {
           (record.errors.length ? `, ${record.errors.length} failed to score` : ""),
       ]
     : [];
+  const reason = (failed: EvaluationRecord) => [
+    failed.error ?? `Scoring status: ${failed.status}.`,
+    ...failed.errors.slice(0, 5),
+  ];
+  const kept = `The earlier scores are still there, from ${record?.created_utc ?? "an unknown date"}:`;
   if (modelFinished) {
     return {
       headline: "Model finished, scoring failed.",
       detail: detail([
-        record
-          ? (record.error ?? `Scoring status: ${record.status}.`)
-          : "No evaluation.json was written (the run left no run.json to score); the stderr tail below says why.",
-        ...(record?.errors.slice(0, 5) ?? []),
+        ...(!record
+          ? [
+              "No evaluation.json was written (the run left no run.json to score, or the job was asked to stop before the run was scored); the stderr tail below says why.",
+            ]
+          : record.last_failure
+            ? [...reason(record.last_failure), kept]
+            : record.status === "ok"
+              ? ["This job's scoring did not start or did not end; the stderr tail below says why.", kept]
+              : reason(record)),
         ...facts,
       ]),
       failed: true,
@@ -815,6 +832,27 @@ export function scoringSummary(input: {
           failed: false,
           modelFinished,
         };
+  }
+  if (record.last_failure) {
+    return {
+      headline: "The last scoring failed. The earlier scores are still there.",
+      detail: detail([...reason(record.last_failure), kept, ...facts]),
+      failed: true,
+      modelFinished,
+    };
+  }
+  // A job that is asked to stop scores nothing; one whose run reached --run-timeout does.
+  const stopped = exitCode === EXIT_RUN_STOPPED || state === "cancelled" || state === "timeout";
+  if (record.status === "ok" && stopped) {
+    return {
+      headline: "The run stopped early. It has scores, perhaps from an earlier job.",
+      detail: detail([
+        `Scored at ${record.created_utc ?? "an unknown date"}. A job that was asked to stop is not scored: then these scores are older and leave out the scenes this job finished.`,
+        ...facts,
+      ]),
+      failed: false,
+      modelFinished,
+    };
   }
   if (record.status === "ok") {
     return {
@@ -961,8 +999,23 @@ export function metricsRows(report: MetricsReport): { label: string; value: stri
   return rows;
 }
 
+/** Whether a failed job is a built-in model run that stopped early and kept its finished scenes. */
+function runStopped(exitCode?: number | null, builtin = false): boolean {
+  return builtin && exitCode === EXIT_RUN_STOPPED;
+}
+
+/** The line above the stderr tail of a failed run. */
+export function failureHeadline(exitCode?: number | null, builtin = false): string {
+  return runStopped(exitCode, builtin)
+    ? "The model run stopped before every scene was done: it reached a time limit or was cancelled."
+    : "Run failed.";
+}
+
 /** The single next action shown after a failed run. */
-export function failureNextAction(): string {
+export function failureNextAction(exitCode?: number | null, builtin = false): string {
+  if (runStopped(exitCode, builtin)) {
+    return 'The finished scenes are kept. In Run history, choose "Re-run with same plan" to run only the missing ones.';
+  }
   return "Open the stderr tail above, fix the reported cause (checkpoint, environment, or split), then submit a new run from this plan.";
 }
 

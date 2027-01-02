@@ -52,6 +52,37 @@ def test_dependency_missing_without_auto(roots: tuple[Path, Path, Scene]) -> Non
         _run(roots, auto_dependencies=False)
 
 
+def test_a_stop_during_the_dependency_leaves_a_partial_record_of_both_runs(
+    roots: tuple[Path, Path, Scene], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes, out, _ = roots
+    stops: list[int] = []
+    original = batch.PluginProcess.start
+
+    def stopping(*args: Any, **kwargs: Any) -> Any:
+        child = original(*args, **kwargs)
+        stops.append(15)  # while the dependency's child is running
+        return child
+
+    monkeypatch.setattr(batch.PluginProcess, "start", stopping)
+    report = run_batch(
+        load_manifest(TWO),
+        scenes,
+        out,
+        "r1",
+        RunOptions(model="b"),
+        created_utc=CREATED,
+        parent_env=_env(),
+        stops=stops,
+    )
+    assert stops == [15], "the model itself is not started any more"
+    assert (report.status, report.exit_code, report.stopped) == ("partial", 4, True)
+    for run_id in ("r1", "r1-a"):
+        provenance = read_run_meta(out, run_id).provenance
+        assert provenance is not None and provenance["status"] == "partial", run_id
+        assert provenance["completed_scenes"] == [], run_id
+
+
 def test_dependency_runs_first_and_its_path_reaches_the_child_through_configure(
     roots: tuple[Path, Path, Scene],
 ) -> None:

@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import replace
@@ -18,7 +19,7 @@ from typing import Any, cast
 
 import pytest
 from coperceive.cli import main
-from coperceive.evaluation import scoring
+from coperceive.evaluation import evaluate, scoring
 from coperceive.evaluation.config import DEFAULT_CONFIG, load_config
 from coperceive.evaluation.evaluate import RunReport
 from coperceive.evaluation.predictions import read_run_meta, write_run
@@ -31,6 +32,7 @@ from coperceive.models.commands import combined_exit_code
 from coperceive.store import write_scene
 
 from tests.cooperative import cooperative_scene
+from tests.eval_fixture import get_record, set_record
 from tests.fake_model_plugin import MANIFEST as FAKE
 
 
@@ -336,6 +338,121 @@ def test_a_complete_run_whose_scoring_fails_exits_5_and_says_so(
     assert (out / "crash" / "coop" / "boxes.parquet").is_file()
 
 
+def _run_folder(out: Path, run_id: str) -> dict[str, bytes | None]:
+    """Every path of a run folder, with the bytes of a file."""
+    run = out / run_id
+    return {
+        path.relative_to(run).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(run.rglob("*"))
+    }
+
+
+def _score(scenes: Path, out: Path, run_id: str, protocol: str) -> scoring.Scoring:
+    return scoring.score_run(
+        scenes,
+        out,
+        run_id,
+        config_path=None,
+        protocol=protocol,
+        scene_ids=None,
+        created_utc=commands.utc_now(),
+        command="test",
+    )
+
+
+def test_a_crash_in_the_second_scene_leaves_the_earlier_scoring_of_both(
+    scenes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_scene(replace(cooperative_scene(), scene_id="coop2"), scenes / "coop2")
+    out = tmp_path / "predictions"
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_OK
+    before = _run_folder(out, "r1")
+    real = evaluate.evaluate_scene
+
+    def crashes(scene: Any, *args: Any, **kwargs: Any) -> Any:
+        if scene.scene_id == "coop2":
+            raise RuntimeError("synthetic bug")
+        return real(scene, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(evaluate, "evaluate_scene", crashes)
+        with pytest.raises(RuntimeError, match="synthetic bug"):
+            _score(scenes, out, "r1", "legacy")
+    after = _run_folder(out, "r1")
+    failure = after.pop("evaluation.failed.json", None)
+    assert after == before
+    assert failure is not None and json.loads(failure)["error"] == "synthetic bug"
+    assert _score(scenes, out, "r1", "legacy").ok
+    assert set(_run_folder(out, "r1")) == set(before)
+    assert _scored_scopes(out, "r1") == ("pooled", "ego_only")
+
+
+def test_a_scoring_that_is_killed_between_its_files_leaves_no_record_of_others(
+    scenes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "predictions"
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_OK
+    real = os.replace
+
+    def killed(source: Any, target: Any) -> None:
+        if Path(target).name == "metrics.json":
+            raise KeyboardInterrupt
+        real(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _score(scenes, out, "r1", "legacy")
+    assert read_record(out, "r1") is None
+
+
+def test_boxes_computed_again_are_not_scored_until_they_are(
+    scenes: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "predictions"
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_OK
+    assert _code(_run(scenes, out, "r1", "--force")) == EXIT_OK
+    assert read_record(out, "r1") is None
+    assert _code(_run(scenes, out, "r1", "--force", "--evaluate")) == EXIT_OK
+
+    def crashes(*_args: object, **_kwargs: object) -> RunReport:
+        raise RuntimeError("synthetic bug")
+
+    monkeypatch.setattr(scoring, "evaluate_run", crashes)
+    capsys.readouterr()
+    assert _code(_run(scenes, out, "r1", "--force", "--evaluate")) == EXIT_EVAL
+    record = read_record(out, "r1")
+    assert record is not None and record["status"] == "failed"
+    assert "earlier scoring" not in capsys.readouterr().err
+
+
+def test_model_run_says_that_a_scene_that_failed_replaced_nothing(
+    scenes: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run goes on with a second scene. The first one is scored again with it, and its
+    boxes now record an agent that the scene does not have."""
+    out = tmp_path / "predictions"
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_OK
+    before = {name: data for name, data in _run_folder(out, "r1").items() if "coop/" in name}
+    record = (out / "r1" / EVALUATION_FILE).read_bytes()
+    write_scene(replace(cooperative_scene(), scene_id="coop2"), scenes / "coop2")
+    boxes = out / "r1" / "coop" / "boxes.parquet"
+    set_record(out, "r1", "coop", {**get_record(out, "r1", "coop"), "outputs": [["x", "single"]]})
+    before["coop/boxes.parquet"] = boxes.read_bytes()
+    capsys.readouterr()
+    assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_EVAL
+    printed = capsys.readouterr()
+    assert "error\tcoop: boxes.parquet records an output of agent 'x'" in printed.out
+    assert "1 of 2 scenes could not be scored, so the earlier scoring of run 'r1'" in printed.err
+    assert (out / "r1" / EVALUATION_FILE).read_bytes() == record
+    after = _run_folder(out, "r1")
+    assert {name: data for name, data in after.items() if "coop/" in name} == before
+    assert "coop2/metrics.json" not in after
+
+
 def test_a_partial_run_is_still_scored_and_keeps_its_own_exit_code(
     scenes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -376,9 +493,8 @@ def test_the_job_scores_after_the_run_has_come_home(
     # The model's run line does not score: the job does, after copying the run home.
     assert "--evaluate" not in lines[model] and "--eval-config" not in lines[model]
     target = shlex.quote(str((out / "r1").resolve()))
-    home = [
-        i for i, line in enumerate(lines) if line.endswith(f'"$SCRATCH/out/$RUN_ID/" {target}/')
-    ]
+    whole = f'rsync -a "$SCRATCH/out/$RUN_ID/" {target}/'  # not the finished scenes alone
+    home = [i for i, line in enumerate(lines) if line.strip() == whole]
     assert len(home) == 2 and model < home[0] < score < home[1]
     assert lines[score].split() == [
         shlex.quote(sys.executable),
@@ -442,11 +558,65 @@ def test_the_jobs_exit_code_combines_as_the_local_one(
     (results / "7").mkdir(parents=True)
     target.mkdir(parents=True)
     block = slurm.evaluate_lines(fake, RunOptions(evaluate=True), results=results, target=target)
-    script = "\n".join(["set -euo pipefail", f"RC={model_rc}", "RUN_ID=r1", *block, 'exit "$RC"'])
+    before = ["set -euo pipefail", *slurm.STOP_LINES, f"RC={model_rc}", "RUN_ID=r1"]
+    script = "\n".join([*before, *block, 'exit "$RC"'])
     env = {**os.environ, "SCRATCH": str(scratch), "SLURM_JOB_ID": "7"}
     done = subprocess.run(["bash", "-c", script], env=env, check=False, capture_output=True)
     assert done.returncode == expected, done.stderr
     assert (target / "run.json").is_file()  # the run directory came home again
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_a_copy_that_is_cut_short_leaves_no_record_of_other_scores_at_home(
+    tmp_path: Path, replaced: bool
+) -> None:
+    """The scoring block with a stand-in interpreter that writes another record or, as a
+    scoring that fails beside a good one, leaves it; the copy of the run home breaks off."""
+    written = 'printf new > "$SCRATCH/out/r1/evaluation.json"' if replaced else "exit 1"
+    home = tmp_path / "home" / "r1"
+    for path, text in (
+        (tmp_path / "bin" / "python", written),
+        (tmp_path / "bin" / "rsync", 'case "$*" in */home/r1/*) exit 12;; esac'),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        path.chmod(0o755)
+    for run in (home, tmp_path / "scratch" / "out" / "r1"):
+        run.mkdir(parents=True)
+        for name in ("run.json", "evaluation.json"):
+            (run / name).write_text("old", encoding="utf-8")
+    options = RunOptions(evaluate=True)
+    python = tmp_path / "bin" / "python"
+    block = slurm.evaluate_lines(python, options, results=tmp_path / "results", target=home)
+    script = "\n".join(["set -euo pipefail", *slurm.STOP_LINES, "RC=0", "RUN_ID=r1", *block])
+    env = {**os.environ, "SCRATCH": str(tmp_path / "scratch"), "SLURM_JOB_ID": "7"}
+    env["PATH"] = os.pathsep.join([str(tmp_path / "bin"), os.environ.get("PATH", "")])
+    done = subprocess.run(["bash", "-c", script], env=env, check=False, capture_output=True)
+    assert done.returncode == 12, done.stderr
+    assert (home / "evaluation.json").exists() is not replaced
+
+
+def test_a_job_whose_scoring_is_killed_brings_none_of_its_files_home(tmp_path: Path) -> None:
+    """As by the memory limit: no stop was asked for, and its files may be cut short."""
+    python, scratch = tmp_path / "bin" / "python", tmp_path / "scratch"
+    home = tmp_path / "home" / "r1"
+    python.parent.mkdir()
+    killed = 'printf half > "$SCRATCH/out/r1/evaluation.json"; kill -KILL $$'
+    python.write_text(f"#!/bin/sh\n{killed}\n", encoding="utf-8")
+    python.chmod(0o755)
+    for run in (home, scratch / "out" / "r1"):
+        run.mkdir(parents=True)
+        (run / "run.json").write_text("{}", encoding="utf-8")
+    (home / "evaluation.json").write_text("old", encoding="utf-8")
+    options = RunOptions(evaluate=True)
+    block = slurm.evaluate_lines(python, options, results=tmp_path / "results", target=home)
+    script = ["set -euo pipefail", *slurm.STOP_LINES, "RC=0", "RUN_ID=r1", *block, 'exit "$RC"']
+    env = {**os.environ, "SCRATCH": str(scratch), "SLURM_JOB_ID": "7"}
+    done = subprocess.run(
+        ["bash", "-c", "\n".join(script)], env=env, check=False, capture_output=True
+    )
+    assert done.returncode == EXIT_EVAL, done.stderr
+    assert (home / "evaluation.json").read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.parametrize(("model_rc", "expected"), [(0, EXIT_EVAL), (3, 3)])
@@ -465,12 +635,41 @@ def test_a_job_without_run_json_is_never_scored_silently(
     assert lines[-1] == 'exit "$RC"'
     scratch = tmp_path / "scratch"
     (scratch / "out" / "r1").mkdir(parents=True)
-    script = "\n".join(["set -euo pipefail", f"RC={model_rc}", "RUN_ID=r1", *lines[start:]])
+    before = ["set -euo pipefail", *slurm.STOP_LINES, f"RC={model_rc}", "RUN_ID=r1"]
+    script = "\n".join([*before, *lines[start:]])
     env = {**os.environ, "SCRATCH": str(scratch), "SLURM_JOB_ID": "7"}
     done = subprocess.run(["bash", "-c", script], env=env, check=False, capture_output=True)
     assert done.returncode == expected, done.stderr
     assert "eval run skipped: no run.json for r1" in done.stderr.decode()
     assert not (scratch / "out" / "r1" / "metrics.json").exists()
+
+
+def test_a_run_that_was_asked_to_stop_is_not_scored(
+    scenes: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The signal comes as the run ends: every scene is finished, and no scoring is started.
+    out = tmp_path / "predictions"
+    real = commands.run_batch
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        report = real(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return report
+
+    monkeypatch.setattr(commands, "run_batch", stopped)
+    # If the command had no handler of its own, the signal would end the tests.
+    before = signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+    try:
+        assert _code(_run(scenes, out, "r1", "--evaluate")) == EXIT_EVAL
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert "The run was not scored, because it was asked to stop." in capsys.readouterr().err
+    meta = read_run_meta(out, "r1")
+    assert meta.provenance is not None and meta.provenance["status"] == "complete"
+    assert read_record(out, "r1") is None
 
 
 def test_a_partial_run_scores_its_finished_scenes(

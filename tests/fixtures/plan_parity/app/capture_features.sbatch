@@ -9,6 +9,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --time=00:20:00
+#SBATCH --signal=B:TERM@120
 #SBATCH --output=/home/tester/logs/%x-%j.out
 #SBATCH --error=/home/tester/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
@@ -33,12 +34,47 @@ module purge
 module load python/3.9.18
 export PYTHONPATH=/opt/coperceive  # the coperceive the run's python imports, as plan_sbatch exports its own
 echo "Starting run for plan plan-1790000000-aabbccddeeff on $(hostname)"
+# Before its time limit or after a cancel the job gets a signal. It is passed on to the step
+# that runs, which then ends early. Every finished scene is kept.
+STOPPED=
+STEP=
+run_step() {
+  "$@" &
+  STEP=$!
+  [ -z "$STOPPED" ] || kill -TERM "$STEP" 2>/dev/null || true
+  WAITING=1
+  while [ -n "$WAITING" ]; do
+    WAITING=
+    wait "$STEP"
+    STEP_RC=$?
+  done
+  STEP=
+  return "$STEP_RC"
+}
+# A signal ends rsync with 20 even when this shell ignores it: that copy is started again.
+rsync() {
+  local rc=20
+  while [ "$rc" -eq 20 ]; do
+    rc=0
+    command rsync "$@" || rc=$?
+  done
+  return "$rc"
+}
+trap '
+  STOPPED=1
+  WAITING=1
+  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true
+  echo "stop requested: this job ends early, its finished scenes are kept" >&2
+' TERM INT
 # The run's exit status is kept: its logs and artefacts come home below either way.
 set +e
+run_step \
 /opt/venv/bin/python -m coperceive model run --manifest /opt/coperceive/plugins/opencood/coperceive_opencood_model/model.yaml --scenes /data/v2xset/scenes --out /home/tester/results/runs/plan-1790000000-aabbccddeeff --run-id plan-1790000000-aabbccddeeff --option checkpoint=/data/v2xset/checkpoints/cobevt.zip --model cobevt-lidar-v2xset --work "$SCRATCH_DIR/work" --capture-features --capture-max-bytes 67108864
 RC=$?
 set -e
 echo "model run exit $RC"
+(  # A second signal ends no copy: only this job's shell notes it.
+trap '' TERM INT
 mkdir -p -m 0700 -- "$OUT_DIR/plan-1790000000-aabbccddeeff"
 /opt/venv/bin/python - "$OUT_DIR/plan-1790000000-aabbccddeeff/environment.json" <<'PY' || true
 import hashlib
@@ -124,6 +160,7 @@ with open(out, "w", encoding="utf-8") as handle:
 PY
 # The work directory's logs and artefacts, not its inputs or any toolkit copy.
 rsync -a --include='*/' --include='*.log' --include='artifacts/***' --exclude='*' --prune-empty-dirs "$SCRATCH_DIR/work/" "$OUT_DIR/work/"
+)
 if [ "$RC" -ne 0 ]; then exit "$RC"; fi
 
 test -s "$OUT_DIR/plan-1790000000-aabbccddeeff/run.json" || { echo "coperceive model run wrote no run.json in $OUT_DIR/plan-1790000000-aabbccddeeff." >&2; exit 1; }

@@ -604,14 +604,30 @@ def test_an_array_of_a_model_with_a_dependency_keeps_the_estimate_together(root:
     )
     assert lines[5].startswith("# Compute nodes install nothing")
     out = shlex.quote(str(root / "out"))
-    first = lines.index(f'mkdir -p {out}/"$RUN_ID"')
-    assert lines[first : first + 4] == [
-        f'mkdir -p {out}/"$RUN_ID"',
+    first = lines.index(f'rsync -a "$SCRATCH/out/$RUN_ID/" {out}/"$RUN_ID"/')
+    dependency = f'{out}/"$RUN_ID-a"'
+    assert lines[first : first + 11] == [
         f'rsync -a "$SCRATCH/out/$RUN_ID/" {out}/"$RUN_ID"/',
-        f'mkdir -p {out}/"$RUN_ID-a"',
-        f'rsync -a "$SCRATCH/out/$RUN_ID-a/" {out}/"$RUN_ID-a"/',
+        'if [ -d "$SCRATCH/out/$RUN_ID-a" ]; then',
+        f'  mkdir -p {out}/"$RUN_ID-a"',
+        "  # Scores at home are those of the boxes that are replaced now: their record goes first.",
+        '  for boxes in "$SCRATCH/out/$RUN_ID-a"/*/boxes.parquet; do',
+        "    scene=${boxes%/boxes.parquet}",
+        "    scene=${scene##*/}",
+        f'    [ ! -e {dependency}/"$scene"/boxes.parquet ] || '
+        f"rm -f {dependency}/evaluation.json {dependency}/evaluation.failed.json",
+        "  done",
+        f'  rsync -a "$SCRATCH/out/$RUN_ID-a/" {out}/"$RUN_ID-a"/',
+        "fi",
     ]
-    assert lines[first + 4] == f'echo "done:" {out}/"$RUN_ID" "(exit $RC)"'
+    assert lines[first + 11].endswith("<<'PY' || true")  # environment.json, and then the results
+    record = '"$SCRATCH/out/$RUN_ID/environment.json"'
+    assert lines[-4:] == [
+        f'[ ! -f {record} ] || rsync -a {record} {out}/"$RUN_ID"/',
+        ")",
+        f'echo "done:" {out}/"$RUN_ID" "(exit $RC)"',
+        'exit "$RC"',
+    ]
     assert BASH is not None
     assert subprocess.run([BASH, "-n", "-c", plan.script], capture_output=True).returncode == 0
 
@@ -1345,7 +1361,19 @@ def test_a_run_comes_home_to_folders_with_any_characters_in_their_names(
     assert [copy[-2:] for copy in copies if copy[-1].endswith("/work/")] == [
         ["$SCRATCH/work/", f"{results}/$SLURM_JOB_ID/work/"]
     ]
-    assert len(copies) == 4
+    finished = ["--include=/*/", "--include=/*/boxes.parquet", "--exclude=*"]
+    finished += ["--prune-empty-dirs"]
+    first = ["rsync", "-a", *finished, "$SCRATCH/out/$RUN_ID/", f"{out}/$RUN_ID/"]
+    assert first in copies
+    assert len(copies) == 5
+    assert [line[-4:] for line in words("[ ! -f ")] == [
+        ["rsync", "-a", f"$SCRATCH/out/$RUN_ID/{name}.json", f"{out}/$RUN_ID/"]
+        for name in ("run", "environment")
+    ]
+    scores = [f"--exclude=/{name}" for name in ("evaluation.json", "evaluation.failed.json")]
+    scores += [f"--exclude=/*/{name}" for name in ("metrics.json", "matches.parquet")]
+    scores += ["--exclude=/*/outcomes.json", f"{out}/$RUN_ID/", "$SCRATCH/out/$RUN_ID/"]
+    assert words("  rsync -a ") == [["rsync", "-a", *scores]]
     assert words('echo "done:"') == [["echo", "done:", f"{out}/$RUN_ID", "(exit $RC)"]]
 
     task = read_array_task_map((slurm / "job.array.tasks.txt").read_text(encoding="utf-8"))[1]

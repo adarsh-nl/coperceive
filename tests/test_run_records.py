@@ -23,6 +23,7 @@ from coperceive.evaluation import commands as evaluation
 from coperceive.evaluation.predictions import read_boxes, read_run_meta
 from coperceive.models import batch
 from coperceive.models.batch import BatchError, BatchReport, RunOptions, run_batch
+from coperceive.models.runner import RunnerError
 from coperceive.models.spec import ModelSpecError, load_manifest
 from coperceive.robustness.repair import BEV_GRID_SEARCH, RepairSelection
 from coperceive.robustness.spec import load_perturbation
@@ -290,7 +291,7 @@ def test_a_slurm_job_for_another_source_is_refused_before_its_script_is_written(
     more = ("--model", "default", *force)
     error = _refused(_slurm(scenes, "--source", "fused", *more, manifest=two_source), capsys)
     assert "was written with --source single, and this run is asked with --source fused" in error
-    assert "A Slurm job replaces run.json without seeing the scenes already there" in error
+    assert "A Slurm job replaces run.json, which also stands for the scenes already" in error
     assert _files(scenes) == files
     main(_slurm(scenes, "--source", "single", *more, manifest=two_source))
     assert (_out(scenes) / ".slurm" / "r1.sbatch").is_file()
@@ -546,11 +547,16 @@ def test_a_run_with_no_finished_scene_takes_any_options(scenes: Path) -> None:
 def test_an_option_the_manifest_gained_is_no_difference_at_its_default(
     scenes: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Only a job meets it: without --slurm, a changed manifest is refused before this."""
+    """Only a job with --force meets it: a changed manifest is refused before this otherwise, by a
+    job's plan too, because the job goes on with the finished scenes of the run folder."""
     manifest = _plugin(scenes.parent / "plugin")
     _run(scenes, manifest)
     _edit(manifest, {"options": {"added": {"type": "int", "default": 2}}})
     more = ("--model", "default", "--option")
+    error = _refused(_slurm(scenes, *more, "added=2", manifest=manifest), capsys)
+    assert "run 'r1' was written with manifest_sha256" in error and "use --force" in error
+    assert not (_out(scenes) / ".slurm").exists()
+    more = ("--model", "default", "--force", "--option")
     error = _refused(_slurm(scenes, *more, "added=3", manifest=manifest), capsys)
     assert "was written without --option added, and this run is asked with" in error
     assert "with --option added=3. A Slurm job" in error
@@ -659,6 +665,86 @@ def test_a_slurm_job_with_another_repair_is_refused_before_its_script_is_written
     assert "run 'r1' was written without --repair" in error
     assert "Choose another --run-id, or move" in error
     assert not (_out(scenes) / ".slurm").exists()
+
+
+def _run_of_a_job_with_a_staged_checkpoint(scenes: Path) -> tuple[Path, Path]:
+    """``coop2`` as a job computed it, whose own copy of the checkpoint is gone since; the
+    manifest and the checkpoint file that the copy was made of."""
+    manifest = FAKE.with_name("model-checkpoint.yaml")
+    ours, copy = scenes.parent / "weights.pth", scenes.parent / "scratch" / "weights.pth"
+    ours.write_bytes(b"weights a\n")
+    copy.parent.mkdir()
+    shutil.copy2(ours, copy)
+    _run(scenes, manifest, options={"checkpoint": str(copy)}, scene_ids=("coop2",))
+    shutil.rmtree(copy.parent)
+    return manifest, ours
+
+
+def test_a_stop_before_the_child_starts_keeps_the_record_of_the_finished_scenes(
+    scenes: Path,
+) -> None:
+    """A job goes on with a run and is stopped while it still starts: the boxes that are there
+    keep the checkpoint they were made with, so the run id can be asked for again."""
+    manifest, ours = _run_of_a_job_with_a_staged_checkpoint(scenes)
+    recorded = _provenance(scenes)["checkpoint"]
+
+    options = RunOptions(model="default", options={"checkpoint": str(ours)})
+    report = run_batch(
+        load_manifest(manifest),
+        scenes,
+        _out(scenes),
+        "r1",
+        options,
+        created_utc=CREATED,
+        parent_env={"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(scenes.parent)},
+        stops=[15],
+    )
+    assert report.stopped and report.completed == ()
+    assert _provenance(scenes)["checkpoint"] == recorded
+    assert _provenance(scenes)["completed_scenes"] == ["coop2"]
+    again = _run(scenes, manifest, options={"checkpoint": str(ours)})
+    assert (again.skipped, again.completed) == (("coop2",), ("coop",))
+
+
+@pytest.mark.parametrize("step", ["PluginProcess.start", "_check_hello_checkpoint"])
+def test_a_plugin_that_fails_to_start_keeps_the_record_of_the_finished_scenes(
+    scenes: Path, step: str
+) -> None:
+    """The plugin does not start, or does not name its checkpoint: no scene was made with it, so
+    the boxes that are there keep their record and the run id can be asked for again."""
+    manifest, ours = _run_of_a_job_with_a_staged_checkpoint(scenes)
+    before = _provenance(scenes)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RunnerError("protocol violation: synthetic")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(f"coperceive.models.batch.{step}", broken)
+        report = _run(scenes, manifest, options={"checkpoint": str(ours)})
+    assert (report.status, report.failed) == ("partial", ("coop",))
+    after = _provenance(scenes)
+    for key in ("checkpoint", "environment", "completed_scenes"):
+        assert after[key] == before[key]
+    again = _run(scenes, manifest, options={"checkpoint": str(ours)})
+    assert (again.skipped, again.completed) == (("coop2",), ("coop",))
+
+
+def test_a_resumed_run_whose_missing_scene_fails_is_not_called_finished(
+    scenes: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(scenes, scene_ids=("coop",))
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RunnerError("the plugin is gone")
+
+    monkeypatch.setattr("coperceive.models.batch.PluginProcess.start", broken)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ended:
+        main(_argv(scenes, "--model", "default"))
+    error = capsys.readouterr().err
+    assert ended.value.code == 3, error
+    assert "run partial: plugin_error: the plugin is gone" in error
+    assert "already has every selected scene" not in error
 
 
 FORCED: list[Request] = [

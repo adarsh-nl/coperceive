@@ -97,7 +97,8 @@ UPDATE = (
 )
 # Each side's run block, in this order, then the work copy, then the exit with the
 # run's status (the CLI exits at the end, the app before its own post-run checks).
-RUN_BLOCK_BEFORE = "set +e"
+# ``run_step`` is a function of the stop lines: it passes a stop on to the run.
+RUN_BLOCK_BEFORE = ("set +e", "run_step \\")
 RUN_BLOCK_AFTER = ("RC=$?", "set -e", 'echo "model run exit $RC"')
 EXIT_WITH_RC = {"cli": 'exit "$RC"', "app": 'if [ "$RC" -ne 0 ]; then exit "$RC"; fi'}
 
@@ -450,13 +451,15 @@ def _applies(entry: dict[str, Any], name: str) -> bool:
 
 
 def _run_block(text: str, side: str) -> None:
-    """The run block is whole and in order, then the work copy, environment.json and
-    the exit with the run's status: a job that drops ``set +e`` dies before its logs
-    come home, one without ``RC=$?`` dies under ``set -u``, one without the exit line
-    reports success for a failed run."""
+    """The stop lines and the run block are whole and in order, then the work copy,
+    environment.json and the exit with the run's status: a job that drops ``set +e`` dies
+    before its logs come home, one without ``RC=$?`` dies under ``set -u``, one without the
+    exit line reports success for a failed run."""
     lines = text.splitlines()
     (run,) = [i for i, line in enumerate(lines) if _RUN_LINE.match(line)]
-    assert lines[run - 1] == RUN_BLOCK_BEFORE, (side, lines[run - 1])
+    assert tuple(lines[run - 2 : run]) == RUN_BLOCK_BEFORE, (side, lines[run - 2 : run])
+    stop = lines.index(slurm.STOP_LINES[0])
+    assert tuple(lines[stop : run - 3]) == slurm.STOP_LINES, (side, lines[stop : run - 3])
     assert tuple(lines[run + 1 : run + 4]) == RUN_BLOCK_AFTER, (side, lines[run + 1 : run + 4])
     (work,) = [i for i, line in enumerate(lines) if line == _work_copy_line(text)]
     exits = [i for i, line in enumerate(lines) if line == EXIT_WITH_RC[side]]
@@ -867,7 +870,11 @@ def test_the_cli_takes_each_input_the_app_refuses(name: str, tmp_path: Path) -> 
 # toggles that keep ``_run_block``'s counts, and the combined exit code.
 SCORING_SHARED = (
     "EVAL_RC=0",
+    'if [ -n "$STOPPED" ]; then',
+    '  echo "eval run skipped: the job was asked to stop; submit it again to go on" >&2',
+    "  EVAL_RC=1",
     "  set +e",
+    "  run_step \\",
     "  EVAL_RC=$?",
     "  set -e",
     '  echo "eval run exit $EVAL_RC"',
@@ -911,7 +918,7 @@ def test_both_jobs_score_after_the_run_and_change_nothing_else(tmp_path: Path) -
         assert block[0] == "" and block[-1] == SCORING_SHARED[-1], (side, block)
         assert following.startswith(after[side]), (side, following)
         for line in SCORING_SHARED:
-            assert block.count(line) == 1, (side, line)
+            assert block.count(line) == SCORING_SHARED.count(line), (side, line)
         blocks[side] = block
     # The scoring lines: ``eval run`` on the run, its scenes and its predictions.
     cli_score, app_score = (

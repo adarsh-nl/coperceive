@@ -251,6 +251,10 @@ pub struct EvaluationRecord {
     pub skipped: Vec<String>,
     /// One line per scene that failed to score.
     pub errors: Vec<String>,
+    /// A later scoring that failed and left this record and its scores as they were
+    /// (`evaluation.failed.json`, the same format), or None.
+    #[serde(default)]
+    pub last_failure: Option<Box<EvaluationRecord>>,
 }
 
 /// A recorded evaluation preset: its id and the SHA-256 of its locked content.
@@ -265,18 +269,17 @@ const EVALUATION_STATUSES: [&str; 3] = ["ok", "errors", "failed"];
 /// `preset` of an evaluation record: absent or null is none; anything else must be an
 /// object with a string `id` and `sha256`, or the record is refused, as a record of
 /// another format is.
-fn evaluation_preset(value: &Value) -> Result<Option<EvaluationPreset>, String> {
+fn evaluation_preset(value: &Value, file: &str) -> Result<Option<EvaluationPreset>, String> {
     match value.get("preset") {
         None | Some(Value::Null) => Ok(None),
         Some(preset) => {
             let text = |key: &str| preset.get(key).and_then(Value::as_str).map(str::to_string);
             match (text("id"), text("sha256")) {
                 (Some(id), Some(sha256)) => Ok(Some(EvaluationPreset { id, sha256 })),
-                _ => Err(
-                    "evaluation.json records an evaluation preset without a string id and \
-                          sha256; score the run again with coperceive eval run."
-                        .to_string(),
-                ),
+                _ => Err(format!(
+                    "{file} records an evaluation preset without a string id and sha256; score \
+                     the run again with coperceive eval run."
+                )),
             }
         }
     }
@@ -284,7 +287,9 @@ fn evaluation_preset(value: &Value) -> Result<Option<EvaluationPreset>, String> 
 
 /// Reads `<output_dir>/<plan_id>/evaluation.json` (bounded, like `metrics.json`), or
 /// `None` when the run was not scored (yet). A file that is not a format-1 record is an
-/// error, never shown as a score.
+/// error, never shown as a score. With it comes the later scoring that failed and replaced
+/// nothing, if there is one (`read_failure` of coperceive/evaluation/scoring.py): a failure
+/// older than the record is over, and one that cannot be read does not hide the record.
 pub fn read_evaluation(
     runner: &dyn RemoteRunner,
     profile: &ServerProfile,
@@ -292,27 +297,45 @@ pub fn read_evaluation(
     plan_id: &str,
 ) -> Result<Option<EvaluationRecord>, String> {
     crate::run_plan::validate_plan_id(plan_id)?;
-    let path = output_path(profile, output_dir, &format!("{plan_id}/evaluation.json"))?;
+    let read = |file: &str| read_evaluation_file(runner, profile, output_dir, plan_id, file);
+    let Some(mut record) = read("evaluation.json")? else {
+        return Ok(None);
+    };
+    record.last_failure = read("evaluation.failed.json")
+        .unwrap_or_default()
+        .filter(|failure| failure.created_utc >= record.created_utc)
+        .map(Box::new);
+    Ok(Some(record))
+}
+
+fn read_evaluation_file(
+    runner: &dyn RemoteRunner,
+    profile: &ServerProfile,
+    output_dir: &str,
+    plan_id: &str,
+    file: &str,
+) -> Result<Option<EvaluationRecord>, String> {
+    let path = output_path(profile, output_dir, &format!("{plan_id}/{file}"))?;
     let command = format!(
         "sh -c 'head -c {MAX_METRICS_BYTES} -- \"$1\"' sh {path}",
         path = shell_quote(&path)
     );
     let result = runner
         .run(&command, READ_TIMEOUT, None)
-        .map_err(|error| format!("Could not read evaluation.json: {error}"))?;
+        .map_err(|error| format!("Could not read {file}: {error}"))?;
     if !result.success || result.stdout.trim().is_empty() {
         return Ok(None);
     }
     let value: Value = serde_json::from_str(&result.stdout)
-        .map_err(|error| format!("evaluation.json is not valid JSON: {error}"))?;
+        .map_err(|error| format!("{file} is not valid JSON: {error}"))?;
     if value.get("format").and_then(Value::as_str) != Some("coperceive-evaluation")
         || value.get("format_version").and_then(Value::as_u64) != Some(1)
     {
-        return Err("evaluation.json is not a coperceive-evaluation format 1 record.".to_string());
+        return Err(format!("{file} is not a coperceive-evaluation format 1 record."));
     }
     let status = value.get("status").and_then(Value::as_str).unwrap_or("");
     if !EVALUATION_STATUSES.contains(&status) {
-        return Err(format!("evaluation.json has an unknown status {status:?}."));
+        return Err(format!("{file} has an unknown status {status:?}."));
     }
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
     let list = |key: &str| -> Vec<String> {
@@ -330,7 +353,7 @@ pub fn read_evaluation(
             })
             .unwrap_or_default()
     };
-    let preset = evaluation_preset(&value)?;
+    let preset = evaluation_preset(&value, file)?;
     Ok(Some(EvaluationRecord {
         status: status.to_string(),
         error: text("error"),
@@ -342,6 +365,7 @@ pub fn read_evaluation(
         evaluated: list("evaluated"),
         skipped: list("skipped"),
         errors: list("errors"),
+        last_failure: None,
     }))
 }
 
@@ -813,6 +837,41 @@ mod tests {
             let error = read(record(bad)).expect_err(bad);
             assert!(error.contains("evaluation preset"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_later_scoring_that_failed_comes_with_the_record_it_left() {
+        let out = "/data/results/runs/plan-1793222864-c5af819dbd2b";
+        let text = |status: &str, error: &str, created: &str| {
+            format!(
+                r#"{{"format":"coperceive-evaluation","format_version":1,"run_id":"{PLAN_ID}","command":"eval run","created_utc":"{created}","status":"{status}","error":{error},"protocol":null,"config_sha256":null,"evaluated":[],"skipped":[],"errors":[]}}"#
+            )
+        };
+        let good = text("ok", "null", "2026-12-30T10:00:00Z");
+        let read = |runner: FakeRunner| {
+            read_evaluation(&runner, &profile(), out, PLAN_ID).expect("read").expect("some")
+        };
+        let with = |failure: &str| {
+            read(
+                FakeRunner::default()
+                    .with("/evaluation.json", &good)
+                    .with("/evaluation.failed.json", failure),
+            )
+        };
+        let found = with(&text("failed", r#""no preset 'x'""#, "2026-12-31T10:00:00Z"));
+        assert_eq!((found.status.as_str(), &found.error), ("ok", &None));
+        let failure = found.last_failure.expect("the later scoring");
+        assert_eq!((failure.status.as_str(), failure.error.as_deref()), ("failed", Some("no preset 'x'")));
+        // A failure that a later scoring has put right, an unreadable one, and none at all.
+        for failure in [text("failed", r#""old""#, "2026-12-29T10:00:00Z").as_str(), "{"] {
+            assert_eq!(with(failure).last_failure, None, "{failure}");
+        }
+        let alone = FakeRunner::default().with("/evaluation.json", &good);
+        assert_eq!(read(alone).last_failure, None);
+        // A failure alone is not a record of this run's scores.
+        let runner = FakeRunner::default()
+            .with("/evaluation.failed.json", &text("failed", "null", "2026-12-31T10:00:00Z"));
+        assert_eq!(read_evaluation(&runner, &profile(), out, PLAN_ID), Ok(None));
     }
 
     #[test]
