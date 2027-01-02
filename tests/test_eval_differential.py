@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import random
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,7 @@ from tests.evalcheck.scenario import (
     FRAME_WORLD,
     OTHER_KIND_COMPUTED,
     OTHER_KIND_SHARED_TRACK,
+    SOURCE_FUSED,
     STATUS_BELOW_THRESHOLD,
     STATUS_FP,
     STATUS_IGNORED,
@@ -53,7 +55,10 @@ from tests.evalcheck.scenario import (
     STATUS_TP,
     AgentSpec,
     BoxSpec,
+    ConfigSpec,
+    GtSpec,
     PoseSample,
+    PredSpec,
     Quat,
     RunSpec,
     SceneSpec,
@@ -132,6 +137,72 @@ def test_product_and_reference_agree_on_the_files_and_the_headline_rows(
     assert not failures, "\n".join(failures[:8])
 
 
+def _fused_run(*, helper: bool, recorded: bool) -> RunSpec:
+    """A fused model with another ego in each scene, which found nothing in ``scene-b``.
+
+    ``cav-1`` is the ego of ``scene-a`` and finds its only car. ``cav-2`` is the ego of
+    ``scene-b``, has two cars there and no box. With ``helper`` each scene also holds the
+    other agent, which annotates nothing new.
+    """
+
+    def agent(name: str) -> AgentSpec:
+        return AgentSpec(name, (PoseSample(0, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),))
+
+    def car(x: float) -> BoxSpec:
+        return BoxSpec((x, 0.0, 0.0), (4.0, 2.0, 1.5), (1.0, 0.0, 0.0, 0.0), FRAME_WORLD)
+
+    def scene(scene_id: str, ego: str, other: str, cars: tuple[float, ...]) -> SceneSpec:
+        return SceneSpec(
+            scene_id,
+            (agent(other), agent(ego)) if helper else (agent(ego),),
+            tuple(GtSpec(ego, 0, "car", None, None, car(x)) for x in cars),
+            (),
+            record=((ego, SOURCE_FUSED),) if recorded else None,
+        )
+
+    found = PredSpec("cav-1", SOURCE_FUSED, 0, "car", 0.9, car(10.0))
+    first = replace(scene("scene-a", "cav-1", "cav-2", (10.0,)), predictions=(found,))
+    second = scene("scene-b", "cav-2", "cav-1", (10.0, 20.0))
+    return RunSpec(("car",), ConfigSpec(), (first, second))
+
+
+@pytest.mark.parametrize("helper", [False, True], ids=["ego-alone", "egos-swap-roles"])
+def test_a_scene_where_the_fused_model_found_nothing_counts_as_missed(
+    helper: bool, tmp_path: Path
+) -> None:
+    """The ego of scene-b has no row in the whole run; its two cars are misses all the same.
+
+    Without the record (spec A.0) scene-b had no output and left the score, which read
+    recall 1 and AP 1, or its cars were charged to cav-1, which is only a helper there.
+    """
+    run = _fused_run(helper=helper, recorded=True)
+    reference = reference_eval.evaluate(run)
+    assert [
+        [(output.agent_id, output.source) for output in scene.outputs] for scene in reference.scenes
+    ] == [[("cav-1", SOURCE_FUSED)], [("cav-2", SOURCE_FUSED)]]
+    headline = [
+        (row.agent_id, row.gt, row.tp, row.miss, row.recall, row.ap[0].per_category["car"])
+        for row in reference.pooled
+    ]
+    third = pytest.approx(1.0 / 3.0)
+    assert headline == [
+        ("cav-1", 1, 1, 0, 1.0, 1.0),
+        ("cav-2", 2, 0, 2, 0.0, 0.0),
+        (None, 3, 1, 2, third, third),
+    ]
+    assert not diff_scenes(evaluate_in_memory(run), reference.scenes)
+    assert not diff_runs(evaluate_on_disk(run, tmp_path), reference)
+
+
+def test_an_empty_scene_that_nothing_names_an_output_for_is_an_error(tmp_path: Path) -> None:
+    """No row, no record, and no agent of another scene's output: not scored in silence."""
+    run = _fused_run(helper=False, recorded=False)
+    reference = reference_eval.evaluate(run)
+    assert reference.errors == ("scene-b",)
+    assert [scene.scene_id for scene in reference.scenes] == ["scene-a"]
+    assert not diff_runs(evaluate_on_disk(run, tmp_path), reference)
+
+
 def test_the_generated_runs_reach_every_rule() -> None:
     """The agreement above is about something: every status, count and branch occurs."""
     seen: Counter[str] = Counter()
@@ -154,7 +225,27 @@ def test_the_generated_runs_reach_every_rule() -> None:
             for scene in run.scenes:
                 for box in [g.box for g in scene.ground_truth] + [p.box for p in scene.predictions]:
                     seen[f"frame {box.frame}"] += 1
-            for scene in reference_eval.evaluate(run).scenes:
+                with_row = {(pred.agent_id, pred.source) for pred in scene.predictions}
+                if scene.record is None:
+                    seen["scene without a record"] += 1
+                    seen["empty scene without a record"] += not with_row
+                else:
+                    seen["scene with a record"] += 1
+                    seen["empty scene with a record"] += bool(scene.record) and not with_row
+                    seen["empty record"] += not scene.record
+                    seen["recorded output without a row"] += len({*scene.record} - with_row)
+                    seen["output with rows outside the record"] += len(with_row - {*scene.record})
+            result = reference_eval.evaluate(run)
+            assert not result.errors, f"{profile.name} seed {seed}: a scene cannot be evaluated"
+            fused_in = {
+                scene.scene_id: {o.agent_id for o in scene.outputs if o.source == SOURCE_FUSED}
+                for scene in result.scenes
+            }
+            egos = set[str]().union(*fused_in.values())
+            for scene in run.scenes:
+                helpers = {agent.agent_id for agent in scene.agents} - fused_in[scene.scene_id]
+                seen["ego of another scene is a helper"] += len(helpers & egos)
+            for scene in result.scenes:
                 for output in scene.outputs:
                     for status in output.pred_status.values():
                         seen[f"prediction {status}"] += 1
@@ -214,8 +305,20 @@ def test_the_generated_runs_reach_every_rule() -> None:
         "gt scope ego_only",
         "boxes added by a connected agent",
         "outputs with no prediction",
+        "scene with a record",
+        "scene without a record",
     )
     missing = [name for name in wanted if seen[name] < 20]
+    # Once per scene at most, or nearly so: fewer of these in the same runs.
+    rarer = (
+        "empty scene with a record",
+        "empty scene without a record",
+        "empty record",
+        "recorded output without a row",
+        "output with rows outside the record",
+        "ego of another scene is a helper",
+    )
+    missing += [name for name in rarer if seen[name] < 5]
     assert not missing, f"the generator no longer reaches: {missing} (seen: {dict(seen)})"
 
 

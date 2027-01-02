@@ -120,6 +120,9 @@ class SceneSpec:
     ``shared_tracks`` are the track ids the dataset declares to be one object for
     more than one agent, as ``(track_id, category)`` (A.9). ``lidar`` holds the
     sweeps the scene has; an agent may have none at some or all of its times.
+    ``record`` holds the ``(agent_id, source)`` outputs the model was asked for here
+    (A.0). ``None`` is a prediction file without a record; an empty tuple is a record
+    that says the model was asked for nothing.
     """
 
     scene_id: str
@@ -128,6 +131,7 @@ class SceneSpec:
     predictions: tuple[PredSpec, ...]
     shared_tracks: tuple[tuple[str, str], ...] = ()
     lidar: tuple[LidarSpec, ...] = ()
+    record: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -274,7 +278,7 @@ class OutputResult:
 
 @dataclass(frozen=True)
 class SceneResult:
-    """The outputs of one scene, in the order they first appear in its predictions."""
+    """The outputs of one evaluated scene, in the order of A.0."""
 
     scene_id: str
     outputs: tuple[OutputResult, ...]
@@ -306,13 +310,17 @@ class PooledResult:
 class RunResult:
     """Per-scene results in ``scene_id`` order, then the headline rows.
 
-    ``scenes`` covers the evaluated scenes (A.8): every scene of the run, because the
-    run covers them all (A.0), in ``scene_id`` order. A scene whose agents have no
-    output of the run has no outputs.
+    ``scenes`` covers the evaluated scenes (A.8) in ``scene_id`` order: every scene of
+    the run, because the run covers them all (A.0), except those in ``errors``. A scene
+    with an empty record and no prediction has no outputs.
 
     ``pooled`` holds one row per output in first-appearance order over the evaluated
     scenes taken in ``scene_id`` order, followed by the row over every output.
+
+    ``errors`` names the scenes without a record that are left without any output (A.0),
+    in ``scene_id`` order.
     """
 
     scenes: tuple[SceneResult, ...]
     pooled: tuple[PooledResult, ...]
+    errors: tuple[str, ...] = ()

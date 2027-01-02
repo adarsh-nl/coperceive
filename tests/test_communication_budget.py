@@ -57,6 +57,7 @@ from tests.budget_fixture import (
     write_set,
     write_sizes,
 )
+from tests.eval_fixture import set_record
 
 SPEC = Path(__file__).parents[1] / "docs" / "spec"
 SCHEMA: Any = json.loads((SPEC / "communication-budget.schema.json").read_text(encoding="utf-8"))
@@ -537,6 +538,17 @@ def test_own_boxes_need_the_ego_only_ground_truth(root: Path, tmp_path: Path) ->
     assert run["map"]["0.5"] == pytest.approx(4 / 5)
     assert run["bytes_per_frame"]["total"] == 0
     assert "has no evaluated fused output" in _refused(root, ["own", "mid-8"], {"own": "boxes"})
+
+
+def test_a_run_that_found_nothing_is_a_point_at_zero(root: Path) -> None:
+    """Its files record whose boxes are missing; without that it had no fused output."""
+    write_boxes(root, "early", (), recorded=provenance("d"))
+    for scene_id in ("one", "two"):
+        set_record(root / "predictions", "early", scene_id, {"outputs": [["ego", "fused"]]})
+    evaluate(root, "early")
+    document = _build(root, ["early", "mid-8"])
+    assert _run(document, "early")["map"]["0.5"] == 0.0
+    assert _run(document, "early")["ground_truth"] == _run(document, "mid-8")["ground_truth"] > 0
 
 
 def test_threshold(template: Path) -> None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from coperceive.bundle import BundleError, BundleExportRequest, export_bundle, o
 from coperceive.demo import create
 from coperceive.evaluation.predictions import read_boxes, read_run_meta
 from coperceive.repro.scrub import scrub_text
+
+from tests.eval_fixture import get_record, set_record
 
 RUN = "demo"
 
@@ -61,6 +64,31 @@ def test_round_trip_scores_boxes_and_frames(bundle: Path, tmp_path: Path, demo_r
     assert list((opened.root / "frames").glob("*.json"))
     # Opening the same bundle again is idempotent and read-only.
     assert open_bundle(bundle, data_root=tmp_path / "data").root == opened.root
+
+
+def test_the_recorded_outputs_travel_with_the_boxes(demo_root: Path, tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    shutil.copytree(demo_root, root)
+    box = read_boxes(root / "predictions", RUN, "demo-junction")[0]
+    record = {"outputs": [[box.agent_id, box.source]]}
+    set_record(root / "predictions", RUN, "demo-junction", record)
+    opened = open_bundle(_export(root, tmp_path / "out.cpbundle"), data_root=tmp_path / "data")
+    assert get_record(opened.root / "predictions", RUN, "demo-junction") == record
+
+
+def test_the_recorded_outputs_are_scrubbed_like_the_rows(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from coperceive.bundle.export import _scrub_work
+
+    path = tmp_path / "work" / "r" / "s" / "boxes.parquet"
+    path.parent.mkdir(parents=True)
+    pq.write_table(pa.table({"agent_id": ["zoe-car"]}), path)
+    set_record(tmp_path / "work", "r", "s", {"outputs": [["zoe-car", "fused"]]})
+    _scrub_work(tmp_path / "work", ("zoe",))
+    (agent_id,) = pq.read_table(path).column("agent_id").to_pylist()
+    assert "zoe" not in agent_id
+    assert get_record(tmp_path / "work", "r", "s") == {"outputs": [[agent_id, "fused"]]}
 
 
 def test_every_file_has_a_hash_and_sizes_are_listed(bundle: Path) -> None:

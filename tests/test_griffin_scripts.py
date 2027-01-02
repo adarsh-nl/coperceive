@@ -10,13 +10,14 @@ from pathlib import Path
 import pytest
 from coperceive.evaluation.config import DEFAULT_CONFIG
 from coperceive.evaluation.evaluate import evaluate_run
-from coperceive.evaluation.predictions import read_boxes, read_run_meta
+from coperceive.evaluation.predictions import read_boxes, read_run_meta, write_run
 from coperceive.store import write_scene
 from scripts.griffin import griffin_to_predictions as conv
 from scripts.griffin import scene_infos_val as trim
 from scripts.griffin import stage_viewer
 
 from tests.cooperative import cooperative_scene
+from tests.eval_fixture import get_record, synthetic_run_meta
 from tests.griffin_release import write_release
 
 SCENES: dict[str, list[int]] = {"Town03-000": [11185, 11186], "Town03-001": [11190, 11191]}
@@ -154,6 +155,32 @@ def test_append_folds_drone_and_fused_outputs_into_one_run(tmp_path: Path) -> No
     metrics = json.loads((predictions / "coop" / "Town03-000" / "metrics.json").read_text("utf-8"))
     evaluated = {(o["agent_id"], o["source"]) for o in metrics["outputs"]}
     assert evaluated == outputs
+
+
+def test_append_keeps_the_recorded_outputs_and_adds_its_own(tmp_path: Path) -> None:
+    """The appended model found nothing in Town03-001, which its file has a sample of."""
+    scenes, predictions = tmp_path / "scenes", tmp_path / "predictions"
+    names = ("Town03-000", "Town03-001", "Town03-002")
+    for name in names:
+        write_scene(replace(cooperative_scene(), scene_id=name), scenes / name)
+    asked = {name: [("vehicle", "single")] for name in names[:2]}
+    write_run(predictions, "synthetic", synthetic_run_meta(), (), scene_ids=names, outputs=asked)
+    tables = _tables(tmp_path / "tables", [0, 1])  # one sample per scene, none of Town03-002
+    rows = [{"token": f"sc{i}", "name": f"scene-000{i}-{name}"} for i, name in enumerate(names)]
+    (tables / "scene.json").write_text(json.dumps(rows), encoding="utf-8")
+    samples = json.loads((tables / "sample.json").read_text(encoding="utf-8"))
+    samples[1]["scene_token"] = "sc1"
+    (tables / "sample.json").write_text(json.dumps(samples), encoding="utf-8")
+    fused = _det_json(tmp_path / "fused.json", [0], x=30.0)
+    found = json.loads(fused.read_text(encoding="utf-8"))
+    found["results"]["sample_1"] = []
+    fused.write_text(json.dumps(found), encoding="utf-8")
+    args = ["--det-json", str(fused), "--nusc-root", str(tables), "--scenes", str(scenes)]
+    args += ["--predictions", str(predictions), "--run", "synthetic", "--score-note", "constant"]
+    assert conv.main([*args, "--source", "fused", "--append"]) == 0
+    assert [len(read_boxes(predictions, "synthetic", name)) for name in names] == [1, 0, 0]
+    both = {"outputs": [["vehicle", "single"], ["vehicle", "fused"]]}
+    assert [get_record(predictions, "synthetic", name) for name in names] == [both, both, None]
 
 
 def test_stage_viewer_staging_root_can_come_from_the_environment(

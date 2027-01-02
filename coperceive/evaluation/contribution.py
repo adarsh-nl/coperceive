@@ -500,8 +500,8 @@ def _plan_scenes(
 
 
 def _has_boxes(row: Row) -> bool:
-    """Whether the output has a prediction in the scene. The evaluation scores every output
-    of a run in each scene that has its agent, also one without any prediction there."""
+    """Whether the output has a prediction in the scene. The evaluation also scores outputs
+    without any prediction there (docs/eval-spec.md A.0)."""
     return bool(row.values.get("predictions"))
 
 

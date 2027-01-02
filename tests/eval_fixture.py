@@ -19,8 +19,12 @@ Every prediction is in the ``body`` frame of its agent.
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
+from typing import Any
 
+import pyarrow.parquet as pq
 from coperceive.evaluation.predictions import PredictionBox, RunMeta
 from coperceive.model import Annotation, BoxFrame, Scene
 from coperceive.se3 import SE3
@@ -33,6 +37,19 @@ FUSED_SCORE = 0.95
 FP_SCORE = 0.8
 FP_CENTER = (50.0, 50.0, 0.0)
 FP_SIZE = (4.0, 2.0, 1.5)
+
+
+def set_record(predictions: Path, run_id: str, scene_id: str, value: object) -> None:
+    """Write ``value`` as the record of a scene's ``boxes.parquet`` (docs/spec/predictions.md)."""
+    path = predictions / run_id / scene_id / "boxes.parquet"
+    metadata = {b"coperceive": json.dumps(value).encode("utf-8")}
+    pq.write_table(pq.read_table(path).replace_schema_metadata(metadata), path)
+
+
+def get_record(predictions: Path, run_id: str, scene_id: str) -> Any:
+    """The record of a scene's ``boxes.parquet``; ``None`` when it has none."""
+    metadata = pq.read_schema(predictions / run_id / scene_id / "boxes.parquet").metadata or {}
+    return json.loads(metadata[b"coperceive"]) if b"coperceive" in metadata else None
 
 
 def synthetic_run_meta() -> RunMeta:

@@ -211,9 +211,15 @@ def product_config(spec: ConfigSpec) -> EvalConfig:
     )
 
 
+def own_outputs(spec: SceneSpec) -> list[tuple[str, str]]:
+    """The scene's own list (spec A.0): the outputs of its rows, then the recorded ones."""
+    with_rows = [(pred.agent_id, pred.source) for pred in spec.predictions]
+    return list(dict.fromkeys([*with_rows, *(spec.record or ())]))
+
+
 def product_meta(run: RunSpec) -> RunMeta:
-    """``run.json`` for ``run``: its categories and every source its predictions use."""
-    sources = dict.fromkeys(pred.source for scene in run.scenes for pred in scene.predictions)
+    """``run.json`` for ``run``: its categories and every source it predicts or records."""
+    sources = dict.fromkeys(source for scene in run.scenes for _, source in own_outputs(scene))
     return RunMeta(
         run_id=RUN_ID,
         model="evalcheck",
@@ -406,15 +412,13 @@ def _scene_result(
 def evaluate_in_memory(run: RunSpec) -> tuple[SceneResult, ...]:
     """``evaluate_scene`` on every scene of ``run``, in ``scene_id`` order.
 
-    The run covers every scene (spec A.0): each is evaluated with the outputs of the
-    run, as ``evaluate_run`` does with ``run_outputs``.
+    The run covers every scene (spec A.0): each is evaluated with its own record and the
+    outputs of the run, as ``evaluate_run`` does with ``read_outputs`` and ``run_outputs``.
     """
     meta = product_meta(run)
     config = product_config(run.config)
     ordered = sorted(run.scenes, key=lambda scene: scene.scene_id)
-    outputs = tuple(
-        dict.fromkeys((pred.agent_id, pred.source) for spec in ordered for pred in spec.predictions)
-    )
+    outputs = tuple(dict.fromkeys(key for spec in ordered for key in own_outputs(spec)))
     results: list[SceneResult] = []
     for spec in ordered:
         evaluation = evaluate_scene(
@@ -424,6 +428,7 @@ def evaluate_in_memory(run: RunSpec) -> tuple[SceneResult, ...]:
             config,
             created_utc=CREATED_UTC,
             outputs=outputs,
+            recorded=spec.record,
         )
         results.append(
             _scene_result(
@@ -466,7 +471,11 @@ def _pooled_row(
 
 
 def evaluate_on_disk(run: RunSpec, root: Path) -> RunResult:
-    """The full path under ``root``: write, ``evaluate_run``, read the files back, pool."""
+    """The full path under ``root``: write, ``evaluate_run``, read the files back, pool.
+
+    A reported error is part of the result only for a scene without a record that has no
+    agent of any output of the run, which has to be an error (spec A.0).
+    """
     scenes_root = root / "scenes"
     predictions_root = root / "predictions"
     for spec in run.scenes:
@@ -474,7 +483,12 @@ def evaluate_on_disk(run: RunSpec, root: Path) -> RunResult:
     meta = product_meta(run)
     boxes = [box for spec in run.scenes for box in product_boxes(spec)]
     write_run(
-        predictions_root, RUN_ID, meta, boxes, scene_ids=[spec.scene_id for spec in run.scenes]
+        predictions_root,
+        RUN_ID,
+        meta,
+        boxes,
+        scene_ids=[spec.scene_id for spec in run.scenes],
+        outputs={spec.scene_id: spec.record for spec in run.scenes if spec.record is not None},
     )
     report = evaluate_run(
         scenes_root,
@@ -483,7 +497,14 @@ def evaluate_on_disk(run: RunSpec, root: Path) -> RunResult:
         product_config(run.config),
         created_utc=CREATED_UTC,
     )
-    if report.errors:
+    named = {agent_id for spec in run.scenes for agent_id, _ in own_outputs(spec)}
+    unnamed = {
+        spec.scene_id
+        for spec in run.scenes
+        if spec.record is None and named.isdisjoint(agent.agent_id for agent in spec.agents)
+    }
+    errors = tuple(sorted(entry.split(": ", 1)[0] for entry in report.errors))
+    if not unnamed.issuperset(errors):
         raise AssertionError(f"evaluate_run reported errors: {report.errors}")
     thresholds = tuple(run.config.thresholds)
     columns = [*read_matches_columns(), *status_at_columns(len(thresholds)), GT_AGENT_COLUMN]
@@ -500,7 +521,7 @@ def evaluate_on_disk(run: RunSpec, root: Path) -> RunResult:
         for key in outputs_of(collected)
     ]
     pooled.append(_pooled_row(None, None, collected, thresholds))
-    return RunResult(scenes=tuple(scenes), pooled=tuple(pooled))
+    return RunResult(scenes=tuple(scenes), pooled=tuple(pooled), errors=errors)
 
 
 def read_matches_columns() -> list[str]:

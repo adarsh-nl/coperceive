@@ -102,7 +102,7 @@ from coperceive.evaluation.requirements import (
     contradiction_warning,
     requirement_lines,
 )
-from coperceive.evaluation.scoring import Scoring, config_sha256, score_run
+from coperceive.evaluation.scoring import Scoring, config_sha256, read_record, score_run
 from coperceive.model import Scene
 from coperceive.store import read_scene
 
@@ -515,7 +515,30 @@ def _import(args: argparse.Namespace) -> None:
     )
     _validate_against_scenes(root, meta, rows)
     named = (str(args.scene),) if args.scene else ()
-    scene_ids = write_run(target, run_id, meta, rows, force=bool(args.force), scene_ids=named)
+    outputs: dict[str, list[tuple[str, str]]] = {}
+    if not rows:
+        outputs = {name: _empty_scene_outputs(root, meta, name) for name in named}
+    scene_ids = write_run(
+        target,
+        run_id,
+        meta,
+        rows,
+        force=bool(args.force),
+        scene_ids=named,
+        outputs={name: asked for name, asked in outputs.items() if asked},
+    )
+    for name, asked in outputs.items():
+        if asked:
+            told = ", ".join("/".join(output) for output in asked)
+            print(f"no box in scene {name}: recorded as an empty result of {told}")
+        else:
+            print(
+                f"note: the file has no box for scene {name}, and whose output is empty is not "
+                "certain, so none is recorded. It is certain when the scene has one agent and "
+                "--source-note names the source. `eval run` scores this scene only for the "
+                "outputs that the run has in other scenes, and reports an error without any",
+                file=sys.stderr,
+            )
     print(f"wrote {target / run_id}")
     print(f"scenes {len(scene_ids)} rows {len(rows)}")
 
@@ -560,6 +583,25 @@ def _sources(rows: Sequence[PredictionBox], notes: object) -> tuple[tuple[str, s
     return tuple(named.items())
 
 
+def _empty_scene_outputs(root: Path, meta: RunMeta, scene_id: str) -> list[tuple[str, str]]:
+    """Whose output an imported scene without a row is, when that is certain: the scene's only
+    agent with each source ``--source-note`` names. Empty when it is not."""
+    agents = _imported_scene(root, scene_id).agents
+    return [(agents[0].agent_id, name) for name, _ in meta.sources] if len(agents) == 1 else []
+
+
+def _imported_scene(root: Path, scene_id: str) -> Scene:
+    scene_dir = root / scene_id
+    if not (scene_dir / "manifest.json").is_file():
+        raise PredictionError(f"scene {scene_id!r} is not a scene under {root}")
+    try:
+        return read_scene(scene_dir)
+    except (KeyError, TypeError) as error:  # a malformed manifest.json
+        raise PredictionError(
+            f"scene {scene_id!r} under {root} is not readable: {error!r}"
+        ) from None
+
+
 def _validate_against_scenes(root: Path, meta: RunMeta, rows: Sequence[PredictionBox]) -> None:
     """Every row against its scene; the first failure names its file row."""
     scenes: dict[str, Scene] = {}
@@ -569,15 +611,10 @@ def _validate_against_scenes(root: Path, meta: RunMeta, rows: Sequence[Predictio
             raise PredictionError(f"row {i}: no scene_id column; pass --scene")
         scene = scenes.get(scene_id)
         if scene is None:
-            scene_dir = root / scene_id
-            if not (scene_dir / "manifest.json").is_file():
-                raise PredictionError(f"row {i}: scene {scene_id!r} is not a scene under {root}")
             try:
-                scene = scenes[scene_id] = read_scene(scene_dir)
-            except (KeyError, TypeError) as error:  # a malformed manifest.json
-                raise PredictionError(
-                    f"row {i}: scene {scene_id!r} under {root} is not readable: {error!r}"
-                ) from None
+                scene = scenes[scene_id] = _imported_scene(root, scene_id)
+            except PredictionError as error:
+                raise PredictionError(f"row {i}: {error}") from None
         try:
             validate_boxes(scene, meta, (box,))
         except PredictionError as error:
@@ -787,7 +824,23 @@ def _report(args: argparse.Namespace) -> None:
     note = partial_note(predictions, rows)
     if note:
         print(note)
+    unscored = _unscored_note(predictions, str(args.run_id))
+    if unscored:
+        print(unscored)
     print(render_report(rows, _thresholds(rows)), end="")
+
+
+def _unscored_note(predictions: Path, run_id: str) -> str | None:
+    """Names the scenes the run's last scoring failed on: nothing was written for them, so
+    the files of an earlier scoring, when there are any, are still read."""
+    errors = (read_record(predictions, run_id) or {}).get("errors")
+    if not isinstance(errors, list) or not errors:
+        return None
+    scenes = ", ".join(str(entry).split(": ", 1)[0] for entry in cast(list[object], errors))
+    return (
+        f"note: the last scoring of {run_id} reported an error for {scenes}. Such a scene is "
+        "missing below or shows an earlier result; run `coperceive eval run` again to see why"
+    )
 
 
 def compare_command(args: argparse.Namespace) -> None:
@@ -819,6 +872,9 @@ def _compare(args: argparse.Namespace) -> None:
         note = partial_note(predictions, rows)
         if note:
             print(f"{run_id}: {note}")
+        unscored = _unscored_note(predictions, run_id)
+        if unscored:
+            print(unscored)
     thresholds = _thresholds(loaded[0][1])
     for run_id, rows in loaded[1:]:
         other = _thresholds(rows)

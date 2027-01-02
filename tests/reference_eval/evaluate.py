@@ -179,6 +179,17 @@ class _SceneIndex:
         for row, pred in enumerate(scene.predictions):
             self.pred_rows.setdefault((pred.agent_id, pred.source), []).append(row)
 
+        # A.0: the scene's own list, the outputs with a row and then the recorded ones not
+        # in it yet. The agent of a recorded output must be an agent of the scene.
+        recorded = scene.record or ()
+        for agent_id, source in recorded:
+            if agent_id not in self.poses:
+                raise ValueError(
+                    f"scene {scene.scene_id!r}: recorded output {(agent_id, source)!r}: "
+                    f"{agent_id!r} is not an agent of the scene (A.0)"
+                )
+        self.own_outputs: list[OutputKey] = list(dict.fromkeys([*self.pred_rows, *recorded]))
+
         # The annotations of every agent by time, in row order (A.4, A.9).
         self.gt_rows: dict[str, dict[int, list[int]]] = {}
         for row, gt in enumerate(scene.ground_truth):
@@ -202,16 +213,20 @@ class _SceneIndex:
         self._interiors: dict[int, BoxInterior] = {}
         self._hit: dict[tuple[int, str], bool] = {}
 
-    def set_outputs(self, run_outputs: Sequence[OutputKey]) -> None:
-        """A.0: the outputs of the scene, from the outputs of the run.
+    def set_outputs(self, run_outputs: Sequence[OutputKey]) -> bool:
+        """A.0: the outputs of the scene; false when the scene is an error.
 
-        They are the run outputs whose agent is an agent of the scene: first those that
-        occur in the scene's own rows, in the order of their first row, then the others
-        in run order. Every one is evaluated here, with or without rows.
+        With a record they are exactly the scene's own list. Without one the run outputs
+        whose agent is an agent of the scene follow it, in run order, and a scene that is
+        left with none is an error. Every output is evaluated here, with or without rows.
         """
-        with_rows = list(self.pred_rows)
-        others = [key for key in run_outputs if key[0] in self.poses and key not in self.pred_rows]
-        self.outputs = with_rows + others
+        self.outputs = list(self.own_outputs)
+        if self.scene.record is None:
+            self.outputs += [
+                key for key in run_outputs if key[0] in self.poses and key not in self.own_outputs
+            ]
+            if not self.outputs:
+                return False
 
         # A.4: an annotation of an evaluated agent must sit on one of its pose times.
         evaluated_agents = {agent_id for agent_id, _source in self.outputs}
@@ -221,6 +236,7 @@ class _SceneIndex:
                     f"scene {self.scene.scene_id!r}: annotation row {row} of evaluated agent "
                     f"{gt.agent_id!r} is at time {gt.time_us}, which is not one of its pose times"
                 )
+        return True
 
     def rows_of(self, key: OutputKey) -> list[int]:
         """The prediction rows of an output in the scene, in row order (none is possible)."""
@@ -807,8 +823,8 @@ def evaluate(run: RunSpec) -> RunResult:
     """Evaluate a run: A.2 to A.9 for every evaluated scene, then the headline rows of A.8."""
     display_index = validate_config(run.config)
 
-    # A.0 / A.8: the run covers every one of its scenes, also those without a prediction,
-    # and every covered scene is evaluated. Scenes are taken in ascending scene_id order.
+    # A.0 / A.8: the run covers every one of its scenes, also those without a prediction.
+    # Every covered scene that is not an error is evaluated, in ascending scene_id order.
     scenes = sorted(run.scenes, key=lambda scene: scene.scene_id)
     for earlier, later in zip(scenes, scenes[1:], strict=False):
         if earlier.scene_id == later.scene_id:
@@ -816,14 +832,16 @@ def evaluate(run: RunSpec) -> RunResult:
     indexes = [_SceneIndex(scene, run.config) for scene in scenes]
 
     # A.0: the outputs of the run, by first occurrence over the scenes in scene_id order.
-    run_outputs = list(dict.fromkeys(key for index in indexes for key in index.pred_rows))
-    for index in indexes:
-        index.set_outputs(run_outputs)
+    run_outputs = list(dict.fromkeys(key for index in indexes for key in index.own_outputs))
 
+    errors: list[str] = []
     scene_results: list[SceneResult] = []
     every_output: list[_OutputEval] = []  # ordered by scene, then by output order
-    by_output: dict[OutputKey, list[_OutputEval]] = {key: [] for key in run_outputs}
+    by_output: dict[OutputKey, list[_OutputEval]] = {}
     for index in indexes:
+        if not index.set_outputs(run_outputs):
+            errors.append(index.scene.scene_id)
+            continue
         evals = _evaluate_scene(index, run, display_index)
         scene_results.append(
             SceneResult(
@@ -832,9 +850,10 @@ def evaluate(run: RunSpec) -> RunResult:
         )
         for entry in evals:
             every_output.append(entry)
-            by_output[entry.key].append(entry)
+            by_output.setdefault(entry.key, []).append(entry)
 
-    # One row per output of the run, in run order, then the row over every output.
-    pooled = [_pooled_row(key, by_output[key], run) for key in run_outputs]
+    # One row per output, by first appearance in the evaluated scenes (``RunResult``), then
+    # the row over every output.
+    pooled = [_pooled_row(key, evals, run) for key, evals in by_output.items()]
     pooled.append(_pooled_row(None, every_output, run))
-    return RunResult(scenes=tuple(scene_results), pooled=tuple(pooled))
+    return RunResult(scenes=tuple(scene_results), pooled=tuple(pooled), errors=tuple(errors))

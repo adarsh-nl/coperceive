@@ -27,6 +27,12 @@ from tests.evalcheck.scenario import (
 )
 
 
+def _own_outputs(scene: SceneSpec) -> list[tuple[str, str]]:
+    """The outputs the scene itself names: those of its rows, then the recorded ones."""
+    with_rows = [(pred.agent_id, pred.source) for pred in scene.predictions]
+    return list(dict.fromkeys([*with_rows, *(scene.record or ())]))
+
+
 def permute_predictions(run: RunSpec, seed: int) -> RunSpec:
     """The same predictions with the rows of every scene in another order."""
     rng = random.Random(seed)
@@ -68,19 +74,18 @@ def has_duplicate_ground_truth(run: RunSpec) -> bool:
 
 
 def add_low_false_positives(run: RunSpec) -> RunSpec:
-    """Every output of every scene gains one prediction that can match nothing.
+    """Every output a scene names gains one prediction there that can match nothing.
 
     The new row scores below every prediction of the run, sits 10 km beyond the
     farthest box of its scene (in the world frame) and carries the category of the
-    output's first row. It is placed at the agent's last pose time, so it is last in
+    output's first row, or for a recorded output without a row the first class the model
+    declares, if any. It is placed at the agent's last pose time, so it is last in
     the AP walk under either ranking scope. (Under per_frame a false positive at an
     earlier time comes before later frames' true positives and does lower AP: that is
     the published protocol, docs/eval-spec.md A.5.)
     """
     scores = [pred.score for scene in run.scenes for pred in scene.predictions]
-    if not scores:
-        return run
-    low = min(scores) - 1.0
+    low = min(scores, default=0.0) - 1.0
     scenes: list[SceneSpec] = []
     for scene in run.scenes:
         reach = 0.0
@@ -92,17 +97,19 @@ def add_low_false_positives(run: RunSpec) -> RunSpec:
             reach = max(reach, abs(box.center[0]) + abs(box.center[1]) + abs(box.center[2]))
         far = 2.0 * reach + 10_000.0
         extra: list[PredSpec] = []
-        first_rows: dict[tuple[str, str], PredSpec] = {}
+        first_category: dict[tuple[str, str], str] = {}
         for pred in scene.predictions:
-            first_rows.setdefault((pred.agent_id, pred.source), pred)
+            first_category.setdefault((pred.agent_id, pred.source), pred.category)
+        for key in _own_outputs(scene) if run.categories else ():
+            first_category.setdefault(key, run.categories[0])
         agents = {agent.agent_id: agent for agent in scene.agents}
-        for (agent_id, source), first in first_rows.items():
+        for (agent_id, source), category in first_category.items():
             extra.append(
                 PredSpec(
                     agent_id=agent_id,
                     source=source,
                     time_us=agents[agent_id].poses[-1].time_us,
-                    category=first.category,
+                    category=category,
                     score=low,
                     box=BoxSpec(
                         center=(far, far, 0.0),
@@ -119,24 +126,21 @@ def add_low_false_positives(run: RunSpec) -> RunSpec:
 def perfect_predictions(run: RunSpec, seed: int) -> RunSpec:
     """Every output of the run predicts exactly its agent's annotations, with arbitrary scores.
 
-    The category is the annotation's category after ``gt_class_map``. Every output of
-    the run is predicted in every scene where its agent exists, because every covered
-    scene evaluates every output of the run (docs/eval-spec.md A.0); the outputs that
-    had rows in a scene keep their order of first appearance there.
+    The category is the annotation's category after ``gt_class_map``. What is predicted in
+    a scene is what is evaluated there (docs/eval-spec.md A.0): the outputs its rows and
+    its record name and, when it has no record, every other output of the run whose agent
+    it has.
     """
     rng = random.Random(seed)
     rename = run.config.gt_class_map
     ordered = sorted(run.scenes, key=lambda item: item.scene_id)
-    run_outputs = list(
-        dict.fromkeys(
-            (pred.agent_id, pred.source) for scene in ordered for pred in scene.predictions
-        )
-    )
+    run_outputs = list(dict.fromkeys(key for scene in ordered for key in _own_outputs(scene)))
     scenes: list[SceneSpec] = []
     for scene in run.scenes:
         present = {agent.agent_id for agent in scene.agents}
-        outputs = list(dict.fromkeys((pred.agent_id, pred.source) for pred in scene.predictions))
-        outputs += [key for key in run_outputs if key not in outputs and key[0] in present]
+        outputs = _own_outputs(scene)
+        if scene.record is None:
+            outputs += [key for key in run_outputs if key not in outputs and key[0] in present]
         rows: list[PredSpec] = []
         for agent_id, source in outputs:
             mine = [gt for gt in scene.ground_truth if gt.agent_id == agent_id]

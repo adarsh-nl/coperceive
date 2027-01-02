@@ -33,6 +33,9 @@ FORMAT_VERSION = 1
 RUN_FILE = "run.json"
 BOXES_FILE = "boxes.parquet"
 QUATERNION_TOLERANCE = 1e-6
+# The key of the boxes.parquet metadata that holds what the file says beside its rows, as one
+# JSON object (§The recorded outputs).
+RECORD_KEY = b"coperceive"
 
 BOX_SCHEMA = pa.schema(
     [
@@ -320,6 +323,37 @@ def read_boxes(root: Path, run_id: str, scene_id: str) -> tuple[PredictionBox, .
     return _scene_boxes(_parquet_rows(_boxes_path(root, run_id, scene_id)), scene_id)
 
 
+def read_outputs(root: Path, run_id: str, scene_id: str) -> tuple[tuple[str, str], ...] | None:
+    """The ``(agent_id, source)`` outputs the model was asked for in this scene, as its
+    ``boxes.parquet`` records them (§The recorded outputs): empty when it was asked for
+    nothing, ``None`` when the file does not say."""
+    path = _boxes_path(root, run_id, scene_id)
+    try:
+        metadata = pq.read_schema(path).metadata or {}
+    except Exception as error:  # pyarrow error types are not in the stubs
+        raise PredictionError(f"{path}: {error}") from error
+    if RECORD_KEY not in metadata:
+        return None
+    try:
+        loaded: object = json.loads(metadata[RECORD_KEY])
+    except ValueError as error:
+        raise PredictionError(f"{path}: the record in its metadata is not JSON: {error}") from error
+    record = _as_dict(loaded, f"{path}: the record in its metadata")
+    if "outputs" not in record:
+        return None
+    outputs: dict[tuple[str, str], None] = {}
+    listed = record["outputs"]
+    for item in cast(list[object], listed) if isinstance(listed, list) else [None]:
+        pair = cast(list[object], item) if isinstance(item, list) else []
+        if len(pair) != 2 or not all(isinstance(text, str) and text for text in pair):
+            raise PredictionError(
+                f"{path}: the outputs its metadata records are not a list of "
+                "[agent_id, source] pairs"
+            )
+        outputs[(str(pair[0]), str(pair[1]))] = None
+    return tuple(outputs)
+
+
 class SceneBoxes:
     """The rows of one scene's ``boxes.parquet``, held as columns. A scene may have a million
     boxes, which take many times the memory as objects, so a row becomes a
@@ -373,6 +407,7 @@ def write_run(
     *,
     force: bool = False,
     scene_ids: Iterable[str] = (),
+    outputs: Mapping[str, Iterable[tuple[str, str]]] | None = None,
 ) -> tuple[str, ...]:
     """Write ``run.json`` and one ``boxes.parquet`` per scene; return the scene ids.
 
@@ -386,8 +421,12 @@ def write_run(
     model that found nothing in a scene still processed it. Each gets a
     ``boxes.parquet``, empty when it has no row, so ``eval run`` counts its ground
     truth as missed instead of skipping the scene (``docs/eval-spec.md`` A.0).
+
+    ``outputs`` holds, per scene id, the ``(agent_id, source)`` outputs the model was
+    asked for there, with or without a row; the scene's file records them (§The
+    recorded outputs). A scene named here is covered too. One left out gets no record.
     The returned ids are the scenes with rows in order of first row, then the
-    other ``scene_ids`` in the order given.
+    other ``scene_ids`` and those of ``outputs`` in the order given.
     """
     check_run_id(run_id)
     if meta.run_id != run_id:
@@ -405,9 +444,17 @@ def write_run(
         if box.category == "":
             raise PredictionError(f"row {i}: category must be non-empty")
         by_scene.setdefault(box.scene_id, []).append(_row_from_box(box))
-    for scene_id in scene_ids:
+    records = {scene_id: tuple(asked) for scene_id, asked in (outputs or {}).items()}
+    for scene_id in (*scene_ids, *records):
         check_scene_id(scene_id)
         by_scene.setdefault(scene_id, [])
+    for scene_id, asked in records.items():
+        for agent_id, source in asked:
+            if source not in meta.source_names:
+                raise PredictionError(
+                    f"scene {scene_id!r}: the source {source!r} of the recorded output of agent "
+                    f"{agent_id!r} is not in run.json sources"
+                )
     run_dir = _run_path(root, run_id, ".")
     targets: dict[str, Path] = {}
     for scene_id in by_scene:
@@ -421,9 +468,35 @@ def write_run(
     (run_dir / RUN_FILE).write_text(json.dumps(meta.to_json(), indent=2) + "\n", encoding="utf-8")
     for scene_id, target in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
-        table = pa.Table.from_pylist(by_scene[scene_id], schema=BOX_SCHEMA)
+        schema = BOX_SCHEMA
+        if scene_id in records:
+            schema = schema.with_metadata(_record(records[scene_id]))
+        table = pa.Table.from_pylist(by_scene[scene_id], schema=schema)
         pq.write_table(table, target)
     return tuple(targets)
+
+
+def _record(outputs: Iterable[tuple[str, str]]) -> dict[bytes, bytes]:
+    """The file metadata that records ``outputs``, each once and in the order given."""
+    body = {"outputs": [list(output) for output in dict.fromkeys(outputs)]}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {RECORD_KEY: text.encode("utf-8")}
+
+
+def validate_outputs(scene: Scene, meta: RunMeta, outputs: Iterable[tuple[str, str]]) -> None:
+    """Check every recorded output (:func:`read_outputs`) against ``scene`` and ``meta``."""
+    agent_ids = {agent.agent_id for agent in scene.agents}
+    for agent_id, source in outputs:
+        if agent_id not in agent_ids:
+            raise PredictionError(
+                f"{BOXES_FILE} records an output of agent {agent_id!r}, which is not an agent "
+                "of the scene"
+            )
+        if source not in meta.source_names:
+            raise PredictionError(
+                f"{BOXES_FILE} records an output of source {source!r}, which is not in "
+                "run.json sources"
+            )
 
 
 def validate_boxes(scene: Scene, meta: RunMeta, boxes: Sequence[PredictionBox]) -> None:
