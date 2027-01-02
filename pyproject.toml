@@ -59,7 +59,7 @@ dev = [
 ]
 
 [project.scripts]
-coperceive = "coperceive.cli:main"
+coperceive = "coperceive.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["coperceive"]

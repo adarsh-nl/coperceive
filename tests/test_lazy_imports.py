@@ -6,6 +6,10 @@ numpy and the CLI's other command modules took most of a 45-55 s ``dataset index
 (2026-12-04, v0.1.2; the index itself took about 4 s). These tests keep ``remote scan``,
 ``dataset index``, ``capabilities`` and ``--version`` from importing them again, and keep
 the lazy command table in ``coperceive/cli.py`` in step with the parsers.
+
+Without those packages ``--version`` still took 20 to 50 s there (2027-01-01): each module of
+the standard library is a file to open as well, and every open waited 0.1 to 0.2 s. So these
+commands may not load the standard library's large families of modules either.
 """
 
 from __future__ import annotations
@@ -70,6 +74,88 @@ def _module_names_after(code: str) -> set[str]:
         [sys.executable, "-c", probe], check=True, capture_output=True, text=True, timeout=120
     ).stdout
     return set(json.loads(out.strip().splitlines()[-1]))
+
+
+def _added_by_command(argv: list[str]) -> set[str]:
+    """What ``python -m coperceive ARGV`` loads beyond a bare interpreter that runs a module."""
+    probe = (
+        "import runpy, sys\n"
+        "before = set(sys.modules)\n"
+        f"sys.argv = ['coperceive', *{argv!r}]\n"
+        "from coperceive.__main__ import main\n"
+        "main()\n"
+        "added = sorted(set(sys.modules) - before)\n"
+        "import json\n"
+        "print(json.dumps(added))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe], check=True, capture_output=True, text=True, timeout=120
+    ).stdout
+    return set(json.loads(out.strip().splitlines()[-1]))
+
+
+def test_the_version_loads_nothing_but_the_file_that_knows_it() -> None:
+    assert _added_by_command(["--version"]) == {
+        "coperceive",
+        "coperceive.__main__",
+        "coperceive._version",
+    }
+
+
+_SLOW_TO_LOAD = {
+    *("email", "http.client", "urllib.request", "socket", "ssl", "subprocess", "zipfile"),
+    *("importlib.metadata", "dataclasses", "inspect", "ast", "csv", "tempfile"),
+    *("numpy", "pyarrow", "PIL", "yaml", "coperceive.model", "coperceive.remote.manager"),
+}
+
+
+@pytest.mark.parametrize("command", ["scan", "scan --shallow --progress-json", "capabilities"])
+def test_the_probes_over_ssh_load_no_large_family_of_modules(command: str, tmp_path: Path) -> None:
+    name, *flags = command.split()
+    argv = [name] if name != "scan" else ["remote", name, "--root", str(tmp_path), "--path", "."]
+    loaded = _added_by_command([*argv, *flags])
+    assert not loaded & _SLOW_TO_LOAD
+    ours = {module for module in loaded if module.startswith("coperceive.")}
+    assert len(ours) <= 7, sorted(ours)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "from coperceive import transform",
+        "import coperceive; transform = coperceive.transform",
+        "from coperceive import SE3, transform",
+        "import coperceive.transform; from coperceive import transform",
+        "from coperceive.transform import Frame; from coperceive import transform",
+        "scope = {}; exec('from coperceive import *', scope); transform = scope['transform']",
+    ],
+)
+def test_the_package_gives_the_function_transform_in_every_order(first: str) -> None:
+    """``coperceive.transform`` is a function and a module. Whatever a fresh interpreter imports
+    first, the package gives the function."""
+    code = (
+        f"{first}\n"
+        "import coperceive, types\n"
+        "assert type(transform) is types.FunctionType, transform\n"
+        "assert coperceive.transform is transform\n"
+        "import coperceive.transform\n"
+        "assert coperceive.transform is transform"
+    )
+    assert "coperceive" in _loaded_after(code)
+
+
+def test_importing_the_package_still_reaches_its_modules_and_names() -> None:
+    modules = ("assoc", "diagnostics", "errors", "model", "project", "query", "sample", "se3")
+    code = (
+        "import coperceive\n"
+        f"for name in {modules!r}:\n"
+        "    assert getattr(coperceive, name).__name__ == f'coperceive.{name}'\n"
+        "assert set(coperceive.__all__) <= set(dir(coperceive))\n"
+        "scope = {}\n"
+        "exec('from coperceive import *', scope)\n"
+        "assert set(coperceive.__all__) <= set(scope)"
+    )
+    assert "coperceive" in _loaded_after(code)
 
 
 def test_the_ros2_converter_is_imported_only_when_its_command_runs() -> None:
