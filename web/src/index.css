@@ -2619,8 +2619,13 @@ button.c-scene-hit:focus-visible { outline-offset: -2px; }
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-/* The Copy result is a live region. It stays rendered while it is empty, taking no room,
-   so that a screen reader already knows it when its text arrives. */
+.c-confirm-notes p.c-confirm-same-run {
+  color: var(--text);
+}
+/* The answer about a job of the same run and the Copy result are live regions. Each stays
+   rendered while it is empty, taking no room, so that a screen reader already knows it when
+   its text arrives. */
+.c-confirm-notes p.c-confirm-same-run:empty,
 .c-confirm-notes p.c-confirm-live:empty {
   margin: 0;
 }

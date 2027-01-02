@@ -43,6 +43,7 @@ const { handOver } = await import("./evaluationHandover.ts");
 const { emptyProfile } = await import("./hpc.ts");
 const { emptyEnvironmentOverride, submissionSummary } = await import("./runPlan.ts");
 import type { ServerEntry } from "./hpc.ts";
+import type { LiveJob } from "./local.ts";
 import type { CodeFacts, JobSubmitOutcome, PipelineEntry, RunPlan, RunPlanRequest, SubmissionPreview } from "./runPlan.ts";
 
 const server: ServerEntry = {
@@ -200,6 +201,9 @@ let renders = 0;
 let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
   throw new Error("no submit answer set");
 };
+/** The scheduler's answer about a job of the same run; none is queued or running by default. */
+const noLiveJob = async (): Promise<LiveJob[]> => [];
+let sameRunAnswer = noLiveJob;
 
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -230,6 +234,8 @@ let submitAnswer: () => Promise<JobSubmitOutcome> = async () => {
       }
       case "submit_run_plan":
         return await submitAnswer();
+      case "jobs_of_same_run":
+        return await sameRunAnswer();
       case "job_watch_status":
         return {
           job_id: "4242",
@@ -282,6 +288,15 @@ async function click(target: HTMLButtonElement, times = 1): Promise<void> {
     for (let index = 0; index < times; index += 1) target.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
+}
+
+const confirmButton = () =>
+  Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Submit job");
+
+/** Opens the dialog and waits for the answer about a job of the same run, which Confirm waits for. */
+async function openDialog(): Promise<void> {
+  await click(button("Submit job…"));
+  await until("the answer about a job of the same run", () => confirmButton()?.disabled === false);
 }
 
 /** Mounts the panel and walks it to a rendered job script: check, save, generate. */
@@ -363,7 +378,7 @@ test("the job is submitted only from the dialog, with the hash of the script the
     await until("the second render", () =>
       document.querySelector('pre[aria-label="Submission job script"]')?.textContent === second.script,
     );
-    await click(button("Submit job…"));
+    await openDialog();
     shown = dialog();
     assert.ok(shown);
     assert.equal(shown.querySelector("pre")?.textContent, second.script, "the dialog shows the current render");
@@ -411,7 +426,7 @@ test("the dialog shows the job spec that is written with the job, as text, or wh
     try {
       const page = document.body.textContent ?? "";
       assert.ok(page.includes(given.job_spec_note ?? ""), "the line is beside the script already");
-      await click(button("Submit job…"));
+      await openDialog();
       const shown = dialog();
       assert.ok(shown);
       const details = shown.querySelector('[aria-label="Details"]');
@@ -448,7 +463,7 @@ test("the run's own node features are on the dialog's line and in the confirmed 
     assert.equal(buttons("Submit job…").length, 0, "the script rendered without the value is withdrawn");
     await click(button("Generate submission script"));
     await until("the job script for the new value", () => buttons("Submit job…").length === 1);
-    await click(button("Submit job…"));
+    await openDialog();
     const shown = dialog();
     assert.ok(shown, "Submit job… opens the confirmation dialog");
     assert.match(
@@ -485,7 +500,7 @@ test("a checkpoint handed over from Training closes the plan here and says what 
       pluginPython: "", source: "epoch 2 of training train-1", ownCode: false,
     };
     const note = () => document.querySelector('[aria-label="Checkpoint from a training"]')?.textContent ?? "";
-    await click(button("Submit job…"));
+    await openDialog();
     const confirm = Array.from(dialog()?.querySelectorAll("button") ?? []).find((item) => item.textContent === "Submit job");
     assert.ok(confirm, "the confirm button names the action");
     await click(confirm);
@@ -514,7 +529,7 @@ test("while the submission is on its way the dialog stays open and cannot submit
     });
   const unmount = await panelWithJobScript();
   try {
-    await click(button("Submit job…"));
+    await openDialog();
     const shown = dialog();
     assert.ok(shown);
     const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
@@ -550,7 +565,7 @@ test("a refused submission keeps the dialog open with the reason, and Cancel lea
   };
   const unmount = await panelWithJobScript();
   try {
-    await click(button("Submit job…"));
+    await openDialog();
     const shown = dialog();
     assert.ok(shown);
     const confirm = Array.from(shown.querySelectorAll("button")).find((item) => item.textContent === "Submit job");
@@ -584,7 +599,7 @@ test("a refused submission keeps the dialog open with the reason, and Cancel lea
 
     // Trying again is a new dialog and a new confirmation.
     submitAnswer = async () => ({ job_id: "4244", state: "pending", queue_reason: null, plan_id: "plan-1" });
-    await click(button("Submit job…"));
+    await openDialog();
     const again = dialog();
     assert.ok(again && again !== shown);
     assert.equal(again.querySelector('[role="alert"]'), null, "the earlier refusal is not carried over");
@@ -600,11 +615,97 @@ test("a refused submission keeps the dialog open with the reason, and Cancel lea
   }
 });
 
+const liveJob = (state: LiveJob["state"]): LiveJob => ({ job_id: "4242", job_name: "coperceive-run-plan-1", state });
+const sameRunLine = () => dialog()?.querySelector(".c-confirm-same-run")?.textContent;
+const questions = () => calls.filter((call) => call.command === "jobs_of_same_run").map((call) => call.args);
+const QUESTION = { profileId: "server-1", jobName: "coperceive-run-plan-1" };
+
+test("a second submission of the same plan names the job already queued and can still be sent", async () => {
+  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
+  const unmount = await panelWithJobScript();
+  try {
+    await openDialog();
+    assert.deepEqual(questions(), [QUESTION]);
+    assert.equal(sameRunLine(), "", "no job of this run: nothing to say");
+    await click(confirmButton()!);
+    await until("the dialog to close", () => dialog() === null);
+
+    sameRunAnswer = async () => [liveJob("pending")];
+    await openDialog();
+    assert.deepEqual(questions(), [QUESTION, QUESTION], "asked again at each opening");
+    assert.equal(
+      sameRunLine(),
+      "Job 4242 (coperceive-run-plan-1) of this same run is already queued on Cluster A. " +
+        "If you submit again, a second job writes into the same run folder. " +
+        "Choose Cancel to keep the one job, or Submit job to submit a second one.",
+    );
+    assert.equal(document.activeElement?.textContent, "Cancel");
+    assert.equal(submits().length, 1, "the answer submits nothing");
+    await click(confirmButton()!);
+    await until("the dialog to close", () => dialog() === null);
+    assert.equal(submits().length, 2, "the user can go on");
+  } finally {
+    sameRunAnswer = noLiveJob;
+    await unmount();
+  }
+});
+
+test("when the scheduler does not answer the dialog says so and the job can still be submitted", async () => {
+  submitAnswer = async () => ({ job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" });
+  sameRunAnswer = async () => {
+    throw "The cluster did not answer within 10 seconds.";
+  };
+  const unmount = await panelWithJobScript();
+  try {
+    await openDialog();
+    assert.match(sameRunLine() ?? "", /^The app could not find out whether a job of this run is already queued or running\. You can still submit\./);
+    await click(confirmButton()!);
+    await until("the dialog to close", () => dialog() === null);
+    assert.equal(submits().length, 1);
+    // The page knows the job it submitted from this script, and says so.
+    await openDialog();
+    assert.match(sameRunLine() ?? "", /^You submitted this run before as job 4242, and the app could not find out whether it has ended\./);
+  } finally {
+    sameRunAnswer = noLiveJob;
+    await unmount();
+  }
+});
+
+test("after a lost answer the reopened dialog asks again and names the job", async () => {
+  const lost =
+    "The cluster did not answer within 30 seconds, so the job may or may not have been submitted. Choose Cancel " +
+    "if this confirmation is still open, wait a minute, then open it again: it names job coperceive-run-plan-1 " +
+    "if that job is queued or running.";
+  submitAnswer = async () => {
+    throw lost;
+  };
+  const unmount = await panelWithJobScript();
+  try {
+    await openDialog();
+    await click(confirmButton()!);
+    await until("the message", () => dialog()?.querySelector('[role="alert"]') !== null);
+    assert.equal(
+      dialog()?.querySelector('[role="alert"]')?.textContent,
+      `${lost} Nothing more runs from this dialog.`,
+      "no advice to try again beside it",
+    );
+    await click(document.activeElement as HTMLButtonElement);
+    assert.equal(dialog(), null);
+    sameRunAnswer = async () => [liveJob("running")];
+    await openDialog();
+    assert.match(sameRunLine() ?? "", /^Job 4242 \(coperceive-run-plan-1\) of this same run is already running on Cluster A\./);
+    assert.equal(submits().length, 1);
+  } finally {
+    sameRunAnswer = noLiveJob;
+    await unmount();
+  }
+});
+
 test("a dialog whose page has lost its server submits nothing and says what to do", async () => {
   submitAnswer = async () => ({ job_id: "4245", state: "pending", queue_reason: null, plan_id: "plan-1" });
   const unmount = await panelWithJobScript();
   try {
-    await click(button("Submit job…"));
+    await openDialog();
     const shown = dialog();
     assert.ok(shown);
     // The page's server list is replaced by an empty one while the dialog is open (the
@@ -707,7 +808,7 @@ test("a run of registered code: chosen by hand, checked on the server, and said 
     assert.deepEqual(saved, request(), "saved from the request that was checked");
     await click(button("Generate submission script"));
     await until("the job script", () => buttons("Submit job…").length === 1);
-    await click(button("Submit job…"));
+    await openDialog();
     const facts = Array.from(dialog()?.querySelectorAll("li") ?? []).map((item) => item.textContent ?? "");
     assert.equal(facts.length, 7);
     assert.ok(facts[1].startsWith(`Model code: ${CODE_URL} at commit ${COMMIT}.`), facts[1]);

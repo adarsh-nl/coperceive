@@ -12,6 +12,7 @@
 import { useId, useState } from "react";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
+import { sameRunNote } from "./sameRun";
 import {
   importCapsule,
   pickCapsuleFile,
@@ -246,6 +247,9 @@ export default function CapsuleRerunPanel({
           commandLabel="Job script"
           confirmLabel="Submit job"
           busyLabel="Submitting…"
+          sameRun={() =>
+            sameRunNote({ profileId, serverName: serverName || "the server", jobName: planned.preview.job_name })
+          }
           onConfirm={submit}
           onCancel={() => setConfirming(false)}
         />

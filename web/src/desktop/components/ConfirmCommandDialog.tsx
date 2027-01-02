@@ -49,10 +49,17 @@ export interface ConfirmCommandDialogProps {
    */
   details?: React.ReactNode;
   /**
+   * For a job: asked once each time the dialog opens, whether a job of the same run is already
+   * queued or running. Resolves with what to say, "" for nothing, and must not reject. Confirm
+   * waits for the answer, and is then enabled whatever it says.
+   */
+  sameRun?: () => Promise<string>;
+  /**
    * Called at most once for each time the dialog is opened, with the text that
    * was on screen. Return a promise to keep both buttons disabled until the
    * action has ended. Close the dialog when it succeeded; when it failed, throw:
    * the dialog stays open, shows the error's message and moves the focus to Cancel.
+   * A message that says "Choose Cancel" itself gives the next step; otherwise the dialog adds it.
    */
   onConfirm: (text: string) => void | Promise<void>;
   /** Cancel, Esc, or Enter while Cancel has the focus. Never called while `onConfirm` runs. */
@@ -112,6 +119,7 @@ export function ConfirmCommandDialog({
   confirmLabel,
   busyLabel,
   details,
+  sameRun,
   onConfirm,
   onCancel,
 }: ConfirmCommandDialogProps) {
@@ -125,6 +133,9 @@ export function ConfirmCommandDialog({
   // "idle" until the user confirms; then never "idle" again while this dialog is mounted.
   const [phase, setPhase] = useState<"idle" | "running" | "done">("idle");
   const [failure, setFailure] = useState("");
+  // What is known of a job of the same run; null while the scheduler is asked.
+  const [sameRunNote, setSameRunNote] = useState<string | null>(sameRun ? null : "");
+  const askSameRun = useRef(sameRun);
   // The result of the last Copy and the text it was for: a new text starts again at "Copy".
   const [lastCopy, setLastCopy] = useState<{ text: string; done: boolean } | null>(null);
   const confirmedOnce = useRef(false);
@@ -139,6 +150,17 @@ export function ConfirmCommandDialog({
   const lines = useMemo(() => (text === null ? 0 : lineCount(text)), [text]);
   const label = inSentence(commandLabel);
   const copied = lastCopy === null || lastCopy.text !== text ? "no" : lastCopy.done ? "yes" : "failed";
+
+  // Once for each opening; an answer that comes after the dialog was closed is dropped.
+  useEffect(() => {
+    let open = true;
+    void askSameRun.current?.().then((note) => {
+      if (open) setSameRunNote(note);
+    });
+    return () => {
+      open = false;
+    };
+  }, []);
 
   // Focus: Cancel on open, kept inside while open, back to the opener on close. One
   // effect, so the listeners are gone before the focus returns to the opener.
@@ -236,7 +258,7 @@ export function ConfirmCommandDialog({
     // button that opened this dialog, before the confirm button was under the pointer.
     // The first click of a pointer has a count of 1, a key press on the button 0.
     if (event.detail > 1) return;
-    if (text === null || confirmedOnce.current) return;
+    if (text === null || sameRunNote === null || confirmedOnce.current) return;
     confirmedOnce.current = true;
     latest.current = { ...latest.current, running: true };
     setPhase("running");
@@ -310,6 +332,14 @@ export function ConfirmCommandDialog({
           {text === null ? null : <pre dir="ltr">{text}</pre>}
         </div>
         <div ref={notesRef} className="c-confirm-notes" role="group" aria-label="Messages">
+          {sameRun ? (
+            // On the page from the start, so that the answer is read out when it comes.
+            <p className="c-confirm-same-run" role="status">
+              {failure
+                ? ""
+                : (sameRunNote ?? "Asking the scheduler whether a job of this run is already queued or running…")}
+            </p>
+          ) : null}
           {command.state === "loading" ? <p role="status">Loading the {label}…</p> : null}
           {command.state === "failed" ? (
             <p role="alert" className="is-danger">
@@ -326,7 +356,8 @@ export function ConfirmCommandDialog({
           ) : null}
           {failure ? (
             <p role="alert" className="is-danger">
-              {failure} Nothing more runs from this dialog. Choose Cancel, then try again.
+              {failure} Nothing more runs from this dialog.
+              {failure.includes("Choose Cancel") ? null : " Choose Cancel, then try again."}
             </p>
           ) : null}
           <p className="c-confirm-live" role="status" aria-live="polite">
@@ -341,7 +372,7 @@ export function ConfirmCommandDialog({
           <Button ref={cancelRef} type="button" disabled={phase === "running"} onClick={() => onCancel()}>
             Cancel
           </Button>
-          <Button type="button" variant="primary" disabled={text === null || phase !== "idle"} onClick={confirm}>
+          <Button type="button" variant="primary" disabled={text === null || sameRunNote === null || phase !== "idle"} onClick={confirm}>
             {phase === "running" ? (busyLabel ?? confirmLabel) : confirmLabel}
           </Button>
         </div>

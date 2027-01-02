@@ -487,6 +487,22 @@ export async function submitRunPlan(
   throw new Error("Submitting a run plan is only available in the desktop app.");
 }
 
+/** A job that is still queued or running on the server. */
+export interface LiveJob {
+  job_id: string;
+  job_name: string;
+  state: "pending" | "running";
+}
+
+/** Your queued and running jobs with exactly this name; rejects when the scheduler did not say. */
+export async function jobsOfSameRun(profileId: string, jobName: string): Promise<LiveJob[]> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<LiveJob[]>("jobs_of_same_run", { profileId, jobName });
+  }
+  throw new Error("Looking for a job on a server is only available in the desktop app.");
+}
+
 export async function pickDataRoot(): Promise<string | null> {
   if (isTauriEnvironment()) {
     const { invoke } = await import("@tauri-apps/api/core");

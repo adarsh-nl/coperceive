@@ -1199,6 +1199,7 @@ _CONFIRM_BRIDGE = r"""
       }
       return { job_id: "4242", state: "pending", queue_reason: "Priority", plan_id: "plan-1" };
     },
+    jobs_of_same_run: () => [],
     job_watch_status: () => ({
       job_id: "4242", plan_id: "plan-1", job_name: "coperceive-run-plan-1", state: "pending",
       queue_reason: "Priority", elapsed: null, time_left: null, node: null,
@@ -1241,6 +1242,16 @@ _CONFIRM_ACTIVE = """
   const active = document.activeElement;
   if (!active) return "";
   return active.getAttribute("role") === "region" ? "region" : (active.textContent || "").trim();
+}
+"""
+
+# A submission's confirm button waits for the scheduler's answer about a job of the same run, and
+# then fades in.
+_CONFIRM_ANSWERED = """
+() => {
+  const confirm = document.querySelector(
+    '[role="alertdialog"] .c-confirm-actions button:last-child');
+  return confirm?.disabled === false && getComputedStyle(confirm).opacity === "1";
 }
 """
 
@@ -1393,6 +1404,7 @@ def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_
         opener.focus()
         page.keyboard.press("Enter")
         dialog.wait_for(timeout=5000)
+        page.wait_for_function(_CONFIRM_ANSWERED, timeout=5000)
         assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
         seen = check_layout()
         assert seen["text"] == page.evaluate("() => window.__confirmScript")
@@ -1426,6 +1438,7 @@ def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_
             page.evaluate(f"document.documentElement.dataset.theme = '{theme}';")
             opener.click()
             dialog.wait_for(timeout=5000)
+            page.wait_for_function(_CONFIRM_ANSWERED, timeout=5000)
             assert page.evaluate(_CONFIRM_ACTIVE) == "Cancel"
             seen = check_layout()
             assert seen["active"]["outline"] == "solid", "the ring shows after a mouse click too"
@@ -1541,6 +1554,7 @@ def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_
         page.evaluate("() => { window.__confirmRefuse = false; }")
         opener.click()
         dialog.wait_for(timeout=5000)
+        page.wait_for_function(_CONFIRM_ANSWERED, timeout=5000)
         spot = page.evaluate(_CONFIRM_MEASURE)["confirm"]
         x, y = (spot["left"] + spot["right"]) / 2, (spot["top"] + spot["bottom"]) / 2
         page.keyboard.press("Escape")
@@ -1550,6 +1564,7 @@ def test_new_evaluation_submit_confirmation_dialog(visual_browser: Browser, app_
         page.mouse.down(click_count=1)
         page.mouse.up(click_count=1)
         dialog.wait_for(timeout=5000)
+        page.wait_for_function(_CONFIRM_ANSWERED, timeout=5000)
         page.mouse.down(click_count=2)
         page.mouse.up(click_count=2)
         page.wait_for_timeout(300)
@@ -1863,6 +1878,7 @@ _EXPERIMENT_BRIDGE = r"""
     }),
     submit_run_plan: () => ({ job_id: "4242", state: "pending", queue_reason: "Priority",
                               plan_id: "plan-7" }),
+    jobs_of_same_run: () => [],
     job_watch_status: () => ({
       job_id: "4242", plan_id: "plan-7", job_name: "coperceive-run-plan-7", state: "pending",
       queue_reason: "Priority", elapsed: null, time_left: null, node: null,
@@ -2093,6 +2109,7 @@ def test_registered_code_is_built_and_run_by_keyboard(
             "Pickle: not allowed",
         ):
             assert fact in text, f"{fact} in {text}"
+        page.wait_for_function(_CONFIRM_ANSWERED, timeout=5000)
         accessible("job dialog", '[role="alertdialog"]')
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached", timeout=5000)
