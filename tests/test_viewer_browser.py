@@ -8991,6 +8991,65 @@ def test_every_place_of_a_long_fill_is_reached_from_the_keyboard(
         page.close()
 
 
+# One answer of the server reaches the page after another change (the speed) was drawn and before
+# the effects of that drawing ran. The observer's callback runs in the task that drew it; React
+# sometimes runs the effects in that task too. The buffer's target follows the speed in an effect,
+# so while it is the old one the effects are still to come; otherwise the speed changes again.
+_ANSWER_BEFORE_THE_EFFECTS = """
+path => {
+  const real = window.fetch;
+  const target = () => window.__COPERCEIVE_BUFFER_STATS__.target_us;
+  window.fetch = async (input, init) => {
+    const response = await real(input, init);
+    if (!new URL(input, document.baseURI).pathname.endsWith(path)) return response;
+    window.fetch = real;
+    const body = await response.json();
+    await new Promise(drawn => {
+      let speed = 1;
+      let before = 0;
+      const change = () => {
+        before = target();
+        speed = speed === 1 ? 2 : 1;
+        setTimeout(() => window.__COPERCEIVE_PLAYBACK__("speed", speed), 0);
+      };
+      const seen = new MutationObserver(() => {
+        if (target() !== before) return change();
+        seen.disconnect();
+        drawn();
+      });
+      const speeds = document.querySelector("[role=group][aria-label=Speed]");
+      seen.observe(speeds, { subtree: true, attributeFilter: ["aria-pressed"] });
+      change();
+    });
+    window.__ANSWERED_BEFORE_THE_EFFECTS__ = true;
+    return { ok: true, status: response.status, json: () => Promise.resolve(body) };
+  };
+}
+"""
+
+
+def _focus_goes_to_the_plan(session: _Session, button: str, path: str, title: str) -> None:
+    page = session.page
+    page.evaluate(_ANSWER_BEFORE_THE_EFFECTS, path)
+    _press(session, button)
+    plan = _plan(session, title)
+    assert page.evaluate("window.__ANSWERED_BEFORE_THE_EFFECTS__") is True
+    session.wait_for(lambda: _focused(plan.locator("h5")), "focus on the plan")
+    assert session.errors == [], session.errors
+
+
+def test_a_plan_takes_the_focus_when_its_answer_comes_between_a_drawing_and_its_effects(
+    browser: Browser, propagate_viewer: _EditViewer
+) -> None:
+    """The plan of a copy or a fill takes the focus, whatever else the page was drawing."""
+    session = _open_edit_page(browser, propagate_viewer, editing=True)
+    try:
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        _focus_goes_to_the_plan(session, "Copy to the other agents…", "/copies", "Copy car 7")
+    finally:
+        session.page.close()
+
+
 SUGGEST_RUN = "det-v1"
 
 
@@ -9186,6 +9245,53 @@ def test_a_box_chosen_in_the_edit_list_takes_the_place_of_a_clicked_prediction(
         session.wait_for(lambda: clicked.count() == 1, "the card of the prediction")
         _choose_box(session, "car 7 · Vehicle 1")
         session.wait_for(lambda: clicked.count() == 0, "the card of the prediction to close")
+        assert session.errors == [], session.errors
+    finally:
+        page.close()
+
+
+def test_suggestions_take_the_focus_when_they_come_between_a_drawing_and_its_effects(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    session = _open_edit_page(browser, suggest_viewer, editing=True)
+    try:
+        _choose_run(session.page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        title = "Boxes of run det-v1 for Vehicle 1 at 0 µs"
+        _focus_goes_to_the_plan(session, "Show suggestions…", "/suggestions", title)
+    finally:
+        session.page.close()
+
+
+def test_a_list_that_was_answered_out_of_sight_does_not_take_the_focus_later(
+    browser: Browser, suggest_viewer: _EditViewer
+) -> None:
+    """The user goes to another sample before the suggestions come. They are listed when the user
+    steps back, but the focus stays where the user is."""
+    session = _open_edit_page(browser, suggest_viewer, editing=True)
+    page = session.page
+    held: list[Route] = []
+    try:
+        _choose_run(page, session, f"{SUGGEST_RUN} (not evaluated)")
+        _open_patch_at_box(session, "car 7 · Vehicle 1")
+        page.route(lambda url: "/suggestions" in url, lambda route: held.append(route))
+        _press(session, "Show suggestions…")
+        session.wait_for(lambda: len(held) == 1, "the question")
+        slider = page.get_by_role("slider", name="Sample")
+        slider.focus()
+        page.keyboard.press("ArrowRight")
+        session.wait_for(lambda: f"{SCENE_EDIT} at 100000 µs" in session.status(), "next sample")
+        with page.expect_response(lambda response: "/suggestions" in response.url) as answer:
+            held[0].continue_()
+        answer.value.finished()
+        show = _edit_card(session).get_by_role("button", name="Show suggestions…")
+        session.wait_for(lambda: show.get_attribute("aria-disabled") != "true", "answer read")
+        assert _focused(slider)
+        page.keyboard.press("ArrowLeft")
+        _plan(session, "Boxes of run det-v1 for Vehicle 1 at 0 µs")
+        two_frames = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        page.evaluate(f"({two_frames})().then(() => null)")
+        assert _focused(slider)
         assert session.errors == [], session.errors
     finally:
         page.close()

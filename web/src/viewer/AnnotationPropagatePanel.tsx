@@ -64,8 +64,11 @@ export default function AnnotationPropagatePanel(props: Props) {
   const headRef = useRef<HTMLHeadingElement | null>(null);
   const copyRef = useRef<HTMLButtonElement | null>(null);
   const fillRef = useRef<HTMLButtonElement | null>(null);
-  // Where focus goes once the plan is drawn, or once it is gone: never to the page.
-  const focusNext = useRef<"plan" | Request["kind"] | null>(null);
+  // The plan that takes the focus once it is drawn. It is named, not only marked: the effect of an
+  // earlier render can still run after the answer came, and it would use up a mark too early.
+  const focusPlan = useRef<Shown | null>(null);
+  // Where focus goes once the plan is gone: never to the page.
+  const focusNext = useRef<Request["kind"] | null>(null);
   // The kind of the plan that holds the focus: a step to another sample takes a copy's plan away.
   const focusInside = useRef<Request["kind"] | null>(null);
 
@@ -75,11 +78,19 @@ export default function AnnotationPropagatePanel(props: Props) {
       ? shown
       : null;
   useEffect(() => {
+    if (shown && focusPlan.current === shown) {
+      // Used up even if the answer is not for what is on screen now: a plan that comes back later
+      // must not take the focus from where the user is then.
+      focusPlan.current = null;
+      if (current) {
+        titleRef.current?.focus();
+        return;
+      }
+    }
     const target = focusNext.current ?? (current ? null : focusInside.current);
     if (target === null) return;
     focusNext.current = null;
-    if (target === "plan") titleRef.current?.focus();
-    else if (!current) {
+    if (!current) {
       focusInside.current = null;
       ((target === "copy" ? copyRef : fillRef).current ?? headRef.current)?.focus();
     }
@@ -111,9 +122,10 @@ export default function AnnotationPropagatePanel(props: Props) {
         await onBehind(message);
         return;
       }
-      if (!again) focusNext.current = "plan";
       const others = request.kind === "copy" && copyTo !== null ? plan.places.filter((place) => place.agent_id !== copyTo) : [];
-      setShown({ plan, request, left: again?.left ?? new Set(others.map((place) => place.agent_id)) });
+      const next = { plan, request, left: again?.left ?? new Set(others.map((place) => place.agent_id)) };
+      if (!again) focusPlan.current = next;
+      setShown(next);
     });
   };
 
