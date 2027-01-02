@@ -24,7 +24,10 @@ use crate::server_profiles::{
     proposed_environment, DiscoveredEnvironment, DiscoveredServer, ServerEntry, SshHostSettings,
 };
 use crate::slurm_adapter::{SlurmAdapter, SshRunner, SCHEDULER_DETECT_SCRIPT};
-use crate::ssh::{classify_ssh_error, run_ssh_g, shell_quote, CommandResult, SshTarget, SshErrorKind};
+use crate::ssh::{
+    classify_ssh_error, no_answer_within, quote_remote_argv, run_ssh_g, shell_quote, CommandResult,
+    SshErrorKind, SshTarget,
+};
 
 /// One line in the connection checklist shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -126,32 +129,55 @@ printf "TMPDIR=%s\n" "${TMPDIR:-}"
 printf "HOME=%s\n" "${HOME:-}""#
 );
 
-/// Fixed remote script: prints the installed coperceive version, if any.
+/// Shell text that defines `ask`: it runs one coperceive command and reports it in marked
+/// lines, so that nothing a login shell prints passes for its answer. What the command prints
+/// stands between COPERCEIVE_RUNS and COPERCEIVE_ANSWER=<exit status>; its errors follow as
+/// COPERCEIVE_ERR= lines, cut short because the app reads the output only when the command
+/// has ended. Contains no single quotes (`'`).
+const ASK_COPERCEIVE: &str = r#"exec 3>&1
+ask() {
+  printf "\nCOPERCEIVE_RUNS\n"
+  err=$("$@" 2>&1 >&3 3>&-)
+  rc=$?
+  printf "\nCOPERCEIVE_ANSWER=%s\n" "$rc"
+  printf "%s\n" "$err" | tail -n 60 | cut -c1-500 | sed "s/^/COPERCEIVE_ERR=/"
+  return "$rc"
+}"#;
+
+/// Remote script: asks the coperceive command `argv` for its version, for
+/// [`coperceive_answer`] to read.
+pub(crate) fn coperceive_version_script(argv: &[String]) -> String {
+    let argv = quote_remote_argv(argv);
+    format!(
+        r#"sh -c '# coperceive-check:coperceive-version
+{ASK_COPERCEIVE}
+if command -v "$1" >/dev/null 2>&1; then ask "$@" --version
+else printf "\nCOPERCEIVE_ANSWER=missing\n"; fi
+exit 0' sh {argv}"#
+    )
+}
+
+/// Remote script: asks the copies of coperceive a login node may have for their version, for
+/// [`coperceive_answer`] to read.
 ///
 /// A per-user install often has no `coperceive` on PATH: it is only importable by
 /// the configured interpreter (or as a script next to it). Probe those first,
-/// then PATH, then the system python3.
+/// then PATH, then what the system python3 lists as installed.
 pub fn coperceive_probe_script(interpreter: Option<&str>) -> String {
     let python = shell_quote(interpreter.map(str::trim).unwrap_or(""));
     format!(
         r#"sh -c '# coperceive-check:coperceive-version
+{ASK_COPERCEIVE}
 if [ -n "$1" ]; then
-  out=$("$1" -m coperceive --version 2>/dev/null | head -n 1)
-  if [ -n "$out" ]; then printf "%s
-" "$out"; exit 0; fi
+  if command -v "$1" >/dev/null 2>&1; then ask "$1" -m coperceive --version && exit 0; fi
   cand="$(dirname "$1")/coperceive"
-  if [ -x "$cand" ]; then
-    out=$("$cand" --version 2>/dev/null | head -n 1)
-    if [ -n "$out" ]; then printf "%s
-" "$out"; exit 0; fi
-  fi
+  if [ -x "$cand" ]; then ask "$cand" --version && exit 0; fi
 fi
-if command -v coperceive >/dev/null 2>&1; then
-  coperceive --version 2>/dev/null | head -n 1
-  exit 0
-fi
-python3 -c "import importlib.metadata as m; print(m.version("coperceive"))" 2>/dev/null
-' sh {python}"#
+if command -v coperceive >/dev/null 2>&1; then ask coperceive --version && exit 0; fi
+listed=$(python3 -c "import importlib.metadata as m; print(m.version(\"coperceive\"))" 2>/dev/null)
+if [ -n "$listed" ]; then printf "\nCOPERCEIVE_RUNS\n%s\nCOPERCEIVE_ANSWER=listed\n" "$listed"
+else printf "\nCOPERCEIVE_ANSWER=missing\n"; fi
+exit 0' sh {python}"#
     )
 }
 
@@ -163,8 +189,138 @@ else
   python3 -c "import importlib.metadata as m; print(m.version(\"coperceive\"))" 2>/dev/null
 fi'"#;
 
-pub fn coperceive_version_script() -> String {
-    coperceive_probe_script(None)
+/// What a login node said when it was asked for coperceive's version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CoperceiveAnswer {
+    Version(String),
+    /// It ran, without a version the app can read; the first line it printed, or "".
+    NoVersion(String),
+    /// Nothing within this limit: whether it is installed is not known.
+    NoAnswer(Duration),
+    Missing,
+    /// It is there but does not start; its first useful error line.
+    Failing(String),
+    /// SSH did not carry the question, so this says nothing about coperceive.
+    Unreached(String),
+}
+
+/// Reads the result of [`coperceive_version_script`] or [`coperceive_probe_script`], run with
+/// `timeout`. Names in `hide` are taken out of an error line.
+pub(crate) fn coperceive_answer(
+    result: Result<CommandResult, String>,
+    timeout: Duration,
+    hide: &[String],
+) -> CoperceiveAnswer {
+    let result = match result {
+        Ok(result) => result,
+        Err(error) if error == no_answer_within(timeout) => {
+            return CoperceiveAnswer::NoAnswer(timeout)
+        }
+        Err(error) => return CoperceiveAnswer::Unreached(first_error_line(&error, hide)),
+    };
+    // Each command that ran: what it printed, its exit status and its errors.
+    let mut runs: Vec<(Vec<&str>, &str, String)> = Vec::new();
+    let mut printed: Vec<&str> = Vec::new();
+    for line in result.stdout.lines() {
+        if line == "COPERCEIVE_RUNS" {
+            printed.clear();
+        } else if let Some(status) = line.strip_prefix("COPERCEIVE_ANSWER=") {
+            runs.push((std::mem::take(&mut printed), status, String::new()));
+        } else if let Some(error) = line.strip_prefix("COPERCEIVE_ERR=") {
+            if let Some((_, _, errors)) = runs.last_mut() {
+                errors.push_str(error);
+                errors.push('\n');
+            }
+        } else if !line.trim().is_empty() {
+            printed.push(line);
+        }
+    }
+    if runs.is_empty() {
+        // The script did not run to its end.
+        return CoperceiveAnswer::Unreached(ssh_error_line(&result.stderr, hide));
+    }
+    let mut answer = CoperceiveAnswer::Missing;
+    for (printed, status, errors) in runs {
+        let none_so_far = answer == CoperceiveAnswer::Missing;
+        let this = match (status, parse_coperceive_version(&printed.join("\n"))) {
+            ("0", Some(version)) => return CoperceiveAnswer::Version(version),
+            // Only listed as installed: no proof that a copy which failed above starts.
+            ("listed", Some(version)) if none_so_far => return CoperceiveAnswer::Version(version),
+            ("0", None) => CoperceiveAnswer::NoVersion(
+                printed.first().map(|line| shown_line(line, hide)).unwrap_or_default(),
+            ),
+            ("missing" | "listed", _) => CoperceiveAnswer::Missing,
+            _ if says_no_coperceive(&errors) => CoperceiveAnswer::Missing,
+            _ if errors.trim().is_empty() => {
+                CoperceiveAnswer::Failing(first_error_line(&printed.join("\n"), hide))
+            }
+            _ => CoperceiveAnswer::Failing(first_error_line(&errors, hide)),
+        };
+        if none_so_far {
+            answer = this;
+        }
+    }
+    answer
+}
+
+/// True for the last words of `<python> -m coperceive` where that Python has no coperceive: it
+/// ends with status 1, like a copy that fails. Another missing module is such a failure.
+pub(crate) fn says_no_coperceive(errors: &str) -> bool {
+    errors.trim_end().ends_with("No module named coperceive")
+}
+
+/// The line of a failed command's errors that says what went wrong, without its full stop: the
+/// exception of a Python traceback, else the first line that names an error, else the first.
+pub(crate) fn first_error_line(text: &str, hide: &[String]) -> String {
+    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let traceback = lines.iter().position(|line| line.starts_with("Traceback (most recent call"));
+    // A traceback's own lines are indented; the exception stands at the margin below them.
+    let at_margin: Vec<&str> = lines[traceback.map_or(0, |at| at + 1)..]
+        .iter()
+        .copied()
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .collect();
+    let named = at_margin.iter().find(|line| line.to_lowercase().contains("error"));
+    let line = match traceback {
+        Some(_) => at_margin.first(),
+        None => named.or(at_margin.first()),
+    };
+    let shown = shown_line(line.or(lines.first()).copied().unwrap_or(""), hide);
+    if shown.is_empty() {
+        "it stopped without a message".to_string()
+    } else {
+        shown
+    }
+}
+
+/// What ssh said when it did not carry a question: its words come after any login banner.
+pub(crate) fn ssh_error_line(stderr: &str, hide: &[String]) -> String {
+    let last = stderr.lines().rev().find(|line| !line.trim().is_empty());
+    first_error_line(last.unwrap_or(""), hide)
+}
+
+/// One line of a cluster's output as the app shows it: no control characters, no secret, home
+/// folder or name in `hide`, and at most 200 characters, cut last so that no half secret stays.
+fn shown_line(line: &str, hide: &[String]) -> String {
+    let plain: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let safe = crate::diagnostics::redact(&plain, hide);
+    safe.trim().trim_end_matches('.').chars().take(200).collect()
+}
+
+/// The names of a server and its account that an error line shown in the app leaves out.
+pub(crate) fn names_to_hide(
+    profile: &ServerProfile,
+    ssh: Option<&SshHostSettings>,
+) -> Vec<String> {
+    let mut names = vec![profile.name.clone()];
+    names.extend([&profile.ssh_alias, &profile.host, &profile.user].into_iter().flatten().cloned());
+    if let Some(ssh) = ssh {
+        names.extend([&ssh.hostname, &ssh.user].into_iter().flatten().cloned());
+        // ProxyJump is `[user@]host[:port]`, and may list several.
+        let jumps = ssh.proxy_jump.as_deref().unwrap_or("").split([',', '@']);
+        names.extend(jumps.filter_map(|part| part.split(':').next()).map(str::to_string));
+    }
+    names
 }
 
 /// Runs `ssh -G <alias>` and returns effective settings, for the add-server form.
@@ -383,6 +539,53 @@ fn scratch_row(scratch: &ScratchReport, started: Instant) -> CheckReport {
     }
 }
 
+/// What the coperceive row says, and what to do, when no version was read.
+fn no_version_words(
+    answer: &CoperceiveAnswer,
+    interpreter: Option<&str>,
+) -> (String, &'static str) {
+    const SEE_IT: &str = "Run the server's coperceive command with --version in Terminal on the \
+                          login node to see the whole message. Then repair that install, or \
+                          correct the command in the server's environment settings.";
+    match answer {
+        CoperceiveAnswer::NoAnswer(limit) => (
+            format!(
+                "coperceive did not answer within {} seconds, so the app does not know whether \
+                 it is installed here or which version it is.",
+                limit.as_secs()
+            ),
+            "The login node may be busy. Run Test connection again in a minute. If it stays like \
+             this, run the server's coperceive command with --version in Terminal on the login \
+             node and see how long it takes.",
+        ),
+        CoperceiveAnswer::Failing(line) => {
+            (format!("coperceive is on this server but does not start: {line}."), SEE_IT)
+        }
+        CoperceiveAnswer::Unreached(line) => (
+            format!("The app could not ask this server for coperceive: {line}."),
+            "Run Test connection again.",
+        ),
+        CoperceiveAnswer::Version(_) | CoperceiveAnswer::NoVersion(_) => (
+            "coperceive ran on this server, but printed no version the app can read.".to_string(),
+            SEE_IT,
+        ),
+        CoperceiveAnswer::Missing => (
+            match interpreter {
+                Some(interpreter) => format!(
+                    "coperceive was not found through the saved command, PATH or the interpreter \
+                     {interpreter} (-m coperceive). You can install it yourself, or ask your \
+                     cluster administrators for a preinstalled copy."
+                ),
+                None => "coperceive was not found on this server. You can install it yourself, or \
+                         ask your cluster administrators for a preinstalled copy."
+                    .to_string(),
+            },
+            "Coperceive never installs anything on compute nodes. Add its location in the \
+             server's environment settings once it is available.",
+        ),
+    }
+}
+
 /// Runs the full read-only connection test for one server entry.
 pub fn detect_server(entry: &ServerEntry, opts: &DetectOptions) -> DetectionReport {
     detect_server_with_versions(entry, opts, None)
@@ -394,6 +597,16 @@ pub fn detect_server_with_versions(
     entry: &ServerEntry,
     opts: &DetectOptions,
     versions: Option<&VersionCache>,
+) -> DetectionReport {
+    detect_within(entry, opts, versions, COPERCEIVE_TIMEOUT)
+}
+
+/// [`detect_server_with_versions`], with the limit of each question for coperceive's version.
+fn detect_within(
+    entry: &ServerEntry,
+    opts: &DetectOptions,
+    versions: Option<&VersionCache>,
+    coperceive_timeout: Duration,
 ) -> DetectionReport {
     let started = Instant::now();
     let settings = host_settings(entry, &opts.ssh_bin);
@@ -821,40 +1034,32 @@ pub fn detect_server_with_versions(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .or(env.python.as_deref());
-        let mut version: Option<String> = None;
+        let hide = names_to_hide(&entry.profile, Some(&settings));
+        let ask = |script: &str| {
+            let result = crate::ssh::run_ssh_command(
+                &opts.ssh_bin,
+                &target,
+                script,
+                coperceive_timeout,
+                None,
+            );
+            coperceive_answer(result.map_err(|e| e.to_string()), coperceive_timeout, &hide)
+        };
         // First try the exact saved argv. This is what every remote call will
         // use, so a venv install that is not on PATH reports the right version.
         let saved_command = &entry.profile.environment.coperceive_command;
-        if !saved_command.is_empty() {
-            let quoted = saved_command
-                .iter()
-                .map(|part| shell_quote(part))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let probe = format!("{quoted} --version 2>/dev/null | head -n 1");
-            if let Ok(result) =
-                crate::ssh::run_ssh_command(&opts.ssh_bin, &target, &probe, COPERCEIVE_TIMEOUT, None)
-            {
-                if result.success {
-                    version = parse_coperceive_version(&result.stdout);
-                }
-            }
+        let mut answer = if saved_command.is_empty() {
+            CoperceiveAnswer::Missing
+        } else {
+            ask(&coperceive_version_script(saved_command))
+        };
+        // Fallback for drafts that do not have a saved command yet, and for one that is not
+        // there. A saved command that is slow or fails keeps its answer: the version of
+        // another copy would hide it, and jobs do not use that copy.
+        if answer == CoperceiveAnswer::Missing {
+            answer = ask(&coperceive_probe_script(configured_interpreter));
         }
-        // Fallback for drafts that do not have a saved command yet.
-        if version.is_none() {
-            if let Ok(result) = crate::ssh::run_ssh_command(
-                &opts.ssh_bin,
-                &target,
-                &coperceive_probe_script(configured_interpreter),
-                COPERCEIVE_TIMEOUT,
-                None,
-            ) {
-                if result.success {
-                    version = parse_coperceive_version(&result.stdout);
-                }
-            }
-        }
-        if let Some(version) = version {
+        if let CoperceiveAnswer::Version(version) = &answer {
             env.coperceive_version = Some(version.clone());
             // One probe answers the version check and the cluster-datasets
             // check: `capabilities`, how the copy is installed, `--version`.
@@ -938,21 +1143,11 @@ pub fn detect_server_with_versions(
                 crate::cluster_datasets::RemoteSupport::Unknown => {}
             }
         } else {
-            // No coperceive answered: an earlier verdict for this server is stale.
+            // No version was read: an earlier verdict for this server is stale.
             if let Some(versions) = versions {
                 versions.forget(&entry.id);
             }
-            let detail = if let Some(interpreter) = configured_interpreter {
-                format!(
-                    "coperceive was not found through the saved command, PATH or the interpreter \
-                     {interpreter} (-m coperceive). You can install it yourself, or ask your \
-                     cluster administrators for a preinstalled copy."
-                )
-            } else {
-                "coperceive was not found on this server. You can install it yourself, or ask \
-                 your cluster administrators for a preinstalled copy."
-                    .to_string()
-            };
+            let (detail, hint) = no_version_words(&answer, configured_interpreter);
             record(
                 &mut checks,
                 "coperceive",
@@ -960,11 +1155,7 @@ pub fn detect_server_with_versions(
                 version_started,
                 false,
                 detail,
-                Some(
-                    "Coperceive never installs anything on compute nodes. Add its location in \
-                     the server's environment settings once it is available."
-                        .to_string(),
-                ),
+                Some(hint.to_string()),
             );
         }
     }
@@ -1366,6 +1557,216 @@ mod tests {
         let fallback = coperceive_probe_script(None);
         assert!(fallback.contains("command -v coperceive"), "{fallback}");
         assert!(fallback.contains("importlib.metadata"), "{fallback}");
+    }
+
+    #[test]
+    fn no_answer_missing_and_failing_are_three_answers() {
+        let read = |stdout: &str, stderr: &str| {
+            let result = CommandResult {
+                success: false,
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+            };
+            coperceive_answer(Ok(result), COPERCEIVE_TIMEOUT, &[])
+        };
+        let failed = |errors: &str| {
+            read(&format!("\nCOPERCEIVE_RUNS\n\nCOPERCEIVE_ANSWER=1\n{errors}"), "")
+        };
+        assert_eq!(
+            coperceive_answer(Err(no_answer_within(COPERCEIVE_TIMEOUT)), COPERCEIVE_TIMEOUT, &[]),
+            CoperceiveAnswer::NoAnswer(COPERCEIVE_TIMEOUT)
+        );
+        assert_eq!(read("\nCOPERCEIVE_ANSWER=missing\n", ""), CoperceiveAnswer::Missing);
+        assert_eq!(
+            failed("COPERCEIVE_ERR=/usr/bin/python3: No module named coperceive\n"),
+            CoperceiveAnswer::Missing,
+            "python -m ends with status 1 here, as a crash does"
+        );
+        // Another missing module is a copy that is there and fails.
+        for (errors, line) in [
+            (
+                "COPERCEIVE_ERR=Traceback (most recent call last):\n\
+                 COPERCEIVE_ERR=  File \"/opt/app/cli.py\", line 3, in <module>\n\
+                 COPERCEIVE_ERR=ModuleNotFoundError: No module named 'numpy'\n",
+                "ModuleNotFoundError: No module named 'numpy'",
+            ),
+            ("", "it stopped without a message"),
+        ] {
+            assert_eq!(failed(errors), CoperceiveAnswer::Failing(line.to_string()));
+        }
+        // ssh that does not start, or loses the connection, says nothing about coperceive.
+        let no_ssh = "No such file or directory (os error 2)";
+        assert_eq!(
+            coperceive_answer(Err(no_ssh.to_string()), COPERCEIVE_TIMEOUT, &[]),
+            CoperceiveAnswer::Unreached(no_ssh.to_string())
+        );
+        assert_eq!(
+            read("Welcome to Example Linux 24.04.1\n", "A banner.\nConnection closed.\n"),
+            CoperceiveAnswer::Unreached("Connection closed".to_string())
+        );
+    }
+
+    #[test]
+    fn the_shown_error_line_is_the_useful_one_and_holds_no_secret() {
+        let long = "x".repeat(190);
+        let (token_at_the_cut, cut) = (format!("{long} token=abcdef"), format!("{long} token=[re"));
+        for (text, line) in [
+            ("first\nsecond\n", "first"),
+            ("usage: coperceive [-h]\ncoperceive: error: bad config.\n", "coperceive: error: bad config"),
+            (
+                "a warning about an error\nTraceback (most recent call last):\n  File \"a.py\", \
+                 line 1\n    raise Stop\nexample.Stop: no licence\n",
+                "example.Stop: no licence",
+            ),
+            ("\u{1b}bad\tthing\u{7}\n", "bad thing"),
+            (token_at_the_cut.as_str(), cut.as_str()),
+            ("\n \n", "it stopped without a message"),
+        ] {
+            assert_eq!(first_error_line(text, &[]), line);
+        }
+    }
+
+    #[test]
+    fn the_version_scripts_report_each_case_under_sh() {
+        let root = std::env::temp_dir().join(format!("cp-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("my bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let put = |name: &str, body: &str| {
+            let path = bin.join(name);
+            crate::test_seams::write_executable_atomically(&path, &format!("#!/bin/sh\n{body}\n"))
+                .expect("write the fake");
+            path.to_string_lossy().to_string()
+        };
+        let run = |script: &str| {
+            let output = std::process::Command::new("/bin/sh")
+                // A login shell's own words, with a number that looks like a version.
+                .args(["-c", &format!("echo Example Linux 24.04.1; {script}")])
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .expect("run sh");
+            let result = CommandResult {
+                success: output.status.success(),
+                stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+                stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            };
+            coperceive_answer(Ok(result), COPERCEIVE_TIMEOUT, &[])
+        };
+        let version = CoperceiveAnswer::Version("0.1.4".to_string());
+        let failing = |line: &str| CoperceiveAnswer::Failing(line.to_string());
+
+        // The saved command.
+        let absent = bin.join("absent").to_string_lossy().to_string();
+        assert_eq!(run(&coperceive_version_script(&[absent.clone()])), CoperceiveAnswer::Missing);
+        let long_traceback = "echo \"Traceback (most recent call last):\" >&2\ni=0\n\
+                              while [ $i -lt 80 ]; do echo \"  File $i\" >&2; i=$((i+1)); done\n\
+                              echo \"ValueError: boom\" >&2\nexit 1";
+        for (body, answer) in [
+            // A warning's number on stderr is not coperceive's version.
+            ("echo \"urllib3 (1.26.5) warns\" >&2\necho \"coperceive 0.1.4\"", version.clone()),
+            ("echo hello", CoperceiveAnswer::NoVersion("hello".to_string())),
+            ("echo \"example: error: bad config\" >&2\nexit 3", failing("example: error: bad config")),
+            (long_traceback, failing("ValueError: boom")),
+            ("echo \"python3: No module named coperceive\" >&2\nexit 1", CoperceiveAnswer::Missing),
+        ] {
+            let command = put("saved command", body);
+            let argv = [command, "-m".to_string(), "coperceive".to_string()];
+            assert_eq!(run(&coperceive_version_script(&argv)), answer, "{body}");
+        }
+
+        // The copies a login node may have.
+        put("python3", "exit 1");
+        assert_eq!(run(&coperceive_probe_script(None)), CoperceiveAnswer::Missing);
+        assert_eq!(run(&coperceive_probe_script(Some(&absent))), CoperceiveAnswer::Missing);
+        put(
+            "python3",
+            "[ \"$2\" = 'import importlib.metadata as m; print(m.version(\"coperceive\"))' ] \
+             && echo 0.1.4",
+        );
+        assert_eq!(run(&coperceive_probe_script(None)), version, "python3 lists it");
+        put("coperceive", "echo \"ImportError: no numpy\" >&2\nexit 1");
+        assert_eq!(
+            run(&coperceive_probe_script(None)),
+            failing("ImportError: no numpy"),
+            "a listed version does not hide a copy that fails"
+        );
+        put("coperceive", "echo \"coperceive 0.1.4\"");
+        let python = put("python", "echo \"$0: No module named coperceive\" >&2\nexit 1");
+        assert_eq!(run(&coperceive_probe_script(Some(&python))), version);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The fixture's ssh, except that `answer` (shell text) answers each question for
+    /// coperceive's version; each one adds a line to the returned file.
+    fn answering_ssh(
+        fake: &FakeSsh,
+        name: &str,
+        answer: &str,
+    ) -> (DetectOptions, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("cp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (ssh, asked) = (root.join("ssh"), root.join("asked"));
+        let script = format!(
+            "#!/bin/sh\nfor remote; do :; done\ncase \"$remote\" in\n\
+             *coperceive-check:coperceive-version*)\necho asked >> '{}'\n{answer}\n;;\nesac\n\
+             exec '{}' \"$@\"\n",
+            asked.display(),
+            fake.bin
+        );
+        crate::test_seams::write_executable_atomically(&ssh, &script).expect("write the ssh");
+        let options = DetectOptions {
+            ssh_bin: ssh.to_string_lossy().to_string(),
+            app_version: APP.to_string(),
+        };
+        (options, asked)
+    }
+
+    #[test]
+    fn a_probe_without_an_answer_in_time_is_not_called_not_found() {
+        let fake = FakeSsh::create();
+        let (options, asked) = answering_ssh(&fake, "silent", "exec sleep 600");
+        let entry = entry_from_fixture(CLUSTER_B);
+        let report = detect_within(&entry, &options, None, Duration::from_secs(1));
+        let coperceive = check(&report, "coperceive");
+        assert!(!coperceive.ok);
+        assert_eq!(
+            coperceive.detail,
+            "coperceive did not answer within 1 seconds, so the app does not know whether it is \
+             installed here or which version it is."
+        );
+        let hint = coperceive.hint.as_deref().unwrap_or("");
+        assert!(hint.contains("Run Test connection again in a minute"), "{hint}");
+        // Asked once: a second question would only wait as long again.
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
+        assert!(report.cluster_version.is_none());
+        let _ = std::fs::remove_dir_all(asked.parent().unwrap());
+    }
+
+    #[test]
+    fn a_coperceive_that_crashes_shows_its_error_without_host_or_secret() {
+        let fake = FakeSsh::create();
+        // The saved command fails; the copies the second question looks for would answer.
+        let answer = "case \"$remote\" in *importlib*)\n\
+                      printf '\\nCOPERCEIVE_RUNS\\n0.1.3\\nCOPERCEIVE_ANSWER=0\\n'; exit 0;;\nesac\n\
+                      cat <<'EOF'\n\nCOPERCEIVE_RUNS\n\nCOPERCEIVE_ANSWER=1\n\
+                      COPERCEIVE_ERR=Traceback (most recent call last):\n\
+                      COPERCEIVE_ERR=  File \"/home/bob/app/cli.py\", line 1, in <module>\n\
+                      COPERCEIVE_ERR=RuntimeError: cluster-b.internal.example.org refused \
+                      /home/bob/app with token=abc123\nEOF\nexit 0";
+        let (options, asked) = answering_ssh(&fake, "crash", answer);
+        let report = detect_server(&entry_from_fixture(CLUSTER_B), &options);
+        let coperceive = check(&report, "coperceive");
+        assert!(!coperceive.ok);
+        assert_eq!(
+            coperceive.detail,
+            "coperceive is on this server but does not start: RuntimeError: <server-3> refused \
+             ~/app with token=[redacted]."
+        );
+        let hint = coperceive.hint.as_deref().unwrap_or("");
+        assert!(hint.contains("repair that install"), "{hint}");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n", "no other copy is asked");
+        let _ = std::fs::remove_dir_all(asked.parent().unwrap());
     }
 
     #[test]

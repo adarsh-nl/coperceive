@@ -199,8 +199,8 @@ impl RemoteRunner for FakeCluster {
             });
             return answered(answer.to_string());
         }
-        if command.contains("--version") {
-            return answered("coperceive 0.1.1\n");
+        if command.contains("coperceive-check:coperceive-version") {
+            return answered("\nCOPERCEIVE_RUNS\ncoperceive 0.1.1\n\nCOPERCEIVE_ANSWER=0\n");
         }
         if command.contains("coperceive-check:plan-folders") {
             return answered("SCRATCH_OK=1\nRESULTS_OK=1\n");
@@ -362,7 +362,7 @@ fn case_pipeline(
     case: &Value,
     entry: &ServerEntry,
 ) -> Result<PipelineEntry, String> {
-    let pipelines = list_builtin_pipelines(cluster, &entry.profile);
+    let pipelines = list_builtin_pipelines(cluster, entry)?;
     match case["plugin"].as_str() {
         Some(name) => pipelines.into_iter().find(|item| item.name == name),
         None => pipelines.into_iter().next(),

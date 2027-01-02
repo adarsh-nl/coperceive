@@ -16,6 +16,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::detect::{
+    coperceive_answer, coperceive_version_script, first_error_line, names_to_hide,
+    says_no_coperceive, ssh_error_line, CoperceiveAnswer,
+};
 use crate::hpc::{
     ArgumentKind, ArgumentRole, EnvironmentKind, EnvironmentSetup, PipelineSpec, ServerProfile,
     coperceive_argv, is_under, normalise_path, validate_scratch_template,
@@ -27,7 +31,7 @@ use crate::model_code_plan::{
 use crate::scratch_check::{plan_folders_script, scratch_plan_check};
 use crate::server_profiles::ServerEntry;
 use crate::slurm_adapter::RemoteRunner;
-use crate::ssh::shell_quote;
+use crate::ssh::{no_answer_within, shell_quote};
 
 pub const RUN_PLAN_SCHEMA: &str = "coperceive-run-plan-1";
 /// The AP protocol used when a plan does not name one: the evaluator's default
@@ -1313,11 +1317,57 @@ pub fn build_builtin_argv(
     Ok(argv)
 }
 
-fn coperceive_version_command(profile: &ServerProfile) -> String {
-    format!(
-        "{} --version 2>/dev/null | head -n 1",
-        quoted_command(&profile.environment.coperceive_command)
-    )
+/// Asks the login node for the version of the profile's coperceive (read-only, bounded).
+fn ask_coperceive(runner: &dyn RemoteRunner, entry: &ServerEntry) -> CoperceiveAnswer {
+    let script = coperceive_version_script(&entry.profile.environment.coperceive_command);
+    let hide = names_to_hide(&entry.profile, entry.ssh.as_ref());
+    coperceive_answer(runner.run(&script, READ_TIMEOUT, None), READ_TIMEOUT, &hide)
+}
+
+/// The plan's row for that answer. Only a coperceive that ran passes.
+fn coperceive_plan_check(answer: &CoperceiveAnswer, started: std::time::Instant) -> PlanCheck {
+    let (detail, hint) = match answer {
+        CoperceiveAnswer::Version(version) => (format!("coperceive {version}."), None),
+        CoperceiveAnswer::NoVersion(line) if !line.is_empty() => (format!("{line}."), None),
+        CoperceiveAnswer::NoVersion(_) => (
+            "coperceive did not report a version.".to_string(),
+            Some("Ask your administrators to check the coperceive install."),
+        ),
+        CoperceiveAnswer::NoAnswer(limit) => (
+            format!(
+                "coperceive did not answer within {} seconds, so its version was not checked.",
+                limit.as_secs()
+            ),
+            Some("The login node may be busy. Check the plan again in a minute."),
+        ),
+        CoperceiveAnswer::Missing => (
+            "coperceive was not found on the login node.".to_string(),
+            Some(
+                "Coperceive must be installed on the cluster for the run, and the server's \
+                 coperceive command must name it. This step never installs anything.",
+            ),
+        ),
+        CoperceiveAnswer::Failing(line) => (
+            format!("coperceive is on the login node but does not start: {line}."),
+            Some(
+                "Run the server's coperceive command with --version on the login node to see \
+                 the whole message, and repair that install.",
+            ),
+        ),
+        CoperceiveAnswer::Unreached(line) => (
+            format!("The app could not ask the login node for coperceive: {line}."),
+            Some("Check the plan again. If it stays like this, run Test connection."),
+        ),
+    };
+    PlanCheck {
+        name: "coperceive".to_string(),
+        label: "Coperceive on the cluster".to_string(),
+        ok: hint.is_none(),
+        not_checked: false,
+        detail,
+        hint: hint.map(str::to_string),
+        duration_ms: started.elapsed().as_millis() as u64,
+    }
 }
 
 /// Quotes argv for a shell script, keeping `$OUT_DIR` as a runtime expansion only
@@ -2889,11 +2939,11 @@ fn manifest_modules_check(module_available: bool, modules: &[String]) -> PlanChe
 /// Finds `plugin`'s `model` in the cluster's `coperceive model list --json`.
 fn resolve_builtin_model(
     runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
+    entry: &ServerEntry,
     plugin: &str,
     model: &str,
 ) -> Result<BuiltinChoice, String> {
-    let plugins = read_builtin_plugins(runner, profile)?;
+    let plugins = read_builtin_plugins(runner, entry)?;
     let found = plugins
         .into_iter()
         .find(|item| item.name == plugin)
@@ -2974,7 +3024,7 @@ pub fn build_run_plan(
         }
         let choice = resolve_builtin_model(
             runner,
-            profile,
+            entry,
             request.pipeline.name.trim(),
             request.model.trim(),
         )?;
@@ -3407,51 +3457,7 @@ pub fn build_run_plan(
 
     // 3. coperceive on the cluster.
     let started = std::time::Instant::now();
-    let version_command = coperceive_version_command(profile);
-    match runner.run(&version_command, READ_TIMEOUT, None) {
-        Ok(result) if result.success => {
-            let version = result
-                .stdout
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            checks.push(PlanCheck {
-                name: "coperceive".to_string(),
-                label: "Coperceive on the cluster".to_string(),
-                ok: !version.is_empty(),
-                not_checked: false,
-                detail: if version.is_empty() {
-                    "coperceive did not report a version.".to_string()
-                } else {
-                    format!("{version}.")
-                },
-                hint: if version.is_empty() {
-                    Some("Ask your administrators to check the coperceive install.".to_string())
-                } else {
-                    None
-                },
-                duration_ms: started.elapsed().as_millis() as u64,
-            });
-        }
-        _ => checks.push(with_hint(
-            PlanCheck {
-                name: "coperceive".to_string(),
-                label: "Coperceive on the cluster".to_string(),
-                ok: false,
-                not_checked: false,
-                detail: "coperceive was not found on the login node.".to_string(),
-                hint: Some(
-                    "Coperceive must be installed on the cluster for the run. Ask your \
-                     administrators for the install path."
-                        .to_string(),
-                ),
-                duration_ms: started.elapsed().as_millis() as u64,
-            },
-            "This step never installs anything.",
-        )),
-    }
+    checks.push(coperceive_plan_check(&ask_coperceive(runner, entry), started));
 
     // 4. Scratch template and results root sanity.
     let started = std::time::Instant::now();
@@ -3642,10 +3648,14 @@ pub fn build_run_plan(
 /// (`module:ATTR`), never the manifest path, so the app reads the JSON form. The
 /// coperceive command goes in as `sh`'s positional parameters (`"$@"`), as the path and
 /// interpreter checks pass theirs: a quoted word inside the single-quoted script body
-/// would end it.
+/// would end it. On stderr the script says whether the command is there at all, and marks
+/// where its own errors start: before them stand a login banner's lines.
 fn model_list_script(profile: &ServerProfile) -> String {
     format!(
-        "sh -c '# coperceive-check:model-list\n\"$@\" model list --json' sh {}",
+        "sh -c '# coperceive-check:model-list\n\
+         if ! command -v \"$1\" >/dev/null 2>&1; then echo COPERCEIVE_ANSWER=missing >&2; exit 127; fi\n\
+         echo COPERCEIVE_RUNS >&2\n\
+         \"$@\" model list --json' sh {}",
         quoted_command(&profile.environment.coperceive_command)
     )
 }
@@ -3674,23 +3684,56 @@ struct ModelList {
     plugins: Vec<BuiltinPlugin>,
 }
 
+/// Why the model list was not read, for a command that ssh did not run to its end.
+fn model_list_not_run(error: String) -> String {
+    if error == no_answer_within(READ_TIMEOUT) {
+        return format!(
+            "The cluster did not answer within {} seconds, so its model plugins were not read. \
+             The login node may be busy; try again in a minute.",
+            READ_TIMEOUT.as_secs()
+        );
+    }
+    format!("Could not list the installed models on the cluster: {error}")
+}
+
 /// The installed model plugins, from the cluster's `coperceive model list --json`
-/// (read-only, bounded). An older coperceive without `--json` gets a plain error.
+/// (read-only, bounded). An older coperceive without `--json` gets a plain error, and so do
+/// one that does not answer in time, one that is not there and one that fails.
 pub fn read_builtin_plugins(
     runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
+    entry: &ServerEntry,
 ) -> Result<Vec<BuiltinPlugin>, String> {
     let result = runner
-        .run(&model_list_script(profile), READ_TIMEOUT, None)
-        .map_err(|error| format!("Could not list the installed models on the cluster: {error}"))?;
+        .run(&model_list_script(&entry.profile), READ_TIMEOUT, None)
+        .map_err(model_list_not_run)?;
     if !result.success {
         if result.stderr.contains(ARGPARSE_REFUSES_JSON) {
             return Err(MODEL_LIST_TOO_OLD.to_string());
         }
-        return Err(format!(
-            "Could not list the installed models on the cluster: {}",
-            result.stderr.trim()
-        ));
+        let hide = names_to_hide(&entry.profile, entry.ssh.as_ref());
+        // The command's own errors; None when it never started.
+        let errors = result.stderr.rsplit_once("COPERCEIVE_RUNS\n").map(|(_, own)| own);
+        let missing = result.stderr.lines().any(|line| line == "COPERCEIVE_ANSWER=missing");
+        if missing || errors.is_some_and(says_no_coperceive) {
+            return Err(
+                "coperceive was not found on the login node, so its model plugins were not \
+                 read. Check the profile's coperceive command, then try again."
+                    .to_string(),
+            );
+        }
+        return Err(match errors {
+            Some(errors) => format!(
+                "Could not list the installed models on the cluster: {}. Check the profile's \
+                 coperceive command, then try again.",
+                first_error_line(errors, &hide)
+            ),
+            // ssh failed before that, so nothing is known about coperceive.
+            None => format!(
+                "The app could not ask the cluster for its model plugins: {}. Run Test \
+                 connection under Servers, then try again.",
+                ssh_error_line(&result.stderr, &hide)
+            ),
+        });
     }
     let listing: ModelList = serde_json::from_str(&result.stdout).map_err(|error| {
         format!(
@@ -4000,45 +4043,45 @@ pub fn load_pipeline_registration(
     })
 }
 
-/// Lists installed model plugins as built-in pipelines. A cluster without
-/// plugins simply returns an empty list. A cluster whose coperceive is too old for
-/// `model list --json` still lists its plugins by name, without a manifest and with
-/// the reason as the description; planning one of them gives the same reason.
+/// Lists installed model plugins as built-in pipelines. An empty list means that the
+/// cluster answered and has none; a list that was not read is an error. A cluster whose
+/// coperceive is too old for `model list --json` still lists its plugins by name, without a
+/// manifest and with the reason as the description; planning one of them gives the same reason.
 pub fn list_builtin_pipelines(
     runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
-) -> Vec<PipelineEntry> {
-    match read_builtin_plugins(runner, profile) {
-        Ok(plugins) => plugins
-            .into_iter()
-            .filter(|plugin| is_plugin_name(&plugin.name))
-            .map(|plugin| {
-                let description = match &plugin.error {
-                    Some(error) => format!("Installed model plugin; its manifest could not be read: {error}"),
-                    None => "Installed model plugin; runs coperceive model run on the cluster."
-                        .to_string(),
-                };
-                builtin_entry(&plugin.name.clone(), description, Some(plugin))
-            })
-            .collect(),
+    entry: &ServerEntry,
+) -> Result<Vec<PipelineEntry>, String> {
+    let plugins = match read_builtin_plugins(runner, entry) {
         Err(error) if error == MODEL_LIST_TOO_OLD => {
-            let Ok(result) = runner.run(&model_list_plain_script(profile), READ_TIMEOUT, None) else {
-                return Vec::new();
-            };
+            let result = runner
+                .run(&model_list_plain_script(&entry.profile), READ_TIMEOUT, None)
+                .map_err(model_list_not_run)?;
             if !result.success {
-                return Vec::new();
+                return Err(error);
             }
-            result
+            return Ok(result
                 .stdout
                 .lines()
                 .filter(|line| !line.trim().starts_with("no model plugins"))
                 .filter_map(|line| line.split_whitespace().next())
                 .filter(|name| is_plugin_name(name))
                 .map(|name| builtin_entry(name, MODEL_LIST_TOO_OLD.to_string(), None))
-                .collect()
+                .collect());
         }
-        Err(_) => Vec::new(),
-    }
+        read => read?,
+    };
+    Ok(plugins
+        .into_iter()
+        .filter(|plugin| is_plugin_name(&plugin.name))
+        .map(|plugin| {
+            let description = match &plugin.error {
+                Some(error) => format!("Installed model plugin; its manifest could not be read: {error}"),
+                None => "Installed model plugin; runs coperceive model run on the cluster."
+                    .to_string(),
+            };
+            builtin_entry(&plugin.name.clone(), description, Some(plugin))
+        })
+        .collect())
 }
 
 fn now_unix() -> u64 {
@@ -4196,16 +4239,17 @@ struct SavePipeline {
 
 fn resolve_pipeline_for_save(
     runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
+    entry: &ServerEntry,
     request: &RunPlanRequest,
 ) -> Result<SavePipeline, String> {
+    let profile = &entry.profile;
     let source = request.pipeline_source.trim().to_string();
     let (spec, builtin) = if source == "builtin" {
         let wanted = request.pipeline.name.trim();
         if wanted.is_empty() {
             return Err("Choose the installed pipeline to run.".to_string());
         }
-        let choice = resolve_builtin_model(runner, profile, wanted, request.model.trim())?;
+        let choice = resolve_builtin_model(runner, entry, wanted, request.model.trim())?;
         let entry = builtin_entry(wanted, String::new(), None);
         let mut spec = entry.spec;
         spec.script = choice.manifest.clone();
@@ -4269,7 +4313,7 @@ fn resolve_pipeline_for_save(
 /// login-node checks and every sha256 are recomputed here, on the cluster.
 fn revalidate_plan_on_server(
     runner: &dyn RemoteRunner,
-    profile: &ServerProfile,
+    entry: &ServerEntry,
     plan: &RunPlan,
     environment: &EnvironmentSetup,
     remote_home: Option<&str>,
@@ -4277,6 +4321,7 @@ fn revalidate_plan_on_server(
     needs_split: bool,
     builtin: bool,
 ) -> Result<(PlanArtifact, PlanArtifact, Vec<PlanCheck>), String> {
+    let profile = &entry.profile;
     if needs_checkpoint {
         let folders = checkpoint_folders(profile);
         validate_path_in_roots(&folders, &plan.checkpoint.path, "checkpoint")?;
@@ -4488,32 +4533,8 @@ fn revalidate_plan_on_server(
     }
 
     let started = std::time::Instant::now();
-    let version_command = coperceive_version_command(profile);
-    match runner.run(&version_command, READ_TIMEOUT, None) {
-        Ok(result) if result.success => {
-            let version = result.stdout.lines().next().unwrap_or("").trim().to_string();
-            checks.push(check(
-                "coperceive",
-                "Coperceive on the cluster",
-                !version.is_empty(),
-                if version.is_empty() {
-                    "coperceive did not report a version.".to_string()
-                } else {
-                    format!("{version}.")
-                },
-            ));
-        }
-        _ => checks.push(with_hint(
-            check(
-                "coperceive",
-                "Coperceive on the cluster",
-                false,
-                "coperceive was not found on the login node.".to_string(),
-            ),
-            "Coperceive must be installed on the cluster for the run.",
-        )),
-    }
-    let _ = started;
+    let coperceive = ask_coperceive(runner, entry);
+    checks.push(coperceive_plan_check(&coperceive, started));
 
     let folders = run_check(
         runner,
@@ -4536,10 +4557,18 @@ fn revalidate_plan_on_server(
     ));
 
     if let Some(failed) = checks.iter().find(|check| !check.ok) {
+        // Nothing is wrong with a plan whose cluster only took too long.
+        if failed.name == "coperceive" && matches!(coperceive, CoperceiveAnswer::NoAnswer(_)) {
+            return Err(format!(
+                "{} The plan was not saved. The login node may be busy; save it again in a minute.",
+                failed.detail
+            ));
+        }
         return Err(format!(
             "The cluster's checks no longer pass ({}): {}. Rebuild the plan, fix the item and \
              try again.",
-            failed.label, failed.detail
+            failed.label,
+            failed.detail.trim_end_matches('.')
         ));
     }
     Ok((checkpoint, split, checks))
@@ -4659,7 +4688,7 @@ pub fn save_run_plan(
     profile.validate()?;
     let request = &with_code(request, &profile.results_root)?;
     let remote_home = remote_home(runner);
-    let save_pipeline = resolve_pipeline_for_save(runner, profile, request)?;
+    let save_pipeline = resolve_pipeline_for_save(runner, entry, request)?;
     let plans_dir = format!("{}/plans", profile.results_root.trim_end_matches('/'));
     profile.validate_output_dir(&plans_dir)?;
     let final_path = format!("{plans_dir}/{}.json", plan.id);
@@ -4688,7 +4717,7 @@ pub fn save_run_plan(
     };
     let (checkpoint, split, mut checks) = revalidate_plan_on_server(
         runner,
-        profile,
+        entry,
         plan,
         &save_pipeline.environment,
         remote_home.as_deref(),
@@ -5102,6 +5131,10 @@ mod tests {
         }
     }
 
+    /// What the version script prints for a coperceive that answers.
+    const VERSION_REPLY: &str =
+        "\nCOPERCEIVE_RUNS\ncoperceive 0.4.1\n\nCOPERCEIVE_ANSWER=0\n";
+
     impl RemoteRunner for EchoRunner {
         fn run(
             &self,
@@ -5157,8 +5190,8 @@ mod tests {
                 "EXISTS=1\nREADABLE=1\nEXEC=0\nISDIR=0\nREALPATH=/data/code/checkpoints/model.pt\nSHA256=abc123\n"
             } else if remote_cmd.contains("coperceive-check:plan-env") {
                 "MODULE=/usr/share/lmod/lmod/libexec/lmod\nLMOD=/usr/share/lmod/lmod/libexec/lmod\nAPPTAINER=\nSINGULARITY=\nPYTHON3=/usr/bin/python3\nCOPERCEIVE=/apps/coperceive/bin/coperceive\nHOME=/home/bob\n"
-            } else if remote_cmd.contains("--version") {
-                "coperceive 0.4.1\n"
+            } else if remote_cmd.contains("coperceive-check:coperceive-version") {
+                VERSION_REPLY
             } else if remote_cmd.contains("coperceive-check:plan-folders") {
                 "SCRATCH_OK=1\nRESULTS_OK=1\n"
             } else {
@@ -5179,6 +5212,20 @@ mod tests {
 
     fn entry() -> ServerEntry {
         serde_json::from_str(CLUSTER_B).expect("cluster-b fixture")
+    }
+
+    /// That server as Test connection saves it: its profile names only the SSH alias, and
+    /// the host, the account and the jump host stand in the settings read from `ssh -G`.
+    fn tested_entry() -> ServerEntry {
+        let mut entry = entry();
+        entry.ssh = Some(crate::server_profiles::SshHostSettings {
+            alias: "cluster-b".to_string(),
+            hostname: Some("cluster-b.internal.example.org".to_string()),
+            user: Some("bob".to_string()),
+            proxy_jump: Some("alice@jump.example.org:2222".to_string()),
+            ..Default::default()
+        });
+        entry
     }
 
     fn pipeline() -> PipelineSpec {
@@ -5322,7 +5369,7 @@ mod tests {
                 "coperceive-check:plan-env",
                 "MODULE=/usr/share/lmod/lmod/libexec/lmod\nLMOD=/usr/share/lmod/lmod/libexec/lmod\nAPPTAINER=\nSINGULARITY=\nPYTHON3=/usr/bin/python3\nCOPERCEIVE=/apps/coperceive/bin/coperceive\nHOME=/home/bob\n",
             )
-            .with("--version", "coperceive 0.4.1\n")
+            .with("coperceive-check:coperceive-version", VERSION_REPLY)
             .with(
                 "coperceive-check:plan-folders",
                 "SCRATCH_OK=1\nRESULTS_OK=1\n",
@@ -5358,6 +5405,8 @@ mod tests {
     /// one plan write for the read-back, and reports `directories` as folders.
     struct GriffinCluster {
         model_list: Result<String, String>,
+        /// The answer to the version script; None is a coperceive that answers.
+        version_answer: Option<Result<CommandResult, String>>,
         directories: Vec<String>,
         /// The interpreter check's answer per program (`coperceive-check:plan-interpreter`);
         /// any other program is a console script with a python beside it, or a python
@@ -5377,6 +5426,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 model_list: Ok(MODEL_LIST_JSON.to_string()),
+                version_answer: None,
                 directories: vec!["/data/scenes/val".to_string()],
                 interpreters: Vec::new(),
                 python_facts: "ROOT=/data/code/coperceive\nSAMPLES=1490\n".to_string(),
@@ -5469,8 +5519,11 @@ mod tests {
                            SINGULARITY=\nPYTHON3=/usr/bin/python3\nCOPERCEIVE=\nHOME=/home/bob\n"
                     .to_string());
             }
-            if remote_cmd.contains("--version") {
-                return ok("coperceive 0.1.1\n".to_string());
+            if remote_cmd.contains("coperceive-check:coperceive-version") {
+                return self
+                    .version_answer
+                    .clone()
+                    .unwrap_or_else(|| ok(VERSION_REPLY.to_string()));
             }
             if remote_cmd.contains("coperceive-check:plan-folders") {
                 return ok("SCRATCH_OK=1\nRESULTS_OK=1\n".to_string());
@@ -5828,7 +5881,7 @@ mod tests {
     #[test]
     fn the_manifest_path_comes_from_model_list_json_not_the_entry_point_text() {
         let runner = FakeRunner::default().with("coperceive-check:model-list", MODEL_LIST_JSON);
-        let pipelines = list_builtin_pipelines(&runner, &entry().profile);
+        let pipelines = list_builtin_pipelines(&runner, &entry()).expect("the list");
         assert_eq!(pipelines.len(), 1);
         assert_eq!(
             pipelines[0].plugin_manifest.as_deref(),
@@ -5844,14 +5897,10 @@ mod tests {
             "coperceive-check:model-list",
             "griffin  entry-point  coperceive_griffin_model:MANIFEST\n",
         );
-        let error = read_builtin_plugins(&runner, &entry().profile).expect_err("not JSON");
+        let error = read_builtin_plugins(&runner, &entry()).expect_err("not JSON");
         assert!(error.contains("did not answer with the model list"), "{error}");
-        let pipelines = list_builtin_pipelines(&runner, &entry().profile);
-        assert!(pipelines.is_empty(), "{pipelines:?}");
-        assert!(!pipelines.iter().any(|pipeline| pipeline
-            .plugin_manifest
-            .as_deref()
-            .is_some_and(|path| path.contains("coperceive_griffin_model:MANIFEST"))));
+        let listed = list_builtin_pipelines(&runner, &entry());
+        assert_eq!(listed.expect_err("no list, and no pipeline of it"), error);
     }
 
     #[test]
@@ -5922,18 +5971,18 @@ mod tests {
             python.to_string_lossy().to_string()
         };
         let runner = LocalShell { cwd: root.clone() };
-        let mut profile = entry().profile;
-        profile.environment.coperceive_command =
+        let mut entry = entry();
+        entry.profile.environment.coperceive_command =
             vec![fake("python", false), "-m".to_string(), "coperceive".to_string()];
-        let plugins = read_builtin_plugins(&runner, &profile).expect("model list --json under sh");
+        let plugins = read_builtin_plugins(&runner, &entry).expect("model list --json under sh");
         assert_eq!(plugins.len(), 1, "{plugins:?}");
         assert_eq!(plugins[0].name, "griffin");
         // The older coperceive: argparse refuses --json, the plain listing names griffin.
-        profile.environment.coperceive_command =
+        entry.profile.environment.coperceive_command =
             vec![fake("python-old", true), "-m".to_string(), "coperceive".to_string()];
-        let error = read_builtin_plugins(&runner, &profile).expect_err("too old");
+        let error = read_builtin_plugins(&runner, &entry).expect_err("too old");
         assert_eq!(error, MODEL_LIST_TOO_OLD);
-        let listed = list_builtin_pipelines(&runner, &profile);
+        let listed = list_builtin_pipelines(&runner, &entry).expect("the plain listing");
         assert_eq!(listed.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["griffin"]);
         assert!(!root.join("pwned").exists(), "a word of the command ran as a command");
         let _ = std::fs::remove_dir_all(&root);
@@ -5945,7 +5994,7 @@ mod tests {
     fn the_model_list_says_which_option_names_the_checkpoint() {
         let listing = include_str!("../../tests/fixtures/plan_parity/model_list_no_raw.json");
         let runner = FakeRunner::default().with("coperceive-check:model-list", listing);
-        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let plugins = read_builtin_plugins(&runner, &entry()).expect("the listing");
         let named = Some(Some("checkpoint".to_string()));
         assert!(plugins[0].models.values().all(|model| model.checkpoint_option == named));
 
@@ -5956,7 +6005,7 @@ mod tests {
                "none": {"gpu": false, "options": ["checkpoint"], "checkpoint_option": null},
                "older": {"gpu": false, "options": ["checkpoint"]}}}]}"#;
         let runner = FakeRunner::default().with("coperceive-check:model-list", three);
-        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let plugins = read_builtin_plugins(&runner, &entry()).expect("the listing");
         let page = serde_json::to_value(&plugins[0].models).unwrap();
         assert_eq!(page["named"]["checkpoint_option"], "weights");
         assert_eq!(page["none"].get("checkpoint_option"), Some(&serde_json::Value::Null));
@@ -5972,7 +6021,7 @@ mod tests {
         let listing = include_str!("../../tests/fixtures/plan_parity/model_list_no_raw.json");
         let runner = FakeRunner::default();
         let runner = runner.with("coperceive-check:model-list", listing);
-        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("the listing");
+        let plugins = read_builtin_plugins(&runner, &entry()).expect("the listing");
         let cobevt = &plugins[0].models["cobevt-lidar-v2xset"];
         assert_eq!(
             cobevt.zoo,
@@ -6000,7 +6049,7 @@ mod tests {
                "text": {"gpu": true, "options": [], "zoo": "v2xset"}}}]}"#;
         let runner = FakeRunner::default();
         let runner = runner.with("coperceive-check:model-list", odd);
-        let plugins = read_builtin_plugins(&runner, &entry().profile).expect("still read");
+        let plugins = read_builtin_plugins(&runner, &entry()).expect("still read");
         let models = &plugins[0].models;
         assert_eq!(models["plain"].zoo, None);
         assert_eq!(models["typed"].zoo, None, "a block of other types is none");
@@ -6030,15 +6079,16 @@ mod tests {
         }
         // A broken command whose error text happens to echo "--json" is not "too old".
         let error = read_builtin_plugins(
-            &Fails("sh: 1: /home/u/my: not found\nenvs/bin/python -m coperceive model list --json\n"),
-            &entry().profile,
+            &Fails("COPERCEIVE_RUNS\nsh: 1: /home/u/my: not found\nenvs/bin/python -m coperceive model list --json\n"),
+            &entry(),
         )
         .expect_err("broken");
         assert_ne!(error, MODEL_LIST_TOO_OLD);
-        assert!(error.contains("/home/u/my: not found"), "{error}");
+        // The home folder is taken out of the line.
+        assert!(error.contains("sh: 1: ~/my: not found"), "{error}");
         let error = read_builtin_plugins(
             &Fails("usage: coperceive [-h] ...\ncoperceive: error: unrecognized arguments: --json\n"),
-            &entry().profile,
+            &entry(),
         )
         .expect_err("too old");
         assert_eq!(error, MODEL_LIST_TOO_OLD);
@@ -6470,7 +6520,7 @@ mod tests {
                 .to_string(),
         );
         let cluster = TooOld(cluster);
-        let pipelines = list_builtin_pipelines(&cluster, &entry().profile);
+        let pipelines = list_builtin_pipelines(&cluster, &entry()).expect("the list");
         let griffin = pipelines.first().expect("griffin is listed by name");
         assert_eq!(griffin.plugin_manifest, None);
         let error = build_run_plan(&cluster, &entry(), &ui_request(griffin)).expect_err("too old");
@@ -6487,7 +6537,7 @@ mod tests {
               "error": "RuntimeError: CUDA is not available on the login node",
               "modules": [], "models": {}}]}"#
             .to_string());
-        let pipelines = list_builtin_pipelines(&cluster, &entry().profile);
+        let pipelines = list_builtin_pipelines(&cluster, &entry()).expect("the list");
         let griffin = pipelines.first().expect("griffin is listed with its error");
         let error = build_run_plan(&cluster, &entry(), &ui_request(griffin)).expect_err("broken");
         assert!(error.contains("no pipeline manifest"), "{error}");
@@ -6497,7 +6547,7 @@ mod tests {
     #[test]
     fn a_listed_griffin_plans_through_the_ui_request_shape() {
         let cluster = GriffinCluster::new();
-        let pipelines = list_builtin_pipelines(&cluster, &entry().profile);
+        let pipelines = list_builtin_pipelines(&cluster, &entry()).expect("the list");
         let plan = build_run_plan(&cluster, &entry(), &ui_request(&pipelines[0])).expect("build");
         assert!(plan.is_saveable(), "{:?}", plan.checks);
     }
@@ -7480,7 +7530,7 @@ mod tests {
     #[test]
     fn lists_installed_plugins_as_builtin_pipelines() {
         let runner = FakeRunner::default().with("coperceive-check:model-list", MODEL_LIST_JSON);
-        let pipelines = list_builtin_pipelines(&runner, &entry().profile);
+        let pipelines = list_builtin_pipelines(&runner, &entry()).expect("the list");
         assert_eq!(pipelines.len(), 1);
         assert_eq!(pipelines[0].id, "griffin");
         assert_eq!(pipelines[0].source, "builtin");
@@ -7498,8 +7548,9 @@ mod tests {
         let runner = FakeRunner::default()
             .with_result("model list --json", "", false)
             .with("coperceive-check:model-list", "griffin  entry-point  coperceive_griffin_model:MANIFEST\n");
-        // FakeRunner's failure says "fake failure", not --json: no fallback, no list.
-        assert!(list_builtin_pipelines(&runner, &entry().profile).is_empty());
+        // FakeRunner's failure says "fake failure", not --json: no fallback, and its reason.
+        let error = list_builtin_pipelines(&runner, &entry()).expect_err("not listed");
+        assert!(error.contains("fake failure"), "{error}");
         let mut cluster = GriffinCluster::new();
         cluster.model_list = Err("coperceive: error: unrecognized arguments: --json".to_string());
         struct Plain(GriffinCluster);
@@ -7515,7 +7566,8 @@ mod tests {
                 self.0.run(cmd, t, stdin)
             }
         }
-        let pipelines = list_builtin_pipelines(&Plain(cluster), &entry().profile);
+        let pipelines =
+            list_builtin_pipelines(&Plain(cluster), &entry()).expect("the list");
         assert_eq!(pipelines.len(), 1);
         assert_eq!(pipelines[0].name, "griffin");
         assert_eq!(pipelines[0].plugin_manifest, None);
@@ -7523,9 +7575,119 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_plugin_list_is_not_an_error() {
-        let runner = FakeRunner::default();
-        assert!(list_builtin_pipelines(&runner, &entry().profile).is_empty());
+    fn a_plugin_list_that_was_not_read_is_an_error_and_an_empty_one_is_not() {
+        /// Answers the JSON listing with `.0` and the plain one with `.1`.
+        struct Lists(Result<CommandResult, String>, Result<CommandResult, String>);
+        impl RemoteRunner for Lists {
+            fn run(&self, cmd: &str, _t: Duration, _stdin: Option<&str>) -> Result<CommandResult, String> {
+                if cmd.contains("--json") { self.0.clone() } else { self.1.clone() }
+            }
+        }
+        let failed = |stderr: &str| {
+            Ok(CommandResult { success: false, stdout: String::new(), stderr: stderr.to_string() })
+        };
+        let listed = |json, plain| list_builtin_pipelines(&Lists(json, plain), &tested_entry());
+        let silent = || Err(no_answer_within(READ_TIMEOUT));
+        let busy = "The cluster did not answer within 8 seconds, so its model plugins were not \
+                    read. The login node may be busy; try again in a minute.";
+        assert_eq!(listed(silent(), silent()).expect_err("no answer"), busy);
+        for missing in [
+            "Welcome to the cluster\nCOPERCEIVE_ANSWER=missing\n",
+            "COPERCEIVE_RUNS\n/usr/bin/python3: No module named coperceive\n",
+        ] {
+            let error = listed(failed(missing), silent()).expect_err("not there");
+            assert!(error.starts_with("coperceive was not found on the login node"), "{error}");
+        }
+        // There, but failing: the exception, not the banner or the traceback's first line.
+        let crash = "Welcome to the cluster, no errors today\nCOPERCEIVE_RUNS\n\
+                     Traceback (most recent call last):\n  File \"/home/bob/app/cli.py\", line 1\n\
+                     ImportError: /scratch/bob/libexample.so: cannot open shared object file\n";
+        assert_eq!(
+            listed(failed(crash), silent()).expect_err("failing"),
+            "Could not list the installed models on the cluster: ImportError: \
+             /scratch/<server-4>/libexample.so: cannot open shared object file. Check the \
+             profile's coperceive command, then try again."
+        );
+        // ssh itself failed: its own words, and nothing said against the coperceive command.
+        let refused = "Authorized users only\nssh: connect to host \
+                       cluster-b.internal.example.org port 22: Connection refused\n";
+        assert_eq!(
+            listed(failed(refused), silent()).expect_err("not asked"),
+            "The app could not ask the cluster for its model plugins: ssh: connect to host \
+             <server-3> port 22: Connection refused. Run Test connection under Servers, then \
+             try again."
+        );
+        // Too old for --json, and the plain listing that should replace it is not read either.
+        let old = || failed("coperceive: error: unrecognized arguments: --json\n");
+        assert_eq!(listed(old(), silent()).expect_err("no answer"), busy);
+        assert_eq!(listed(old(), failed("")).expect_err("too old"), MODEL_LIST_TOO_OLD);
+        // A cluster that answers and has none.
+        let none = r#"{"format": "coperceive-model-list", "format_version": 1, "plugins": []}"#;
+        let answered = CommandResult {
+            success: true,
+            stdout: none.to_string(),
+            stderr: "COPERCEIVE_RUNS\n".to_string(),
+        };
+        assert!(listed(Ok(answered), silent()).expect("an empty list").is_empty());
+    }
+
+    #[test]
+    fn the_plan_check_and_the_save_keep_no_answer_missing_and_failing_apart() {
+        let said = |stdout: &str, stderr: &str| {
+            Ok(CommandResult {
+                success: stderr.is_empty(),
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+            })
+        };
+        let answers = [
+            (
+                Err(no_answer_within(READ_TIMEOUT)),
+                "coperceive did not answer within 8 seconds, so its version was not checked.",
+                "coperceive did not answer within 8 seconds, so its version was not checked. The \
+                 plan was not saved. The login node may be busy; save it again in a minute.",
+            ),
+            (
+                said("\nCOPERCEIVE_ANSWER=missing\n", ""),
+                "coperceive was not found on the login node.",
+                "The cluster's checks no longer pass (Coperceive on the cluster): coperceive was \
+                 not found on the login node. Rebuild the plan, fix the item and try again.",
+            ),
+            (
+                said(
+                    "\nCOPERCEIVE_RUNS\n\nCOPERCEIVE_ANSWER=1\n\
+                     COPERCEIVE_ERR=Traceback (most recent call last):\n\
+                     COPERCEIVE_ERR=  File \"/home/bob/app/cli.py\", line 1, in <module>\n\
+                     COPERCEIVE_ERR=ImportError: no numpy for bob\n",
+                    "",
+                ),
+                "coperceive is on the login node but does not start: ImportError: no numpy for \
+                 <server-4>.",
+                "The cluster's checks no longer pass (Coperceive on the cluster): coperceive is \
+                 on the login node but does not start: ImportError: no numpy for <server-4>. \
+                 Rebuild the plan, fix the item and try again.",
+            ),
+            (
+                said("", "ssh: connect to host jump.example.org port 2222: Connection refused\n"),
+                "The app could not ask the login node for coperceive: ssh: connect to host \
+                 <server-6> port 2222: Connection refused.",
+                "The cluster's checks no longer pass (Coperceive on the cluster): The app could \
+                 not ask the login node for coperceive: ssh: connect to host <server-6> port \
+                 2222: Connection refused. Rebuild the plan, fix the item and try again.",
+            ),
+        ];
+        let entry = tested_entry();
+        let good = build_run_plan(&GriffinCluster::new(), &entry, &griffin_request()).expect("build");
+        for (answer, row, refusal) in answers {
+            let mut cluster = GriffinCluster::new();
+            cluster.version_answer = Some(answer);
+            let plan = build_run_plan(&cluster, &entry, &griffin_request()).expect("build");
+            let check = plan.checks.iter().find(|check| check.name == "coperceive").expect("row");
+            assert_eq!((check.ok, check.detail.as_str()), (false, row));
+            assert!(check.hint.is_some(), "{check:?}");
+            let error = save_run_plan(&cluster, &entry, &good, &griffin_request()).expect_err(row);
+            assert_eq!(error, refusal);
+        }
     }
 
     #[test]
@@ -7581,7 +7743,7 @@ mod tests {
                 "coperceive-check:plan-env",
                 "MODULE=/usr/share/lmod/lmod/libexec/lmod\nLMOD=\nAPPTAINER=\nSINGULARITY=\nPYTHON3=/usr/bin/python3\nCOPERCEIVE=/apps/bin/coperceive\nHOME=/home/bob\n",
             )
-            .with("coperceive-check:coperceive-version", "coperceive 0.4.1\n")
+            .with("coperceive-check:coperceive-version", VERSION_REPLY)
             .with("coperceive-check:plan-folders", "SCRATCH_OK=1\nRESULTS_OK=1\n");
         let error = save_run_plan(&escaping, &entry(), &built, &request()).expect_err("escape refused");
         assert!(

@@ -26,6 +26,20 @@ Open **Servers** in the sidebar (`HpcServers`) to add or test your SSH profile:
 - **Environment**: default modules, `conda`, `Python virtualenv`, or `Container (Apptainer/Singularity)` used unless overridden per plan.
 - **Plugin interpreter default (optional, `PR #244`)**: in **Settings → Model runs** (`ModelRunSettings.tsx`), choose a server and set **Plugin interpreter for built-in models** (e.g. `/path/to/envs/<env>/bin/python`). **New evaluation** prefills **Plugin interpreter (optional)** with this per-server value.
 
+### What the app says about the cluster's coperceive
+
+**Test connection** and every plan check ask the server's coperceive command for its version, read-only and on the login node. When no version comes back, the line **Coperceive on the cluster** keeps these cases apart:
+
+| What happened | What the app says | What to do |
+| --- | --- | --- |
+| No answer in time (10 seconds in Test connection, 8 in a plan check) | "coperceive did not answer within … seconds". It may well be installed: the app does not know. | Try again in a minute; the login node may be busy. If it stays like this, run the command with `--version` in Terminal on the login node and see how long it takes. |
+| The command, or coperceive in its Python, is not there | "coperceive was not found …" | Install coperceive, or correct the command in the server's environment settings. |
+| It is there but stops with an error | "… but does not start:" and the error line | Run the command with `--version` on the login node to see the whole message, then repair that install. |
+
+The error line is the one that names the error (for a Python traceback, its last part). The server's names and your account name (from its settings and its last **Test connection**), home folders and anything that looks like a secret are taken out of it. In each of these cases the plan cannot be saved.
+
+When the server's own coperceive command is there but fails, **Test connection** says so even if another copy on the login node works: jobs use only the command in the server's settings.
+
 ### The scratch folder
 
 `$USER` and `$SLURM_JOB_ID` in the scratch folder are filled in inside the job, so before a job runs no folder of that name exists. **Test connection** and every plan check look, read-only and on the login node, at the part before `$SLURM_JOB_ID`, with your account name for `$USER`: for `/scratch/$USER/$SLURM_JOB_ID` that is `/scratch/<you>`. A job makes missing folders itself, so the check looks at the deepest folder of that path that exists. A folder that is literally called `$SLURM_JOB_ID` or `$USER` is never looked at.
@@ -61,6 +75,8 @@ Choose a saved profile from **Server**. Selecting a server loads its installed m
 ### Step 2: Pipeline
 
 Choose an installed plugin (`(installed plugin)`) or load a **Custom pipeline script on the cluster** (`(custom)`) with **Load pipeline** (requires a readable `coperceive-pipeline.json` beside the script).
+
+"No installed plugins found" means that the cluster answered and lists none. When the list could not be read, the step gives the reason instead (no answer in time, coperceive not found, or its error line); **Look again** reads it again and keeps a custom pipeline you loaded meanwhile.
 
 For an installed built-in plugin (`selectedPipeline.source === "builtin"`), fill in:
 
@@ -315,7 +331,10 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The checkpoint resolves to <real_path>, which is outside this server's data and code folders and outside <results folder>/training-packages, where the app packages the checkpoints of trainings. If the results folder is reached through a link, give it by its real path in the server's settings, then choose the checkpoint by its real path here."` (for a checkpoint chosen in that folder)
 - `"The test split resolves to <real_path>, which is outside this server's data and code folders. Pick a split inside them."`
 - `"The contract-check script contains <forbidden>, but this server's compute nodes have no internet. Remove installs/downloads from the pipeline."`
-- `"Could not list the installed models on the cluster: <stderr>"`
+- `"The cluster did not answer within 8 seconds, so its model plugins were not read. The login node may be busy; try again in a minute."`
+- `"coperceive was not found on the login node, so its model plugins were not read. Check the profile's coperceive command, then try again."`
+- `"Could not list the installed models on the cluster: <error line>. Check the profile's coperceive command, then try again."`
+- `"The app could not ask the cluster for its model plugins: <SSH's error line>. Run Test connection under Servers, then try again."`
 - `"The cluster's model list has format <format> <version>, which this app does not read. Update the app or the cluster's coperceive so they match."`
 - `"Type the path of the pipeline script on the cluster."`
 - `"No readable coperceive-pipeline.json next to the script at <script>. Add one so the pipeline's typed arguments can be shared, or fill the fields in yourself."`
@@ -327,6 +346,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"The <what> folder <path> lists no files, so it has no fingerprint and the plan cannot be saved (the submit step compares that fingerprint with the cluster again). Choose the folder that holds the scenes."`
 - `"The cluster no longer reports a sha256 for the <what>, so the plan cannot be saved (the submit step compares that sha256 with the cluster again)."`
 - `"The cluster's checks no longer pass (<label>): <detail>. Rebuild the plan, fix the item and try again."`
+- `"coperceive did not answer within 8 seconds, so its version was not checked. The plan was not saved. The login node may be busy; save it again in a minute."`
 - `"<folder> is not a folder your account can write to on the login node. A job that has to make its own folder there, from the template <template>, would stop at its first step."` (see [The scratch folder](#the-scratch-folder))
 - `"The login node cannot check <template>: nothing of <folder> exists there. ..."` (a note, not an error)
 - `"This plan claims a job was submitted; a plan is saved before submission."`
