@@ -3,7 +3,8 @@
  * The viewer's one pick function: what is under the pointer in the 3D view. Selecting a
  * box (the inspector) and picking a measure end both go through it, with the single
  * ray-caster the viewer constructs and passes in. Boxes, prediction rows and camera
- * frustums are hit through their invisible pick meshes (`picks.ts`). The lidar cloud is
+ * frustums are hit through their invisible pick meshes (`picks.ts`); the frustum of the camera
+ * being looked through (`layers.through`) is left out. The lidar cloud is
  * never ray-cast: when `layers.points` is given and no box was hit, the drawn points are
  * scanned in screen space for the one nearest to the pointer (`nearestPointWithin`).
  */
@@ -24,6 +25,8 @@ export type PickLayers = {
   boxes: readonly THREE.Object3D[];
   /** Pick planes of camera frustums; empty when frustums are not wanted (measure mode). */
   frustums: readonly THREE.Object3D[];
+  /** Key of the camera being looked through: its plane fills the view, so it takes no clicks. */
+  through?: string | null;
   /** The lidar cloud, when a point may be picked (measure mode); null otherwise. */
   points: THREE.Points | null;
 };
@@ -47,7 +50,8 @@ export function pickScene(
   const y = clientY - rect.top;
   raycaster.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera);
   const boxHit = raycaster.intersectObjects([...layers.boxes], true)[0];
-  const frustumHit = raycaster.intersectObjects([...layers.frustums], false)[0];
+  const planes = layers.frustums.filter((plane) => !layers.through || plane.userData.cameraKey !== layers.through);
+  const frustumHit = raycaster.intersectObjects(planes, false)[0];
   if (boxHit && (!frustumHit || boxHit.distance <= frustumHit.distance)) {
     const evalHit: unknown = boxHit.object.userData.evalPick;
     if (evalHit && typeof evalHit === "object") {

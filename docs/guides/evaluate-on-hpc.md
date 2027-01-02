@@ -217,6 +217,8 @@ Open **Run history** (`RunHistory.tsx`) in the sidebar to inspect jobs from `sac
   - **Export bundle…** (creates a `.cpbundle` archive)
   - **Cancel job…** (for active jobs; the same dialog as in [Job watch](#5-job-watch))
 
+If the runs cannot be read, the page gives the reason and a **Try again** button; it does the same when the app does not answer for the saved servers. If only a refresh fails, the runs read before stay on screen and the page says so. The runs of one server are never shown under the name of another.
+
 ### Show a run's capsule
 
 **Show capsule** is in the inspector of Run history and in Job watch once the job has finished. It shows what the run did in plain language, under five headings: **What ran** (model, checkpoint, faults, scenes and frames, the Slurm job), **On what data** (dataset, split, how it was scored), **Which code** (the coperceive that wrote the capsule, the coperceive commit the run used and whether that code had changes that are not in it, when the run recorded them, the plugin's commit, a registered model codebase), **Fingerprints** (the checkpoint's sha256, how many box files were fingerprinted, and, when the capsule records a job, the sha256 of the job script and of the listing of the staged scene files) and **Results** (the pooled mean AP at each threshold). Below them it says whether the run can be run again from the file, and lists every field that is not recorded.
@@ -377,7 +379,7 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"This saved built-in plan does not run coperceive model run."`
 - `"This saved built-in plan's run line names no --scenes to score. Rebuild this plan before submitting."`
 
-### Job watch, report, predictions, and history (`job_watch.rs`, `job_report.rs`, `job_history.rs`, `main.rs`)
+### Job watch, report, predictions, and history (`job_watch.rs`, `job_report.rs`, `job_history.rs`, `main.rs`, `RunHistory.tsx`)
 
 - `"<job_id> is not a Slurm job id; refusing to query or act on it."`
 - `"Job <job_id> is <raw_name>, not this app's job (<expected_name>)."`
@@ -417,6 +419,9 @@ In the viewer's **Predictions** panel (`web/src/viewer/predictions.tsx`):
 - `"coperceive predictions import failed: <detail>"`
 - `"The plans directory escapes results_root."`
 - `"The scheduler did not return the run history. Check that sacct is available on this server."`
+- `"The saved servers could not be read. <reason> Nothing was changed."`
+- `"The runs on <server> could not be read. <reason> You can try again, or check the server under Servers."`
+- `"The list could not be refreshed. <reason> The runs below are shown as they were last read."`
 - `"Could not read evaluation.json: <error>"` / `"evaluation.json is not valid JSON: <error>"` / `"evaluation.json is not a coperceive-evaluation format 1 record."` / `"evaluation.json has an unknown status <status>."` / `"evaluation.json records an evaluation preset without a string id and sha256; score the run again with coperceive eval run."` / `"Could not read the scoring record: <error>"`
 
 ## More detail

@@ -2956,6 +2956,7 @@ export default function Viewer({
       const hit = pickScene(raycaster, camera, rect, event.clientX, event.clientY, {
         boxes: [...picks.children, ...predictionPicks.children],
         frustums: measuring ? [] : frustumPicks.children,
+        through: modeRef.current === "camera" ? cameraKeyRef.current : null,
         points: measuring ? points : null,
       });
       if (measuring) {
