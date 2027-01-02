@@ -1457,7 +1457,13 @@ export default function Viewer({
   // one (viewGoals.ts). The frame cache feeds it every frame it fetches, prefetches included.
   const [poseLog] = useState(() => new PoseLog());
   const poseLogRef = useRef(poseLog);
-  const cacheRef = useRef<FrameCache>(createFrameCache(undefined, (frame) => poseLog.record(frame)));
+  const cacheRef = useRef<FrameCache>(
+    createFrameCache(
+      undefined,
+      (frame) => poseLog.record(frame),
+      (timeUs) => streamBufferRef.current?.forget(timeUs),
+    ),
+  );
   const [scenes, setScenes] = useState<string[]>([]);
   const [datasetSceneStatuses, setDatasetSceneStatuses] = useState<Record<string, string>>({});
   // Every scene of the open cluster dataset (ready or not), in dataset order.
@@ -2379,7 +2385,7 @@ export default function Viewer({
       targetSeconds: streamSettings.bufferTargetSeconds,
       speed,
       memoryLimitBytes: streamSettings.memoryLimitBytes,
-      cachedBytes: () => cacheRef.current.bytes(),
+      sampleBytes: (timeUs) => cacheRef.current.sampleBytes(timeUs),
       bytesPerFrame: cacheRef.current.estimateFrameBytes(),
       // Camera images stay the strip's and split pane's business: they know which
       // thumbnails are on screen, and the 160 px thumbnails are reused from the

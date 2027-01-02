@@ -23,7 +23,9 @@
  * The cache's byte cap is enforced in [`chooseEvictions`], which the cache calls
  * on every insert: entries behind the playhead go first, farthest behind first,
  * then entries farthest ahead. The sample at the playhead is never evicted
- * unless it is the only thing left.
+ * unless it is the only thing left. So a plan counts only the samples it keeps, from
+ * the playhead on: the played ones make room. The cache reports what it evicts
+ * ([`StreamBuffer.forget`]), or a sample would count as loaded that is gone.
  *
  * Settings (Settings → Viewer) are the buffer target in seconds (1, 3 or 5,
  * default 3) and the client memory limit in bytes (256, 512 or 1024 MB, default
@@ -182,8 +184,8 @@ export type PlanInput = {
   speed: number;
   /** Cap of the client cache in bytes (Settings → Viewer). */
   memoryLimitBytes: number;
-  /** Bytes the cache holds now. */
-  cachedBytes: number;
+  /** The size of a sample as far as the cache has seen it, evicted or not; 0 for never. */
+  sampleBytes: (sample: number) => number;
   /** A rough size of one unloaded sample, for the memory-cap admission. */
   bytesPerFrame: number;
   /** Whether the current sample's camera images should be prefetched too. */
@@ -207,21 +209,25 @@ export function planBuffer(input: PlanInput): BufferPlan {
   const index = Math.min(Math.max(input.index, 0), last);
   const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
   const targetUs = Math.max(0, Math.round(targetSeconds * 1_000_000 * safeSpeed));
-  const frameBytes = Math.max(0, input.bytesPerFrame);
+  // A sample never seen is taken to be as large as the current one, once that is loaded.
+  const currentBytes = frameReady(states.get(index)) ? input.sampleBytes(index) : 0;
+  const frameBytes = Math.max(0, currentBytes || input.bytesPerFrame);
   const ready = (sample: number) => frameReady(states.get(sample));
   const bufferedNowUs = bufferedAheadUs(times, index, ready);
   const wantsImages = input.wantsImages;
 
   // How far ahead the target, the memory cap and the scene end allow the prefetch
-  // to go. The current sample is always admitted: drawing it is the point.
-  let remaining = Math.max(0, input.memoryLimitBytes - input.cachedBytes);
+  // to go. The current sample is always admitted: drawing it is the point. Only
+  // these samples count: the cache evicts the played ones, and those beyond, for them.
+  let remaining = Math.max(0, input.memoryLimitBytes);
   let lastNeeded = index;
   let mediaAheadUs = 0;
   for (let sample = index; sample <= last; sample += 1) {
     if (sample > index) {
       mediaAheadUs += sampleGapUs(times, sample);
     }
-    const cost = frameReady(states.get(sample)) ? 0 : frameBytes;
+    const seen = input.sampleBytes(sample);
+    const cost = frameReady(states.get(sample)) ? seen : Math.max(frameBytes, seen);
     if (sample > index && cost > remaining) {
       break;
     }
@@ -293,6 +299,8 @@ export type StallInput = {
   /** Whether the previous evaluation was stalled: resume needs more headroom than stall. */
   wasStalled: boolean;
   speed: number;
+  /** The media time from the playhead to the last sample the plan loads; no cap when absent. */
+  plannedUs?: number;
 };
 
 export type StallResult = {
@@ -309,7 +317,9 @@ export type StallResult = {
  * Stall/resume with hysteresis: a playing buffer pauses when under
  * [`STALL_BUFFER_US`] of playback is buffered ahead, and only moves again at
  * [`RESUME_BUFFER_US`]. Near the end of the scene the remaining scene time is
- * the cap, so a fully buffered tail never reads as a stall. Paused playback is
+ * the cap, so a fully buffered tail never reads as a stall. What the plan loads is
+ * the cap as well: when the memory limit holds less than a playback second, a full
+ * buffer is all there will ever be, and waiting for more would never end. Paused playback is
  * never stalled (the user paused; only the user resumes it).
  */
 export function stallState(input: StallInput): StallResult {
@@ -318,8 +328,9 @@ export function stallState(input: StallInput): StallResult {
   const safeSpeed = Number.isFinite(input.speed) && input.speed > 0 ? input.speed : 1;
   const bufferedNow = bufferedAheadUs(input.times, index, (sample) => frameReady(input.states.get(sample)));
   const leftUs = last > index ? Math.max(0, (input.times[last] ?? 0) - (input.times[index] ?? 0)) : 0;
-  const stallUs = Math.min(STALL_BUFFER_US * safeSpeed, leftUs);
-  const resumeUs = Math.min(RESUME_BUFFER_US * safeSpeed, leftUs);
+  const reachUs = Math.min(leftUs, input.plannedUs ?? leftUs);
+  const stallUs = Math.min(STALL_BUFFER_US * safeSpeed, reachUs);
+  const resumeUs = Math.min(RESUME_BUFFER_US * safeSpeed, reachUs);
   const stalled =
     Boolean(input.playing) &&
     (input.wasStalled ? bufferedNow < resumeUs : bufferedNow < stallUs);
@@ -465,8 +476,8 @@ export type StreamConfig = {
   targetSeconds: number;
   speed: number;
   memoryLimitBytes: number;
-  /** The cache's current byte usage, read when a plan is made. */
-  cachedBytes: () => number;
+  /** The size of the sample at a time, as far as the cache has seen it; 0 for never. */
+  sampleBytes: (timeUs: number) => number;
   /** A rough size for an unloaded sample, for the memory-cap admission. */
   bytesPerFrame: number;
   /** Whether the current sample's camera images should be fetched too. */
@@ -492,6 +503,8 @@ export type StreamBuffer = {
   setPlaying: (playing: boolean) => void;
   /** Ask the scheduler to fill the buffer; safe to call as often as wanted. */
   pump: () => void;
+  /** The cache evicted something of the sample at this time: it is no longer loaded. */
+  forget: (timeUs: number) => void;
   /** Abort in-flight requests whose samples the current plan no longer wants. */
   cancelOutdated: () => void;
   cancelAll: () => void;
@@ -582,6 +595,7 @@ export function createStreamBuffer(options: {
     if (!config) {
       return emptyPlan(index);
     }
+    const sizes = config;
     return planBuffer({
       times: config.times,
       index,
@@ -590,7 +604,7 @@ export function createStreamBuffer(options: {
       targetSeconds: config.targetSeconds,
       speed: config.speed,
       memoryLimitBytes: config.memoryLimitBytes,
-      cachedBytes: config.cachedBytes(),
+      sampleBytes: (sample) => sizes.sampleBytes(sizes.times[sample]),
       bytesPerFrame: config.bytesPerFrame,
       wantsImages: config.wantsImages,
     });
@@ -598,13 +612,15 @@ export function createStreamBuffer(options: {
 
   const makeProgress = (): StreamProgress => {
     const plan = planNow();
+    const times = config?.times ?? [];
     const stall = stallState({
-      times: config?.times ?? [],
+      times,
       index,
       states,
       playing,
       wasStalled,
       speed: config?.speed ?? 1,
+      plannedUs: Math.max(0, (times[plan.lastNeeded] ?? 0) - (times[index] ?? 0)),
     });
     // Remember the hysteresis state: once stalled, the resume threshold applies
     // until the buffer is full enough (or playback stops).
@@ -663,6 +679,13 @@ export function createStreamBuffer(options: {
     notify();
   };
 
+  /** Takes an ended request out. After an abort its key may already belong to a newer one. */
+  const settled = (request: Request) => {
+    if (requests.get(request.key) === request) {
+      requests.delete(request.key);
+    }
+  };
+
   const startFrame = (sample: number) => {
     if (!config) {
       return;
@@ -699,7 +722,7 @@ export function createStreamBuffer(options: {
         }
       })
       .finally(() => {
-        requests.delete(key);
+        settled(request);
         // An aborted request is not retried here: the seek or scene change that
         // aborted it is the one that plans the next pump.
         if (!disposed && mine === generation && !aborted) {
@@ -741,7 +764,7 @@ export function createStreamBuffer(options: {
           }
         })
         .finally(() => {
-          requests.delete(key);
+          settled(request);
           if (!disposed && mine === generation && !aborted) {
             pump();
           } else {
@@ -785,7 +808,7 @@ export function createStreamBuffer(options: {
           aborted = isAbortError(error);
         })
         .finally(() => {
-          requests.delete(key);
+          settled(request);
           if (!disposed && mine === generation && !aborted) {
             pump();
           } else {
@@ -869,6 +892,24 @@ export function createStreamBuffer(options: {
       notify();
     },
     pump,
+    // No pump here: it is called while a reply is being stored, and that reply pumps next.
+    forget(timeUs) {
+      const sample = config ? config.times.indexOf(timeUs) : -1;
+      // The sample on the playhead goes only when it alone is over the limit. Asking for it again
+      // would drop it again, without end; the draw loop holds what it draws.
+      if (sample === -1 || sample === index) {
+        return;
+      }
+      states.delete(sample);
+      // The count of its sweeps starts again, so a late reply must not add to it. Without a state
+      // it is its first document that did not fit: that reply must not count as loaded either.
+      for (const request of [...requests.values()]) {
+        if (request.sample === sample) {
+          requests.delete(request.key);
+          request.controller.abort();
+        }
+      }
+    },
     cancelOutdated() {
       cancelKeys(wantedTaskKeys());
       notify();

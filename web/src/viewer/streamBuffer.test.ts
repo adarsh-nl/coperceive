@@ -63,7 +63,7 @@ function plan(states: FrameStates, overrides: Partial<Parameters<typeof planBuff
     targetSeconds: 0.3,
     speed: 1,
     memoryLimitBytes: 1024 ** 3,
-    cachedBytes: 0,
+    sampleBytes: () => 0,
     bytesPerFrame: 1_000_000,
     wantsImages: false,
     ...overrides,
@@ -138,6 +138,25 @@ test("the target, the memory cap and the scene end bound the prefetch", () => {
   assert.equal(plan(new Map(), { memoryLimitBytes: 0, bytesPerFrame: 1_000_000 }).lastNeeded, 0);
 });
 
+test("played samples in a full cache leave room for the samples ahead", () => {
+  const MB = 1_000_000;
+  const loaded = (from: number, to: number) =>
+    new Map(Array.from({ length: to - from + 1 }, (_, n) => [from + n, state({ points: 1 })] as const));
+  // Ten samples of 1 MB fill the cache, and the playhead is on the last of them.
+  const full = { index: 9, memoryLimitBytes: 10 * MB, sampleBytes: (sample: number) => (sample <= 9 ? MB : 0) };
+  const ahead = plan(loaded(0, 9), full);
+  assert.equal(ahead.lastNeeded, 12); // the whole 0.3 s target
+  assert.deepEqual(ahead.tasks.map((task) => task.index), [10, 11, 12]);
+  // The limit still holds for what is kept: the playhead's sample and those ahead of it.
+  assert.equal(plan(loaded(0, 9), { ...full, memoryLimitBytes: 3 * MB }).lastNeeded, 11);
+  // Samples left far ahead by a seek back make room as well.
+  const far = { index: 0, memoryLimitBytes: 10 * MB, sampleBytes: (sample: number) => (sample >= 50 ? MB : 0) };
+  assert.equal(plan(loaded(50, 59), far).lastNeeded, 3);
+  // A sample that is larger than the estimate and did not fit is not asked for again and again.
+  const large = { index: 0, memoryLimitBytes: 5 * MB, sampleBytes: (sample: number) => (sample === 1 ? 9 * MB : MB) };
+  assert.equal(plan(loaded(0, 0), large).lastNeeded, 0);
+});
+
 test("in-flight requests are never asked twice", () => {
   const inflight = new Set([taskKey("frame", 2), taskKey("points", 1)]);
   const tasks = plan(new Map(), { targetSeconds: 0.3, inflight }).tasks.map((task) => task.key);
@@ -201,6 +220,17 @@ test("stall and resume use hysteresis, and a fully buffered tail never stalls", 
   assert.equal(fast.stallUs, STALL_BUFFER_US * 4);
   assert.equal(fast.stalled, true);
   assert.equal(RESUME_BUFFER_US, 1_000_000);
+});
+
+test("a buffer that the memory limit cuts short of a playback second still resumes", () => {
+  const ready = (count: number) =>
+    new Map(Array.from({ length: count }, (_, item) => [item + 1, state({ sensors: 0 })] as const));
+  // At 4x a playback second is 40 samples, and the limit holds 33 ahead.
+  const at = { times: HZ10, index: 0, playing: true, wasStalled: true, speed: 4, plannedUs: 3_300_000 };
+  const filling = stallState({ ...at, states: ready(32) });
+  assert.deepEqual([filling.stalled, filling.resumable], [true, false]);
+  const full = stallState({ ...at, states: ready(33) });
+  assert.deepEqual([full.stalled, full.resumable], [false, true]);
 });
 
 test("the buffer bar shows the filled fraction of the target", () => {
@@ -280,7 +310,7 @@ test("the scheduler fills the buffer to the time target and dedupes its requests
     targetSeconds: 0.5,
     speed: 1,
     memoryLimitBytes: 1024 ** 3,
-    cachedBytes: () => 0,
+    sampleBytes: () => 0,
     bytesPerFrame: 1_000_000,
     wantsImages: false,
   });
@@ -300,6 +330,91 @@ test("the scheduler fills the buffer to the time target and dedupes its requests
   for (const [key, count] of calls) {
     assert.equal(count, 1, `${key} asked ${count} times`);
   }
+  buffer.dispose();
+});
+
+/** One small scene whose sweeps are 1 MB each; `limitMB` is the client memory limit. */
+function smallMemory(limitMB: number, speed = 1) {
+  return {
+    sceneId: "a",
+    epoch: 0,
+    times: HZ10,
+    targetSeconds: 1,
+    speed,
+    memoryLimitBytes: limitMB * 1_000_000,
+    sampleBytes: () => 0,
+    bytesPerFrame: 1_000_000,
+    wantsImages: false,
+  };
+}
+
+async function settle(ticks = 60) {
+  for (let tick = 0; tick < ticks; tick += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+test("playback goes on once the memory limit is filled, even below a playback second", async () => {
+  const source = {
+    frame: async (index: number): Promise<FrameInfo> => ({ timeUs: HZ10[index], pointSensors: [sensor(0)], cameras: [] }),
+    points: async () => undefined,
+  };
+  const buffer = createStreamBuffer({ source });
+  // At 4x a playback second is 40 samples; a limit of 21 MB holds the playhead and 20 ahead.
+  buffer.configure({ ...smallMemory(21, 4), sampleBytes: () => 1_000_000 });
+  buffer.setPlaying(true);
+  assert.equal(buffer.progress().stalled, true);
+  await settle();
+  const full = buffer.progress();
+  assert.equal(full.bufferedAheadUs, 2_000_000);
+  assert.deepEqual([full.stalled, full.resumable], [false, true]);
+  buffer.dispose();
+});
+
+test("a sample that alone is over the memory limit is not fetched without end", async () => {
+  let asked = 0;
+  const source = {
+    frame: async (index: number): Promise<FrameInfo> => ({
+      timeUs: HZ10[index],
+      pointSensors: index === 0 ? [sensor(0), sensor(1)] : [],
+      cameras: [],
+    }),
+    // The second sweep does not fit beside the first, so the cache drops the first one.
+    points: async () => {
+      asked += 1;
+      if (asked > 20) {
+        await new Promise(() => undefined); // enough to see that it does not end
+      }
+      if (asked >= 2) {
+        buffer.forget(HZ10[0]);
+      }
+    },
+  };
+  const buffer = createStreamBuffer({ source });
+  buffer.configure(smallMemory(0));
+  await settle();
+  assert.equal(asked, 2);
+  buffer.dispose();
+});
+
+test("a first document that the cache drops at once does not count as loaded", async () => {
+  const asked: number[] = [];
+  const source = {
+    frame: async (index: number): Promise<FrameInfo> => {
+      asked.push(index);
+      await Promise.resolve();
+      if (index === 3 && asked.filter((sample) => sample === 3).length === 1) {
+        buffer.forget(HZ10[3]);
+      }
+      return { timeUs: HZ10[index], pointSensors: [], cameras: [] };
+    },
+    points: async () => undefined,
+  };
+  const buffer = createStreamBuffer({ source });
+  buffer.configure(smallMemory(1000));
+  await settle();
+  assert.equal(asked.filter((sample) => sample === 3).length, 2);
+  assert.equal(buffer.progress().bufferedAheadUs, 1_000_000);
   buffer.dispose();
 });
 
@@ -334,7 +449,7 @@ test("a paused first load asks for the current sample before prefetching ahead",
     targetSeconds: 1,
     speed: 1,
     memoryLimitBytes: 1024 ** 3,
-    cachedBytes: () => 0,
+    sampleBytes: () => 0,
     bytesPerFrame: 1_000_000,
     wantsImages: false,
   });
@@ -376,7 +491,7 @@ test("a cache epoch change rebuilds the loaded set from scratch", async () => {
       targetSeconds: 0.3,
       speed: 1,
       memoryLimitBytes: 1024 ** 3,
-      cachedBytes: () => 0,
+      sampleBytes: () => 0,
       bytesPerFrame: 1_000_000,
       wantsImages: false,
     });
@@ -419,7 +534,7 @@ test("a seek aborts the requests the new position no longer wants", async () => 
     targetSeconds: 5,
     speed: 1,
     memoryLimitBytes: 1024 ** 3,
-    cachedBytes: () => 0,
+    sampleBytes: () => 0,
     bytesPerFrame: 1_000_000,
     wantsImages: false,
   });
@@ -467,7 +582,7 @@ test("a scene change aborts everything and ignores a late reply from the old sce
     targetSeconds: 1,
     speed: 1,
     memoryLimitBytes: 1024 ** 3,
-    cachedBytes: () => 0,
+    sampleBytes: () => 0,
     bytesPerFrame: 1_000_000,
     wantsImages: false,
   };
