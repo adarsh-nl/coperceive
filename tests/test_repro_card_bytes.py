@@ -10,7 +10,10 @@ synthetic. Only names that exist in every version of the exporters are used here
 file also runs against the code before the capsule export was added, where it must pass too.
 
 The coperceive version, the checkout commit and the times a run records are pinned: they
-change with every release, commit or call and are not part of what is pinned.
+change with every release, commit or call and are not part of what is pinned. So are the
+digests of each scene that ``metrics.json`` records, which hold the last digit of every point.
+That record is newer than the capsule export: the local card and the bundle hold a
+``metrics.json`` each, so their sums are of the version that added it.
 """
 
 from __future__ import annotations
@@ -20,10 +23,12 @@ import hashlib
 import json
 import socket
 import zipfile
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
 import coperceive._version
+import coperceive.scene_fingerprint
 import pytest
 from coperceive.bundle import BundleExportRequest, export_bundle
 from coperceive.bundle import export as bundle_exporter
@@ -41,11 +46,15 @@ from tests.test_repro_card import PLAN_ID, TOKEN, _profile_tree, _remote_run
 #: The sha256 of the card's text, with the coperceive version and checkout commit pinned.
 V1_PROFILE_CARD_SHA256 = "0fa160d0a617423d3ed848bb2033ebd2dd4b77e72806f865a06a064354bb4637"
 #: The sha256 of the local card's text (a fake-plugin model run whose options hold no path).
-V1_LOCAL_CARD_SHA256 = "8bf685de1e571c50f0435cb3fa9365919fcdb7cf107634c202012550afaee6ad"
+V1_LOCAL_CARD_SHA256 = "ddcb01b41625fc7c3310defc7d8857662ddcad601ad9c91101b4f8e4340869b7"
 #: The sha256 of the bundle's ``repro/card.json``, and of its listing (see ``_listing``).
-BUNDLE_CARD_SHA256 = "65fe6b66f1c5dbe0d2fbc765eefcb683cacfad19985e859bf60829a4d4362492"
-BUNDLE_LISTING_SHA256 = "618f74e3588a4097ec86e485be115130a2726383e1ef4694d6c564691fc0ad8d"
+BUNDLE_CARD_SHA256 = "0a575fd1d5d66ea3c7f5d3a69897cc6a89a16a8f675159e0829c24ee6a8f4d04"
+BUNDLE_LISTING_SHA256 = "7c3efae8a8605c2a3b4669455484c50914a200f7a202ea9e7fe0b1fecd5506e8"
 WRITTEN = "2026-11-02T12:00:00Z"
+
+
+def _no_digest(parts: Iterable[bytes]) -> str:
+    return "0" * 64
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +73,7 @@ def fixed_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(exporter, "coperceive_version", lambda: "0.0.0")
     monkeypatch.setattr(exporter, "_repo_commit", lambda: None)
     monkeypatch.setattr(bundle_exporter, "__version__", "0.0.0")
+    monkeypatch.setattr(coperceive.scene_fingerprint, "_sha256", _no_digest)
 
 
 def _text(card: dict[str, object]) -> str:
