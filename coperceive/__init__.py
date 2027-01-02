@@ -1,84 +1,156 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cooperative multi-agent perception data library."""
 
-from typing import TYPE_CHECKING, Any
-
-from coperceive.assoc import (
-    Association,
-    AssociationKind,
-    CoAnnotation,
-    agent_annotations,
-    associate,
-    co_annotations,
-    exclusive_annotations,
-    shared_track_annotations,
-)
-from coperceive.errors import (
-    CoperceiveError,
-    ExtrapolationError,
-    GapError,
-    SchemaVersionError,
-    TimeQueryError,
-    ToleranceError,
-)
-from coperceive.model import (
-    SCHEMA_VERSION,
-    Agent,
-    AgentType,
-    Annotation,
-    BoxFrame,
-    Clock,
-    ImageRef,
-    Modality,
-    PointCloud,
-    Scene,
-    Sensor,
-    SharedObject,
-)
-from coperceive.project import ProjectedBox, ProjectedPoint, ProjectionStatus, project_box
-from coperceive.query import AgentTimeHit, TimeHit, TimeMode, query_agents, query_time
-from coperceive.sample import AgentSample, CooperativeSample
-from coperceive.se3 import SE3
-from coperceive.transform import (
-    Frame,
-    T_dst_from_src,
-    body_frame,
-    lookup_pose,
-    sensor_frame,
-    transform,
-    world_frame,
-)
-
+# typing itself is not imported: see __getattr__ below.
+TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from types import ModuleType
+    from typing import Any
+
+    from coperceive.assoc import (
+        Association,
+        AssociationKind,
+        CoAnnotation,
+        agent_annotations,
+        associate,
+        co_annotations,
+        exclusive_annotations,
+        shared_track_annotations,
+    )
+    from coperceive.errors import (
+        CoperceiveError,
+        ExtrapolationError,
+        GapError,
+        SchemaVersionError,
+        TimeQueryError,
+        ToleranceError,
+    )
+    from coperceive.model import (
+        SCHEMA_VERSION,
+        Agent,
+        AgentType,
+        Annotation,
+        BoxFrame,
+        Clock,
+        ImageRef,
+        Modality,
+        PointCloud,
+        Scene,
+        Sensor,
+        SharedObject,
+    )
+    from coperceive.project import ProjectedBox, ProjectedPoint, ProjectionStatus, project_box
+    from coperceive.query import AgentTimeHit, TimeHit, TimeMode, query_agents, query_time
+    from coperceive.sample import AgentSample, CooperativeSample
+    from coperceive.se3 import SE3
     from coperceive.store import read_scene, write_scene
+    from coperceive.transform import (
+        Frame,
+        T_dst_from_src,
+        body_frame,
+        lookup_pose,
+        sensor_frame,
+        transform,
+        world_frame,
+    )
 
     __version__: str
+else:
+    ModuleType = type(__import__("sys"))
+
+# What each module gives this package, loaded on first use.
+_EXPORTS = {
+    "diagnostics": (),  # no name of its own; ``import coperceive`` alone makes it reachable
+    "assoc": (
+        "Association",
+        "AssociationKind",
+        "CoAnnotation",
+        "agent_annotations",
+        "associate",
+        "co_annotations",
+        "exclusive_annotations",
+        "shared_track_annotations",
+    ),
+    "errors": (
+        "CoperceiveError",
+        "ExtrapolationError",
+        "GapError",
+        "SchemaVersionError",
+        "TimeQueryError",
+        "ToleranceError",
+    ),
+    "model": (
+        "SCHEMA_VERSION",
+        "Agent",
+        "AgentType",
+        "Annotation",
+        "BoxFrame",
+        "Clock",
+        "ImageRef",
+        "Modality",
+        "PointCloud",
+        "Scene",
+        "Sensor",
+        "SharedObject",
+    ),
+    "project": ("ProjectedBox", "ProjectedPoint", "ProjectionStatus", "project_box"),
+    "query": ("AgentTimeHit", "TimeHit", "TimeMode", "query_agents", "query_time"),
+    "sample": ("AgentSample", "CooperativeSample"),
+    "se3": ("SE3",),
+    "transform": (
+        "Frame",
+        "T_dst_from_src",
+        "body_frame",
+        "lookup_pose",
+        "sensor_frame",
+        "transform",
+        "world_frame",
+    ),
+    "store": ("read_scene", "write_scene"),
+}
 
 
-def __getattr__(name: str) -> Any:
-    """``read_scene``, ``write_scene`` and ``__version__``, loaded on first use (PEP 562).
+class _Package(ModuleType):
+    """``coperceive.transform`` is the function. Importing the module of that name would put
+    the module in its place, so the function is stored instead."""
 
-    ``coperceive.store`` imports pyarrow, and the version reads package metadata. The
-    cluster commands the desktop app runs over SSH (``remote scan``, ``dataset index``,
-    ``capabilities``) need neither, and on a busy login node with the environment on a
-    network file system those imports cost most of a 45-55 s ``dataset index`` (measured
-    2026-12-04 with v0.1.2: about 4 s of the run was the index itself).
-    ``tests/test_lazy_imports.py`` keeps those commands free of pyarrow.
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "transform" and isinstance(value, ModuleType):
+            value = value.transform
+        super().__setattr__(name, value)
+
+
+__import__("sys").modules[__name__].__class__ = _Package
+
+
+def __getattr__(name: str) -> "Any":
+    """The public names and ``__version__``, loaded on first use (PEP 562).
+
+    Every command starts by importing this package. On a busy login node with the
+    environment on a network file system, each module file took 0.1 to 0.2 s to open
+    (measured 2027-01-01: 20 to 50 s for ``coperceive --version``, nearly all of it waiting
+    for files), so this file imports nothing by itself. ``tests/test_lazy_imports.py`` keeps
+    the large families of modules out of the commands the desktop app runs over SSH.
     """
-    if name in ("read_scene", "write_scene"):
-        from coperceive import store
+    from importlib import import_module
 
-        value: Any = getattr(store, name)
-    elif name == "__version__":
+    module = next((module for module, names in _EXPORTS.items() if name in names), None)
+    if name == "__version__":
         # The installed distribution's version (pyproject.toml's, through package
         # metadata); see coperceive/_version.py for an uninstalled checkout.
-        from coperceive._version import version
-
-        value = version()
+        value = import_module("coperceive._version").version()
+    elif module is not None:  # before the modules: ``transform`` names both, and is the function
+        value = getattr(import_module(f"coperceive.{module}"), name)
+    elif name in _EXPORTS:  # ``import coperceive`` alone has always been enough for these
+        value = import_module(f"coperceive.{name}")
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value
     return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})
 
 
 __all__ = [

@@ -20,7 +20,6 @@ import json
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
@@ -109,27 +108,37 @@ class ScanResult(TypedDict):
     skipped: list[SkippedInfo]
 
 
-@dataclass
+# Plain classes: ``dataclasses`` loads a dozen modules (``inspect``, ``ast``, ``dis``), each a
+# wait on a login node whose environment is on a network file system.
 class _Limits:
-    depth: int
-    timeout_s: float
-    max_entries: int
-    max_total: int
+    def __init__(self, *, depth: int, timeout_s: float, max_entries: int, max_total: int) -> None:
+        self.depth = depth
+        self.timeout_s = timeout_s
+        self.max_entries = max_entries
+        self.max_total = max_total
 
 
-@dataclass
 class _State:
-    limits: _Limits
-    root: Path
-    deadline: float
-    clock: Callable[[], float]
-    folders: list[FolderInfo] = field(default_factory=list[FolderInfo])
-    scenes: list[SceneInfo] = field(default_factory=list[SceneInfo])
-    skipped: list[SkippedInfo] = field(default_factory=list[SkippedInfo])
-    visited: set[str] = field(default_factory=set[str])
-    processed: int = 0
-    truncated: bool = False
-    truncated_reason: str | None = None
+    def __init__(
+        self,
+        *,
+        limits: _Limits,
+        root: Path,
+        deadline: float,
+        clock: Callable[[], float],
+        visited: set[str],
+    ) -> None:
+        self.limits = limits
+        self.root = root
+        self.deadline = deadline
+        self.clock = clock
+        self.folders: list[FolderInfo] = []
+        self.scenes: list[SceneInfo] = []
+        self.skipped: list[SkippedInfo] = []
+        self.visited = visited
+        self.processed = 0
+        self.truncated = False
+        self.truncated_reason: str | None = None
 
     def check(self) -> bool:
         """False when the wall-clock budget is spent; marks ``truncated``."""

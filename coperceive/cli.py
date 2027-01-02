@@ -8,13 +8,9 @@ import json
 import os
 import stat
 import sys
-import warnings
-import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-
-from coperceive.model import SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from coperceive.bundle import BundleExportRequest
@@ -928,6 +924,8 @@ def _bundle_export(args: argparse.Namespace) -> None:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
     print(f"wrote {path}")
+    import zipfile
+
     with zipfile.ZipFile(path) as archive:
         _print_omitted_links(json.loads(archive.read("bundle.json")))
 
@@ -1632,6 +1630,8 @@ def _dataset_download(args: argparse.Namespace) -> None:
 
 
 def _schema(_args: argparse.Namespace) -> None:
+    from coperceive.model import SCHEMA_VERSION
+
     print(SCHEMA_VERSION)
 
 
@@ -1702,15 +1702,10 @@ def _install_facts(location: Path) -> dict[str, object]:
     installed (a checkout on PYTHONPATH); an install without the file has
     ``editable`` False. ``git`` is :func:`_git_head` of ``location``.
     """
-    from importlib import metadata
-
     editable: bool | None = None
     direct_url: str | None = None
-    try:
-        text = metadata.distribution("coperceive").read_text("direct_url.json")
-    except metadata.PackageNotFoundError:
-        text = None
-    else:
+    installed, text = _direct_url_text()
+    if installed:
         editable = False
         if text:
             try:
@@ -1729,6 +1724,24 @@ def _install_facts(location: Path) -> dict[str, object]:
         "git": _git_head(location),
         "direct_url": direct_url,
     }
+
+
+def _direct_url_text() -> tuple[bool, str | None]:
+    """Whether a ``coperceive`` distribution is installed, and its ``direct_url.json``."""
+    from coperceive._version import dist_info
+
+    folder = dist_info()
+    if folder is not None:
+        try:
+            return True, (Path(folder) / "direct_url.json").read_text(encoding="utf-8")
+        except (FileNotFoundError, IsADirectoryError, PermissionError):  # as importlib.metadata
+            return True, None
+    from importlib import metadata  # loaded here: it costs seconds on a network file system
+
+    try:
+        return True, metadata.distribution("coperceive").read_text("direct_url.json")
+    except metadata.PackageNotFoundError:
+        return False, None
 
 
 def _git_head(location: Path) -> dict[str, str | None] | None:
@@ -1868,6 +1881,8 @@ def _resolve_token(args: argparse.Namespace) -> str | None:
     elif "COPERCEIVE_TOKEN" in os.environ and os.environ["COPERCEIVE_TOKEN"].strip():
         token = os.environ["COPERCEIVE_TOKEN"].strip()
     elif getattr(args, "token", None):
+        import warnings
+
         warnings.warn(
             "Passing --token on argv is deprecated for security (visible in ps on shared nodes); "
             "use COPERCEIVE_TOKEN or --token-file instead.",

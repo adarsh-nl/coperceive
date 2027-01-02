@@ -38,6 +38,7 @@ def test_an_uninstalled_checkout_reads_its_pyproject(
     def missing(_name: str) -> str:
         raise metadata.PackageNotFoundError("coperceive")
 
+    monkeypatch.setattr(_version, "dist_info", lambda: None)
     monkeypatch.setattr(metadata, "version", missing)
     # This checkout's pyproject.toml, the file a release bumps.
     root = Path(_version.__file__).resolve().parent.parent
@@ -50,6 +51,43 @@ def test_an_uninstalled_checkout_reads_its_pyproject(
     )
     assert _version._from_pyproject(tmp_path) is None  # pyright: ignore[reportPrivateUsage]
     assert _version._from_pyproject(tmp_path / "none") is None  # pyright: ignore[reportPrivateUsage]
+
+
+def _install(folder: Path, name: str, version: str, direct_url: str | None = None) -> None:
+    info = folder / name
+    info.mkdir(parents=True)
+    header = f"Metadata-Version: 2.4\nName: coperceive\nVersion: {version}\n"
+    (info / "METADATA").write_text(f"{header}\nVersion: 7.7.7 é\n", encoding="utf-8")
+    if direct_url is not None:
+        (info / "direct_url.json").write_text(direct_url, encoding="utf-8")
+
+
+def test_the_version_is_read_from_the_folder_importlib_metadata_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first installed copy on the path, past missing folders and the plugins' own ones."""
+    url = '{"url": "file:///data/coperceive", "dir_info": {"editable": true}}'
+    _install(tmp_path / "first", "coperceive_griffin_model-9.0.dist-info", "9.0")
+    _install(tmp_path / "second", "coperceive-1.2.3rc1.dist-info", "1.2.3rc1", url)
+    _install(tmp_path / "third", "coperceive-4.0.dist-info", "4.0")
+    path = [str(tmp_path / name) for name in ("none", "first", "second", "third")]
+    monkeypatch.setattr(sys, "path", [*path, *sys.path])
+    assert _version.dist_info() == str(tmp_path / "second" / "coperceive-1.2.3rc1.dist-info")
+    assert _version.version() == metadata.version("coperceive") == "1.2.3rc1"
+    assert cli._install_facts(tmp_path)["editable"] is True
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "third"), *sys.path])
+    assert cli._install_facts(tmp_path)["editable"] is False
+
+
+@pytest.mark.parametrize("other", ["coperceive-1.0.dist-info", "coperceive.egg-info"])
+def test_an_unclear_install_is_left_to_importlib_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    _install(tmp_path, other, "1.0")
+    _install(tmp_path, "coperceive-2.0.dist-info", "2.0")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    assert _version.dist_info() is None
+    assert _version.version() == metadata.version("coperceive")
 
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -133,6 +171,7 @@ def test_install_facts_read_pep_610_direct_url(
     def distribution(_name: str) -> _Distribution:
         return _Distribution(direct_url)
 
+    monkeypatch.setattr(_version, "dist_info", lambda: None)
     monkeypatch.setattr(metadata, "distribution", distribution)
     _git_dir(tmp_path, _SHA)
     facts = cli._install_facts(tmp_path)
@@ -153,6 +192,7 @@ def test_install_facts_without_a_distribution_are_unknown(
     def missing(_name: str) -> object:
         raise metadata.PackageNotFoundError("coperceive")
 
+    monkeypatch.setattr(_version, "dist_info", lambda: None)
     monkeypatch.setattr(metadata, "distribution", missing)
     assert cli._install_facts(tmp_path) == {
         "location": str(tmp_path),
@@ -198,6 +238,7 @@ def _capabilities_printed(monkeypatch: pytest.MonkeyPatch, location: str) -> str
     def missing(_name: str) -> object:
         raise metadata.PackageNotFoundError("coperceive")
 
+    monkeypatch.setattr(_version, "dist_info", lambda: None)
     monkeypatch.setattr(metadata, "distribution", missing)
     monkeypatch.setattr(cli, "_package_location", lambda: Path(location))
     out = io.StringIO()

@@ -7,14 +7,6 @@ import argparse
 import json
 import sys
 
-from coperceive.remote.manager import (
-    get_session_token,
-    get_status,
-    list_sessions,
-    record_heartbeat,
-    start_session,
-    stop_session,
-)
 from coperceive.remote.scan import (
     DEFAULT_DEPTH,
     DEFAULT_MAX_ENTRIES,
@@ -205,6 +197,8 @@ def add_parser(
 
 
 def _remote_start(args: argparse.Namespace) -> None:
+    from coperceive.remote.manager import start_session
+
     result = start_session(
         data_root=args.root,
         partition=args.partition,
@@ -224,6 +218,8 @@ def _remote_start(args: argparse.Namespace) -> None:
 
 
 def _remote_status(args: argparse.Namespace) -> None:
+    from coperceive.remote.manager import get_status
+
     uuid_val = args.uuid or args.opt_uuid
     result = get_status(
         session_uuid=uuid_val,
@@ -236,6 +232,8 @@ def _remote_status(args: argparse.Namespace) -> None:
 
 
 def _remote_stop(args: argparse.Namespace) -> None:
+    from coperceive.remote.manager import stop_session
+
     uuid_val = args.uuid or args.opt_uuid
     result = stop_session(
         session_uuid=uuid_val,
@@ -247,6 +245,8 @@ def _remote_stop(args: argparse.Namespace) -> None:
 
 
 def _remote_token(args: argparse.Namespace) -> None:
+    from coperceive.remote.manager import get_session_token
+
     result = get_session_token(session_uuid=args.uuid)
     print(json.dumps(result, indent=2))
     if result.get("status") == "error":
@@ -254,6 +254,8 @@ def _remote_token(args: argparse.Namespace) -> None:
 
 
 def _remote_list(args: argparse.Namespace) -> None:
+    from coperceive.remote.manager import list_sessions
+
     result = list_sessions()
     print(json.dumps(result, indent=2))
 
@@ -263,6 +265,8 @@ def _remote_heartbeat(args: argparse.Namespace) -> None:
     if not uuid_val:
         print(json.dumps({"status": "error", "error": "session uuid is required"}))
         sys.exit(1)
+    from coperceive.remote.manager import record_heartbeat
+
     result = record_heartbeat(uuid_val)
     print(json.dumps(result, indent=2))
     if result.get("status") == "error":
@@ -270,9 +274,11 @@ def _remote_heartbeat(args: argparse.Namespace) -> None:
 
 
 def _remote_scan(args: argparse.Namespace) -> None:
-    from coperceive.progress_json import ProgressStream
+    stream = None
+    if args.progress_json:
+        from coperceive.progress_json import ProgressStream
 
-    stream = ProgressStream() if args.progress_json else None
+        stream = ProgressStream()
     if stream is not None:
         stream.started()
     try:
