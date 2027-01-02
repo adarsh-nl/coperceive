@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFrameCache, framePath, isAbortError } from "./cache.ts";
 import type { FrameDocument } from "./types.ts";
+import { createStreamBuffer, type StreamBuffer } from "./streamBuffer.ts";
 import { PoseLog, chaseTarget } from "./viewGoals.ts";
 
 /**
@@ -407,4 +408,67 @@ test("the frame path quotes the scene and the patch id", () => {
     "/api/scenes/a%2Fb/patches/p%201/frame?time_us=5",
   );
   assert.equal(framePath("c", 5, { sceneId: "a/b", patchId: "p", revision: "3" }), "/api/scenes/c/frame?time_us=5");
+});
+
+test("playback stays buffered when the scene is larger than the cache, also when played again", async () => {
+  const times = Array.from({ length: 60 }, (_, index) => index * 100_000);
+  const sweepBytes = 10_000;
+  const limit = 12 * sweepBytes; // about 11 samples with their documents; the target is 5 ahead
+  const asked = new Map<string, number>();
+  scope.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.set(url.href, (asked.get(url.href) ?? 0) + 1);
+    const time = Number(url.searchParams.get("time_us"));
+    return url.pathname.endsWith("/frame")
+      ? new Response(JSON.stringify(frameDocument("a", time)))
+      : new Response(new ArrayBuffer(sweepBytes));
+  }) as typeof fetch;
+  let stream: StreamBuffer | null = null;
+  const cache = createFrameCache(limit, undefined, (timeUs) => stream?.forget(timeUs));
+  stream = createStreamBuffer({
+    source: {
+      frame: async (index, options) => {
+        const body = await cache.loadFrame("a", times[index], "", options);
+        const pointSensors = body.point_sensors.map((item) => ({
+          agentId: item.agent_id,
+          sensorId: item.sensor_id,
+          count: item.count,
+        }));
+        return { timeUs: body.time_us, pointSensors, cameras: [] };
+      },
+      points: (index, sensor, options) =>
+        cache.loadPoints("a", times[index], sensor.agentId, sensor.sensorId, "", options),
+    },
+    maxConcurrent: 6,
+  });
+  stream.configure({
+    sceneId: "a",
+    epoch: 0,
+    times,
+    targetSeconds: 0.5,
+    speed: 1,
+    memoryLimitBytes: limit,
+    sampleBytes: (timeUs) => cache.sampleBytes(timeUs),
+    bytesPerFrame: cache.estimateFrameBytes(),
+    wantsImages: false,
+  });
+  stream.setPlaying(true);
+  for (const round of ["first", "again"]) {
+    for (let index = 0; index < times.length; index += 1) {
+      stream.setIndex(index);
+      cache.setPlayhead(times[index]);
+      for (let tick = 0; tick < 20; tick += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.ok(cache.bytes() <= limit, `${round} ${index}: ${cache.bytes()} bytes over the limit`);
+      }
+      const ahead = Math.min(500_000, times[times.length - 1] - times[index]);
+      const progress = stream.progress();
+      assert.ok(progress.bufferedAheadUs >= ahead, `${round} ${index}: ${progress.bufferedAheadUs} us ahead`);
+      assert.equal(progress.stalled, false);
+    }
+  }
+  // Each round asks once for each request: nothing is fetched, dropped and fetched again.
+  assert.equal(asked.size, 2 * times.length);
+  assert.ok(Math.max(...asked.values()) <= 2, JSON.stringify([...asked.values()]));
+  stream.dispose();
 });

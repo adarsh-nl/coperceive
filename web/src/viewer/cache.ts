@@ -112,6 +112,8 @@ export type FrameCache = {
   stats: FrameCacheStats;
   /** Bytes cached now (same as `stats.total_bytes`). */
   bytes: () => number;
+  /** The most this cache has held of the sample at a time, also after it was evicted. */
+  sampleBytes: (timeUs: number) => number;
 };
 
 type FrameEntry = {
@@ -177,14 +179,19 @@ export function emptyCacheStats(): FrameCacheStats {
 /**
  * `onFrame` sees every frame document this cache fetches, prefetches included
  * (the viewer keeps each agent's poses from it for chase; see viewGoals.ts).
+ * `onEvict` hears the time of each sample that loses an entry to a cap.
  */
 export function createFrameCache(
   limitBytes = DEFAULT_CACHE_MEMORY_LIMIT_BYTES,
   onFrame?: (frame: FrameDocument) => void,
+  onEvict?: (timeUs: number) => void,
 ): FrameCache {
   const frames = new Map<string, FrameEntry>();
   const points = new Map<string, PointEntry>();
   const inflight = new Map<string, Inflight>();
+  // Per sample time: the bytes held now, and the most ever held at once.
+  const held = new Map<number, number>();
+  const largest = new Map<number, number>();
   let frameBytes = 0;
   let pointBytes = 0;
   let limit = limitBytes;
@@ -198,6 +205,34 @@ export function createFrameCache(
     stats.frame_bytes = frameBytes;
     stats.point_bytes = pointBytes;
     stats.total_bytes = frameBytes + pointBytes;
+  };
+
+  const hold = (timeUs: number, bytes: number) => {
+    const now = (held.get(timeUs) ?? 0) + bytes;
+    held.set(timeUs, now);
+    largest.set(timeUs, Math.max(largest.get(timeUs) ?? 0, now));
+  };
+
+  const dropFrame = (key: string) => {
+    const entry = frames.get(key);
+    if (entry) {
+      frames.delete(key);
+      frameBytes -= entry.bytes;
+      hold(entry.timeUs, -entry.bytes);
+      stats.evicted += 1;
+      onEvict?.(entry.timeUs);
+    }
+  };
+
+  const dropPoints = (key: string) => {
+    const entry = points.get(key);
+    if (entry) {
+      points.delete(key);
+      pointBytes -= entry.bytes;
+      hold(entry.timeUs, -entry.bytes);
+      stats.evicted += 1;
+      onEvict?.(entry.timeUs);
+    }
   };
 
   const entriesOf = (): CacheEntry[] => {
@@ -216,26 +251,14 @@ export function createFrameCache(
    * on every insert and when the limit shrinks settings-side.
    */
   const enforceLimit = () => {
-    let total = frameBytes + pointBytes;
-    if (total <= limit) {
+    if (frameBytes + pointBytes <= limit) {
       return;
     }
-    const doomed = chooseEvictions(entriesOf(), limit, playheadUs);
-    for (const key of doomed) {
-      const frame = frames.get(key);
-      if (frame) {
-        frames.delete(key);
-        frameBytes -= frame.bytes;
-        stats.evicted += 1;
-        total -= frame.bytes;
-        continue;
-      }
-      const point = points.get(key);
-      if (point) {
-        points.delete(key);
-        pointBytes -= point.bytes;
-        stats.evicted += 1;
-        total -= point.bytes;
+    for (const key of chooseEvictions(entriesOf(), limit, playheadUs)) {
+      if (frames.has(key)) {
+        dropFrame(key);
+      } else {
+        dropPoints(key);
       }
     }
     refreshBytes();
@@ -248,16 +271,14 @@ export function createFrameCache(
     const entry: FrameEntry = { body, timeUs, bytes: documentBytes(body) };
     frames.set(key, entry);
     frameBytes += entry.bytes;
+    hold(timeUs, entry.bytes);
     stats.loaded_bytes += entry.bytes;
     while (frames.size > MAX_FRAME_ENTRIES) {
       const oldest = frames.keys().next().value;
       if (oldest === undefined) {
         break;
       }
-      const dropped = frames.get(oldest);
-      frames.delete(oldest);
-      frameBytes -= dropped?.bytes ?? 0;
-      stats.evicted += 1;
+      dropFrame(oldest);
     }
     refreshBytes();
     enforceLimit();
@@ -270,16 +291,14 @@ export function createFrameCache(
     const entry: PointEntry = { buffer, timeUs, bytes: buffer.byteLength };
     points.set(key, entry);
     pointBytes += entry.bytes;
+    hold(timeUs, entry.bytes);
     stats.loaded_bytes += entry.bytes;
     while (points.size > MAX_POINT_ENTRIES) {
       const oldest = points.keys().next().value;
       if (oldest === undefined) {
         break;
       }
-      const dropped = points.get(oldest);
-      points.delete(oldest);
-      pointBytes -= dropped?.bytes ?? 0;
-      stats.evicted += 1;
+      dropPoints(oldest);
     }
     refreshBytes();
     enforceLimit();
@@ -482,6 +501,7 @@ export function createFrameCache(
   return {
     stats,
     bytes: () => frameBytes + pointBytes,
+    sampleBytes: (timeUs) => largest.get(timeUs) ?? 0,
     loadFrame,
     loadPoints,
     putFrame(frame) {
@@ -496,6 +516,8 @@ export function createFrameCache(
       inflight.clear();
       frames.clear();
       points.clear();
+      held.clear();
+      largest.clear();
       frameBytes = 0;
       pointBytes = 0;
       refreshBytes();
@@ -511,6 +533,9 @@ export function createFrameCache(
         if (entry.kind === "frame") {
           entry.attempt?.abort();
         }
+      }
+      for (const entry of frames.values()) {
+        hold(entry.timeUs, -entry.bytes);
       }
       frames.clear();
       frameBytes = 0;
