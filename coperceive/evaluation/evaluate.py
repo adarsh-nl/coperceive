@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+import os
+import shutil
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -1138,6 +1141,7 @@ def evaluate_run(
     preset: Mapping[str, str] | None = None,
     record_preset: bool = False,
     fingerprint: Fingerprint = scene_fingerprint,
+    before_install: Callable[[RunReport], bool] | None = None,
 ) -> RunReport:
     """Evaluate every scene of ``run_id`` that has ``boxes.parquet`` and write its files.
 
@@ -1146,6 +1150,10 @@ def evaluate_run(
     directory, a scene that fails to load, and a validation or evaluation
     failure go into ``errors`` as ``"<scene_id>: <message>"`` and the run goes
     on. Nothing is written for a scene that failed.
+
+    The files of every scene are put in place together, after the last scene, so a run that
+    is stopped before that keeps the files of an earlier scoring. ``before_install`` is
+    called with the report just before; when it returns ``False`` nothing is put in place.
 
     ``scene_preparation`` of every ``metrics.json`` holds the fingerprint of the scene it was
     scored on and the one the boxes record. Boxes of another preparation of the scene are an
@@ -1178,55 +1186,69 @@ def evaluate_run(
         for scene_id in selected
         if not (scene_output_dir(predictions_root, run_id, scene_id) / BOXES_FILE).is_file()
     ]
-    for scene_id in selected:
-        try:
-            check_scene_id(scene_id)
-            scene_dir = directories.get(scene_id)
-            if scene_dir is None:
-                raise EvaluationError(f"no scene directory under {scenes_root}")
-            output_dir = scene_output_dir(predictions_root, run_id, scene_id)
-            if not (output_dir / BOXES_FILE).is_file():
-                skipped.append(scene_id)
-                continue
-            scene = read_scene(scene_dir)
-            scored_on = fingerprint(scene_dir)
-            boxes_from = read_recorded_scene(predictions_root, run_id, scene_id)
-            preparation = _check_preparation(scenes_root, scored_on, boxes_from)
-            boxes = read_boxes(predictions_root, run_id, scene_id)
-            validate_boxes(scene, meta, boxes)
-            recorded = read_outputs(predictions_root, run_id, scene_id)
-            validate_outputs(scene, meta, recorded or ())
-            result = evaluate_scene(
-                scene,
-                meta,
-                boxes,
-                config,
-                created_utc=created_utc,
-                outputs=outputs,
-                recorded=recorded,
-            )
-            result.metrics["run_status"] = "partial" if partial else "complete"
-            result.metrics["scene_preparation"] = {
-                "scored_on": scored_on,
-                "boxes_from": boxes_from,
-            }
-            if record_preset or preset is not None:
-                result.metrics["preset"] = None if preset is None else dict(preset)
-            if partial:
-                result.metrics["missing_scenes"] = list(missing)
-            write_scene_evaluation(output_dir, result)
-            from coperceive.evaluation.outcomes import write_scene_outcomes
+    from coperceive.evaluation.outcomes import OUTCOMES_FILE, write_scene_outcomes
 
-            write_scene_outcomes(output_dir, scene, result.matches, meta.run_id)
-        except (CoperceiveError, ValueError, OSError) as error:
-            errors.append(f"{scene_id}: {error}")
-            continue
-        evaluated.append(scene_id)
-        noted = (*result.warnings, *(() if preparation is None else (preparation,)))
-        warnings.extend(f"{scene_id}: {warning}" for warning in noted)
-    return RunReport(
-        evaluated=tuple(evaluated),
-        skipped=tuple(skipped),
-        errors=tuple(errors),
-        warnings=tuple(warnings),
-    )
+    # Each scene's files wait in a folder beside the ones of an earlier scoring.
+    staged: dict[str, Path] = {}
+    try:
+        for scene_id in selected:
+            try:
+                check_scene_id(scene_id)
+                scene_dir = directories.get(scene_id)
+                if scene_dir is None:
+                    raise EvaluationError(f"no scene directory under {scenes_root}")
+                output_dir = scene_output_dir(predictions_root, run_id, scene_id)
+                if not (output_dir / BOXES_FILE).is_file():
+                    skipped.append(scene_id)
+                    continue
+                for left in output_dir.glob(".scoring-*"):  # by a scoring that was killed
+                    shutil.rmtree(left, ignore_errors=True)
+                scene = read_scene(scene_dir)
+                scored_on = fingerprint(scene_dir)
+                boxes_from = read_recorded_scene(predictions_root, run_id, scene_id)
+                preparation = _check_preparation(scenes_root, scored_on, boxes_from)
+                boxes = read_boxes(predictions_root, run_id, scene_id)
+                validate_boxes(scene, meta, boxes)
+                recorded = read_outputs(predictions_root, run_id, scene_id)
+                validate_outputs(scene, meta, recorded or ())
+                result = evaluate_scene(
+                    scene,
+                    meta,
+                    boxes,
+                    config,
+                    created_utc=created_utc,
+                    outputs=outputs,
+                    recorded=recorded,
+                )
+                result.metrics["run_status"] = "partial" if partial else "complete"
+                result.metrics["scene_preparation"] = {
+                    "scored_on": scored_on,
+                    "boxes_from": boxes_from,
+                }
+                if record_preset or preset is not None:
+                    result.metrics["preset"] = None if preset is None else dict(preset)
+                if partial:
+                    result.metrics["missing_scenes"] = list(missing)
+                staged[scene_id] = Path(tempfile.mkdtemp(prefix=".scoring-", dir=output_dir))
+                write_scene_evaluation(staged[scene_id], result)
+                write_scene_outcomes(staged[scene_id], scene, result.matches, meta.run_id)
+            except (CoperceiveError, ValueError, OSError) as error:
+                errors.append(f"{scene_id}: {error}")
+                continue
+            evaluated.append(scene_id)
+            noted = (*result.warnings, *(() if preparation is None else (preparation,)))
+            warnings.extend(f"{scene_id}: {warning}" for warning in noted)
+        report = RunReport(
+            evaluated=tuple(evaluated),
+            skipped=tuple(skipped),
+            errors=tuple(errors),
+            warnings=tuple(warnings),
+        )
+        if before_install is None or before_install(report):
+            for scene_id in evaluated:
+                for name in (OUTCOMES_FILE, MATCHES_FILE, METRICS_FILE):
+                    os.replace(staged[scene_id] / name, staged[scene_id].parent / name)
+        return report
+    finally:
+        for folder in staged.values():
+            shutil.rmtree(folder, ignore_errors=True)

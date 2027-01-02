@@ -16,6 +16,7 @@ import {
   emptyEnvironmentOverride,
   environmentKindLabel,
   environmentSummary,
+  failureHeadline,
   failureNextAction,
   formatArgv,
   historyCanRerun,
@@ -515,6 +516,18 @@ test("a failed run has one concrete next action", () => {
   assert.ok(action.includes("submit a new run"));
 });
 
+test("a model run that stopped early says that its finished scenes are kept and how to go on", () => {
+  assert.match(failureHeadline(4, true), /stopped before every scene was done/);
+  const action = failureNextAction(4, true);
+  assert.match(action, /finished scenes are kept/);
+  assert.match(action, /"Re-run with same plan"/);
+  // Any other exit, and a custom pipeline that happens to exit 4, is a failed run as before.
+  for (const [exitCode, builtin] of [[3, true], [1, true], [null, true], [4, false]] as const) {
+    assert.equal(failureHeadline(exitCode, builtin), "Run failed.");
+    assert.equal(failureNextAction(exitCode, builtin), failureNextAction());
+  }
+});
+
 test("history rows show state, timing and whether re-run is possible", () => {
   const entry = {
     job_id: "424242",
@@ -688,8 +701,49 @@ test("a scored job's result: exit 5 is the model finished and scoring failed, ne
     assert.equal(summary?.failed, false, state);
     assert.match(summary?.headline ?? "", /^Not scored: the model did not finish/);
   }
+  // A job that was stopped may have left the scores of an earlier one, or have scored its own
+  // finished scenes after --run-timeout: nothing is said that holds for one of the two only.
+  for (const [state, exitCode] of [["failed", 4], ["timeout", null], ["cancelled", null]] as const) {
+    const halted = scoringSummary({ evaluate: true, state, exitCode, record: record() });
+    assert.equal(halted?.headline, "The run stopped early. It has scores, perhaps from an earlier job.", state);
+    assert.match(halted?.detail[0] ?? "", /^Scored at 2026-11-23T12:00:00Z\. A job that was asked to stop is not scored/);
+    assert.ok(halted?.detail.includes("2 scenes scored"), state);
+    assert.equal(halted?.failed, false, state);
+  }
   // A completed job that left no record is reported, not silently passed.
   assert.equal(scoringSummary({ evaluate: true, state: "completed", exitCode: 0, record: null })?.failed, true);
+});
+
+test("a scoring that failed after an earlier one says why, and that the earlier scores are still there", () => {
+  const lastFailure = record({ status: "failed", error: "unknown preset 'x'", evaluated: [], created_utc: "2026-11-24T12:00:00Z" });
+  const kept = "The earlier scores are still there, from 2026-11-23T12:00:00Z:";
+  const job = { evaluate: true, state: "failed", exitCode: 5 };
+  const after = scoringSummary({ ...job, record: record({ last_failure: lastFailure }) });
+  assert.equal(after?.headline, "Model finished, scoring failed.");
+  assert.deepEqual(after?.detail.slice(0, 2), ["unknown preset 'x'", kept]);
+  assert.ok(after?.detail.includes("2 scenes scored"), "the facts are the earlier scoring's");
+  // Scenes that failed are named, as they are without an earlier scoring.
+  const scenes = record({ status: "errors", errors: ["coop2: ValueError"], evaluated: ["coop"] });
+  const some = scoringSummary({ ...job, record: record({ last_failure: scenes }) });
+  assert.deepEqual(some?.detail.slice(0, 3), ["Scoring status: errors.", "coop2: ValueError", kept]);
+  // The job ended before it scored: the earlier record is no result of this job.
+  const stopped = scoringSummary({ ...job, record: record() });
+  assert.match(stopped?.detail[0] ?? "", /did not start or did not end/);
+  assert.equal(stopped?.detail[1], kept);
+  for (const summary of [after, some, stopped]) {
+    assert.equal(summary?.failed, true);
+    assert.equal(summary?.detail.includes("Scoring status: ok."), false);
+  }
+  // Scored again by hand after the job: no claim that the last scoring went well.
+  const later = scoringSummary({
+    evaluate: true,
+    state: "completed",
+    exitCode: 0,
+    record: record({ last_failure: lastFailure }),
+  });
+  assert.equal(later?.headline, "The last scoring failed. The earlier scores are still there.");
+  assert.equal(later?.failed, true);
+  assert.equal(later?.detail[0], "unknown preset 'x'");
 });
 
 test("a plugin interpreter must be a full path on one line, as model run --plugin-python checks", () => {

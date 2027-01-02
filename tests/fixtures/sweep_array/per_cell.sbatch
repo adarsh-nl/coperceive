@@ -7,6 +7,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=2G
 #SBATCH --time=00:20:00
+#SBATCH --signal=B:TERM@120
 #SBATCH --output=/TMP/logs/%x-%j.out
 #SBATCH --error=/TMP/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
@@ -28,15 +29,63 @@ export PYTHONPATH=/REPO  # the coperceive that emitted this job, not the venv's 
 STAGE_START=$SECONDS
 rsync -a --files-from=/TMP/out/.slurm/job-CELL0.scenes.txt /TMP/scenes/ "$SCRATCH/scenes/"
 STAGING=$((SECONDS - STAGE_START))  # rsync wall time -> timings.staging_s
+# What this run has already: its finished scenes are kept and not run again. Its
+# scores stay there.
+if [ -d /TMP/out/job-CELL0 ]; then
+  mkdir -p "$SCRATCH/out/$RUN_ID"
+  rsync -a --exclude='/evaluation.json' --exclude='/evaluation.failed.json' --exclude='/*/metrics.json' --exclude='/*/matches.parquet' --exclude='/*/outcomes.json' /TMP/out/job-CELL0/ "$SCRATCH/out/$RUN_ID/"
+fi
 
+# Before its time limit or after a cancel the job gets a signal. It is passed on to the step
+# that runs, which then ends early. Every finished scene is kept.
+STOPPED=
+STEP=
+on_stop() {
+  STOPPED=1
+  WAITING=1
+  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true
+  echo "stop requested: this job ends early, its finished scenes are kept" >&2
+}
+run_step() {
+  "$@" &
+  STEP=$!
+  [ -z "$STOPPED" ] || kill -TERM "$STEP" 2>/dev/null || true
+  WAITING=1
+  while [ -n "$WAITING" ]; do
+    WAITING=
+    wait "$STEP"
+    STEP_RC=$?
+  done
+  STEP=
+  return "$STEP_RC"
+}
+# A signal ends rsync with 20 even when this shell ignores it: that copy is started again.
+rsync() {
+  local rc=20
+  while [ "$rc" -eq 20 ]; do
+    rc=0
+    command rsync "$@" || rc=$?
+  done
+  return "$rc"
+}
+trap on_stop TERM INT
 # The run's exit status is kept: a partial run (3 or 4) still comes home below.
 set +e
+run_step \
 /opt/venv/bin/python -m coperceive model run --manifest /REPO/tests/fake_model_plugin/model.yaml --scenes "$SCRATCH/scenes" --out "$SCRATCH/out" --run-id job-CELL0 --work "$SCRATCH/work" --staging-seconds "$STAGING" --model default --perturb latency_frames=0,pose_noise_xy=0,seed=0
 RC=$?
 set -e
 echo "model run exit $RC"
 
+(  # A second signal ends no copy: only this job's shell notes it.
+trap '' TERM INT
 mkdir -p "$SCRATCH/out/$RUN_ID"
+mkdir -p /TMP/out/job-CELL0
+# The finished scenes first and then run.json, which names them, in case the job is
+# ended before all the rest is copied.
+rsync -a --include='/*/' --include='/*/boxes.parquet' --exclude='*' --prune-empty-dirs "$SCRATCH/out/$RUN_ID/" /TMP/out/job-CELL0/
+[ ! -f "$SCRATCH/out/$RUN_ID/run.json" ] || rsync -a "$SCRATCH/out/$RUN_ID/run.json" /TMP/out/job-CELL0/
+rsync -a "$SCRATCH/out/$RUN_ID/" /TMP/out/job-CELL0/
 /opt/venv/bin/python - "$SCRATCH/out/$RUN_ID/environment.json" <<'PY' || true
 import hashlib
 import json
@@ -124,7 +173,7 @@ mkdir -p /TMP/results/"$SLURM_JOB_ID"
 rsync -a "$SCRATCH/out/" /TMP/results/"$SLURM_JOB_ID"/
 # The work directory's logs and artefacts, not its inputs or any toolkit copy.
 rsync -a --include='*/' --include='*.log' --include='artifacts/***' --exclude='*' --prune-empty-dirs "$SCRATCH/work/" /TMP/results/"$SLURM_JOB_ID"/work/
-mkdir -p /TMP/out/job-CELL0
-rsync -a "$SCRATCH/out/$RUN_ID/" /TMP/out/job-CELL0/
+[ ! -f "$SCRATCH/out/$RUN_ID/environment.json" ] || rsync -a "$SCRATCH/out/$RUN_ID/environment.json" /TMP/out/job-CELL0/
+)
 echo "done:" /TMP/out/job-CELL0 "(exit $RC)"
 exit "$RC"

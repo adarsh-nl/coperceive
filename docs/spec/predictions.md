@@ -11,6 +11,7 @@ Every rule a result depends on is in this document or in the config copied into 
   <run_id>/
     run.json
     evaluation.json          written by `coperceive eval run` and `model run --evaluate`
+    evaluation.failed.json   written by the same commands when a scoring failed and an earlier one was kept
     <scene_id>/
       boxes.parquet          written by the model or by `coperceive predictions import`
       matches.parquet        written by `coperceive eval run`
@@ -42,7 +43,7 @@ Unknown keys are ignored. A missing required key, a different `format` or `forma
 
 ## `evaluation.json`
 
-One UTF-8 JSON object in the run directory, written each time the run is scored (`coperceive eval run`, or `coperceive model run --evaluate`). It records that scoring ran and how; the numbers stay in each scene's `metrics.json`. It is written on failure as well, so a record never outlives a rerun. Readers that do not know it ignore it.
+One UTF-8 JSON object in the run directory, written each time the run is scored (`coperceive eval run`, or `coperceive model run --evaluate`). It records that scoring ran and how; the numbers stay in each scene's `metrics.json`. It is the last file a scoring writes, so it always describes the `metrics.json` files beside it. A scoring that failed is recorded here too, unless the run has the results of an earlier one: those are kept, and the failure goes to [`evaluation.failed.json`](#evaluationfailedjson). When boxes of the run are written again (`--force`), both files are removed: the run is then not scored. Readers that do not know it ignore it.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -60,6 +61,21 @@ One UTF-8 JSON object in the run directory, written each time the run is scored 
 | `preset_requirements` | list of object, optional | When the run was set against an evaluation preset: one entry per requirement the preset declares, in the order `dataset`, `split`, `classes`, `noise`, `min_prediction_score`, with what `run.json` says about it. Each entry has `requirement` (the key), `declared` (the preset's label, unchanged), `result` (`matches`, `contradicts`, or `not reported` when `run.json` records nothing to compare with), `recorded` (the value read from `run.json`, or null) and `detail` (one sentence: where the value was read, or what is missing). Empty for a preset that declares nothing. What can be compared is listed in [Evaluate, Requirements against the run](../eval.md#requirements-against-the-run). Present beside a `preset` object, and in the `failed` record of a run that `eval run --strict-requirements` refused because it contradicts a requirement: there `preset` is null, since nothing was scored under it, and `error` names the preset. Absent when the run was scored without a preset, when scoring failed for any other reason, and in a record written before the key existed. |
 | `config_file`, `config_file_sha256` | string or null | The config file given (`--config`, `--eval-config`) and the SHA-256 of its bytes; null without one. |
 | `evaluated`, `skipped`, `errors` | list of string | As `eval run` prints them: scene ids, and `"<scene_id>: <message>"` lines. |
+
+## `evaluation.failed.json`
+
+The same object as `evaluation.json`, for a scoring that replaced nothing. A scoring changes all the results of a run or none:
+
+| `evaluation.json` from before | This scoring | Result |
+| --- | --- | --- |
+| `ok` or `errors` | did not run (`failed`) | Every file stays as it was. The failure is written to `evaluation.failed.json`. |
+| `ok` or `errors` | scored no scene, because none of the selected ones has boxes or each of them failed | The same. Without a failed scene it counts as `failed`, and the command exits with an error. |
+| `ok` | a scene failed (`errors`) | The same, also for the scenes that could be scored. |
+| `errors` | some scenes failed (`errors`) | The scenes that could be scored are replaced, and `evaluation.json` is. |
+| none, `failed`, or unreadable | any | As for a first scoring: `evaluation.json` says how it ended. |
+| any | `ok` | The results and `evaluation.json` are replaced, and `evaluation.failed.json` is removed. |
+
+A reader ignores the file when `evaluation.json` is missing or has a later `created_utc`.
 
 ## `boxes.parquet`
 

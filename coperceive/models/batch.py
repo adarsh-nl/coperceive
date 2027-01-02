@@ -6,8 +6,8 @@ One child per run, started at the first scene that the cache cannot answer, so a
 entirely from the cache starts none. Scenes go in name order; frames in pose-time order;
 every ``result`` row passes ``to_prediction_box`` and ``validate_boxes`` before anything is
 written; a scene is written with ``write_run`` when complete. A protocol violation, a child
-exit or the run timeout ends the run as ``partial``; a per-scene error (a frame the child
-could not serve, a frame timeout) fails that scene and the run goes on, also ``partial``.
+exit, the run timeout or a stop ends the run as ``partial``; a per-scene error (a frame the
+child could not serve, a frame timeout) fails that scene and the run goes on, also ``partial``.
 """
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ from coperceive.models.rerun import OTHER_SETTINGS, as_record, changed_settings,
 from coperceive.models.runner import (
     PluginProcess,
     RunnerError,
+    RunnerStopped,
     RunnerTimeout,
     check_plugin_python,
 )
@@ -191,6 +192,11 @@ class BatchReport:
     agents_unknown: bool = False
     # The same for the source, only for a model with several.
     source_unknown: bool = False
+
+    @property
+    def stopped(self) -> bool:
+        """The run was asked to stop before it had ended (``run_batch``'s ``stops``)."""
+        return self.status != "complete" and self.reason == _STOPPED
 
     @property
     def exit_code(self) -> int:
@@ -738,25 +744,32 @@ def _check_job_fault_file(run_dir: Path, options: RunOptions) -> None:
 
 
 def check_job_run(
-    scenes_root: Path, out_root: Path, run_id: str, spec: ModelSpec, options: RunOptions
+    scenes_root: Path,
+    out_root: Path,
+    run_id: str,
+    spec: ModelSpec,
+    options: RunOptions,
+    *,
+    manifest_digest: str,
 ) -> tuple[str, ...]:
     """The checks of a run id that has finished scenes, for a Slurm job before its script is
     written: the agents, the source, the repair, the model, its options, the fault spec, and
     for the scenes the job runs whether they were prepared again since.
     Returns which of ``agents`` and ``source`` the folder does not record; the caller warns.
 
-    The job runs in an empty scratch folder and copies its run.json over the one here, so it
-    never sees the scenes this folder holds. ``--force`` is therefore no way out: a scene the
-    job does not run, or that fails in it, would keep its boxes under the job's record."""
+    The job stages this folder and goes on with it, so without ``--force`` it would refuse
+    another manifest too. With ``--force`` it starts from an empty folder and copies its
+    run.json over the one here. That is no way out of the other checks: a scene the job does
+    not run, or that fails in it, would keep its boxes under the job's record."""
     run_dir = out_root / run_id
     finished = _finished_scenes(run_dir)
     if not finished:
         _check_job_fault_file(run_dir, options)
         return ()
-    stored = _stored_provenance(out_root, run_id, "", force=True)
+    stored = _stored_provenance(out_root, run_id, manifest_digest, force=options.force)
     way_out = (
-        "A Slurm job replaces run.json without seeing the scenes already there, so --slurm "
-        "refuses this with --force too. Choose another --run-id, or move "
+        "A Slurm job replaces run.json, which also stands for the scenes already there, so "
+        "--slurm refuses this with --force too. Choose another --run-id, or move "
         f"{run_dir} away"
     )
     # Whatever scenes the job selects, its record then stands for all of them.
@@ -953,8 +966,17 @@ def require_checkpoint(spec: ModelSpec, effective: dict[str, object]) -> str | N
     return resolved
 
 
+# What run.json says when the run was asked to stop, and until the run has written how it ended
+# (a process that is killed leaves that text).
+_STOPPED = "cancelled: the run was asked to stop before it had ended (a time limit or a cancel)"
+_NOT_ENDED = "cancelled: the run has not ended, or it was ended before it could write how"
+# After a stop the child gets this long for ``bye``, then again for SIGTERM: what ended the run
+# will soon kill it, and the finished scenes still have to be copied.
+_STOPPED_GRACE_S = 5.0
+
+
 class _Stop(Exception):
-    """Ends the run: the child is gone, misbehaved, or the run timed out."""
+    """Ends the run: the child is gone, misbehaved, the run timed out or was asked to stop."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -1012,11 +1034,14 @@ def run_batch(
     parent_env: Mapping[str, str] | None = None,
     fingerprint: Fingerprint | None = None,
     unrecorded_ok: bool = False,
+    stops: Sequence[int] = (),
 ) -> BatchReport:
     """Run ``manifest``'s model over the scenes and write ``<out_root>/<run_id>``.
 
     ``fingerprint`` is :func:`~coperceive.scene_fingerprint.fingerprint_once` of a caller that
-    runs the same scenes more than once; ``unrecorded_ok`` as in :func:`check_stored_scenes`."""
+    runs the same scenes more than once; ``unrecorded_ok`` as in :func:`check_stored_scenes`.
+    ``stops`` is the list of a ``noted_stops`` block the caller is in: once it holds a signal
+    the run ends as ``partial`` with its finished scenes, and the scene it was in is dropped."""
     env: dict[str, str] = dict(os.environ if parent_env is None else parent_env)
     check_run_id(run_id)
     check_agent_list(options)
@@ -1117,6 +1142,7 @@ def run_batch(
     status = "complete"
     reason: str | None = None
     child: PluginProcess | None = None
+    checked_hello = False  # the child started and named the checkpoint it should
     # The environment of the run that filled this run directory lets the cache answer a
     # scene before any child exists, but its checkpoint digest is recomputed from the file
     # on disk (re-hashed only when size or mtime changed), never trusted from run.json.
@@ -1143,9 +1169,11 @@ def run_batch(
     def meta_now(final_status: str, final_reason: str | None) -> RunMeta:
         wall = time.monotonic() - started
         redone = finished <= set(completed)
-        # Only skipped scenes so far: their boxes keep the checkpoint they were made with, also
-        # when its file has changed since or is gone (a job's copy in its scratch folder).
-        idle = bool(skipped) and child is None and not completed and not failed
+        # Only finished scenes that stay so far: their boxes keep the checkpoint they were made
+        # with, also when its file has changed since or is gone (a job's copy in its scratch
+        # folder), and when this run was stopped, or its plugin failed, before it had another.
+        stay = bool(finished) and not options.force
+        idle = stay and not completed and not checked_hello
         told, commit = _kept_reports(stored, options.perturbation) if idle else (noise, code)
         # Finished scenes that stay were made by an earlier command, as were those of the cache.
         made_by = own_code
@@ -1156,7 +1184,7 @@ def run_batch(
             manifest,
             spec,
             _stored_environment(stored) if idle else environment,
-            git_commit,
+            None if idle else git_commit,
             started_utc=created_utc,
             ended_utc=utc_now(),
             status=final_status,
@@ -1237,6 +1265,8 @@ def run_batch(
                 skipped.append(scene_id)
                 outcomes.append(SceneOutcome(scene_id, 0, 0, False))
                 continue
+            if stops:
+                raise _Stop(_STOPPED)
             # The scene is written again: features of an earlier write go, listed or not.
             if features is not None:
                 features.forget(scene_id)
@@ -1272,6 +1302,7 @@ def run_batch(
                             fingerprint,
                             created_utc=created_utc,
                             parent_env=env,
+                            stops=stops,
                         )
                     )
                 child = PluginProcess.start(
@@ -1283,6 +1314,7 @@ def run_batch(
                     hello_timeout_s=frame_timeout,
                     options=effective,
                     python_override=options.plugin_python,
+                    stops=stops,
                 )
                 environment = child.hello.environment
                 git_commit = child.hello.git_commit
@@ -1295,6 +1327,7 @@ def run_batch(
                 checkpoint = _check_hello_checkpoint(
                     child, checkpoint, expected=declared_checkpoint
                 )
+                checked_hello = True
                 if checkpoint is None or checkpoint.md5 != restored_md5:
                     noise = {}  # what the stored run recorded is not this checkpoint's
                 hit = lookup(scene, agent_ids, prepared)
@@ -1302,14 +1335,15 @@ def run_batch(
                 cached_code.append(cache.code_of(scene, environment))
             if hit is None and cache is not None and scene_id in cache.outdated:
                 cache_outdated.append(scene_id)
-            meta = meta_now("complete", None)
+            # Partial until the run has ended: a process that is killed writes nothing more.
+            meta = meta_now("partial", _NOT_ENDED)
             # Beside frames.json; only ever this run's repair (_kept_repair, _write_repair).
             repair_path = out_root / run_id / "perturbed" / scene_id / REPAIR_FILE
             if hit is not None:
                 rows = _rows_of(scene, hit)
                 validate_boxes(scene, meta, rows)
                 if transmitted.put(scene_sizes(scene_id, hit, agent_ids)):
-                    meta = meta_now("complete", None)
+                    meta = meta_now("partial", _NOT_ENDED)
                 write_scene_run(scene, agent_ids, prepared, meta, rows)
                 # A scene without selected agents has no frames, so never a repair.json.
                 kept = _kept_repair(repair_path, scene.scene_id, repair, same_agents=same_agents)
@@ -1345,6 +1379,7 @@ def run_batch(
                     capture=features,
                     fault_ego_id=ego,
                     repair=repair,
+                    stops=stops,
                 )
             except _SceneFailed as exc:
                 if features is not None:
@@ -1366,13 +1401,13 @@ def run_batch(
                 reported[key] = reported.get(key, 0.0) + value
             # Rebuilt so this scene's run.json already carries what the child reported at
             # configured: if the parent dies before the final write, a cached rerun can restore it.
-            meta = meta_now("complete", None)
+            meta = meta_now("partial", _NOT_ENDED)
             validate_boxes(scene, meta, run.rows)
             if transmitted.put(scene_sizes(scene_id, run.results, agent_ids)):
-                meta = meta_now("complete", None)
+                meta = meta_now("partial", _NOT_ENDED)
             if features is not None:
                 features.finish_scene()  # run.json lists the scene's features from here on
-                meta = meta_now("complete", None)
+                meta = meta_now("partial", _NOT_ENDED)
             # A finished scene gets a boxes.parquet even when the model found nothing in it,
             # and the file records whose output that is, so its ground truth counts
             # (docs/eval-spec.md A.0).
@@ -1403,12 +1438,16 @@ def run_batch(
             outcomes.append(SceneOutcome(selected[len(outcomes)], 0, 0, False, exc.reason))
     except (RunnerError, PredictionError, ModelSpecError, TransmittedError) as exc:
         status, reason = "partial", f"plugin_error: {exc}"
+        if stops and isinstance(exc, RunnerError):
+            # Also when the child was gone first: a cancel can reach both processes.
+            reason = _STOPPED
         if selected and len(outcomes) < len(selected):
             failed.append(selected[len(outcomes)])
             outcomes.append(SceneOutcome(selected[len(outcomes)], 0, 0, False, str(exc)))
     finally:
         if child is not None:
-            child.close(grace_s=spec.resources.grace_s)
+            grace = spec.resources.grace_s
+            child.close(grace_s=min(grace, _STOPPED_GRACE_S) if stops else grace)
         if features is not None:
             features.abandon_scene()  # a scene that did not complete keeps no features
     write_run(out_root, run_id, meta_now(status, reason), [], force=True)
@@ -1472,6 +1511,7 @@ def _resolve_dependencies(
     *,
     created_utc: str,
     parent_env: Mapping[str, str],
+    stops: Sequence[int],
 ) -> dict[str, dict[str, str]]:
     """The directory of every ``depends_on`` artefact, ``{model: {artifact: path}}``.
 
@@ -1520,6 +1560,7 @@ def _resolve_dependencies(
                         fingerprint=fingerprint,
                         created_utc=created_utc,
                         parent_env=parent_env,
+                        stops=stops,
                         fresh=options.force,
                     )
                     ran.add(dep.model)
@@ -1542,6 +1583,7 @@ def _resolve_dependencies(
                         fingerprint=fingerprint,
                         created_utc=created_utc,
                         parent_env=parent_env,
+                        stops=stops,
                         fresh=False,
                     )
                     ran.add(dep.model)
@@ -1558,6 +1600,7 @@ def _resolve_dependencies(
                         fingerprint=fingerprint,
                         created_utc=created_utc,
                         parent_env=parent_env,
+                        stops=stops,
                         fresh=True,
                     )
                 if not path.exists():
@@ -1580,6 +1623,7 @@ def _run_dependency(
     fingerprint: Fingerprint,
     created_utc: str,
     parent_env: Mapping[str, str],
+    stops: Sequence[int],
     fresh: bool,
 ) -> None:
     declared = manifest.models[model].options
@@ -1612,7 +1656,10 @@ def _run_dependency(
         created_utc=created_utc,
         parent_env=parent_env,
         fingerprint=fingerprint,
+        stops=stops,
     )
+    if stops:
+        raise _Stop(_STOPPED)  # the model that was asked for gets its partial record too
     if report.status != "complete":
         raise BatchError(f"dependency {model} {report.status}: {report.reason}")
 
@@ -1820,6 +1867,7 @@ def _run_scene(
     capture: FeatureStore | None = None,
     fault_ego_id: str | None = None,
     repair: ActiveRepair | None = None,
+    stops: Sequence[int] = (),
 ) -> None:
     by_id = {agent.agent_id: agent for agent in scene.agents}
     requested = set(agent_ids)
@@ -1849,9 +1897,9 @@ def _run_scene(
     if capture is not None:
         capture.begin_scene(scene.scene_id)
     child.send(configure)
-    answer = _receive(child, frame_timeout, deadline)
+    answer = _receive(child, frame_timeout, deadline, stops)
     while isinstance(answer, Progress):  # a model may report its start-up before configured
-        answer = _receive(child, frame_timeout, deadline)
+        answer = _receive(child, frame_timeout, deadline, stops)
     if isinstance(answer, Error):
         raise _SceneFailed(f"{answer.code}: {answer.message}")
     if not isinstance(answer, Configured):
@@ -1899,11 +1947,11 @@ def _run_scene(
         child.send(frame)
         out.frames += 1
         try:
-            result = _await_result(child, frame_id, frame_timeout, deadline)
+            result = _await_result(child, frame_id, frame_timeout, deadline, stops)
         except RunnerTimeout:
             child.cancel(frame_id)
             try:
-                _receive(child, spec.resources.grace_s, None)
+                _receive(child, spec.resources.grace_s, None, stops)
             except RunnerError:
                 pass
             raise _SceneFailed(
@@ -1932,11 +1980,15 @@ def _run_scene(
         frame_id += 1
 
 
-def _receive(child: PluginProcess, timeout: float, deadline: float | None) -> Message:
+def _receive(
+    child: PluginProcess, timeout: float, deadline: float | None, stops: Sequence[int]
+) -> Message:
     if deadline is not None:
         timeout = max(0.01, min(timeout, deadline - time.monotonic()))
     try:
-        return child.receive(timeout)
+        return child.receive(timeout, stops)
+    except RunnerStopped:
+        raise _Stop(_STOPPED) from None
     except RunnerTimeout:
         if deadline is not None and time.monotonic() >= deadline:
             raise _Stop("timeout: run_timeout_s reached") from None
@@ -1944,12 +1996,16 @@ def _receive(child: PluginProcess, timeout: float, deadline: float | None) -> Me
 
 
 def _await_result(
-    child: PluginProcess, frame_id: int, timeout: float, deadline: float | None
+    child: PluginProcess,
+    frame_id: int,
+    timeout: float,
+    deadline: float | None,
+    stops: Sequence[int],
 ) -> Result | Error:
     """The result or error for ``frame_id``; progress lines are skipped."""
     end = time.monotonic() + timeout
     while True:
-        message = _receive(child, max(0.01, end - time.monotonic()), deadline)
+        message = _receive(child, max(0.01, end - time.monotonic()), deadline, stops)
         if isinstance(message, Progress):
             continue
         if isinstance(message, Error) and message.id is None:

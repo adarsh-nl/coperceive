@@ -1,5 +1,5 @@
 {
-  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line, and so must a cli-side entry that names its cases; a cli-side entry for all cases must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres (gpu:1, or the run's own request), --constraint (the manifest's, or the run's own node features), --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, the module guard (the lines that stop the job with a message when its shell has no `module`) and module purge in a job that loads modules, the partition, and the run block (`set +e`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge, or before the PYTHONPATH export in a job that loads no modules), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. A job that loads no modules is the one place where the module lines differ: the CLI writes a purge behind a test for `module`, the app writes no module line (row module_purge, case no_modules). An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
+  "about": "Lines that legitimately differ between the app's Griffin job (tests/fixtures/plan_parity/app/<case>.sbatch) and `coperceive model run --slurm` for the same inputs. tests/test_plan_parity.py fails on a one-sided line no entry matches. side: cli, app or both; match: a full-line regex for ONE line (a trailing '  # comment' is dropped first); cases: the cases the entry applies to (default: all). Every app-side and both-side entry must match a one-sided line in EVERY case it applies to, so the app cannot drop the line, and so must a cli-side entry that names its cases; a cli-side entry for all cases must still match somewhere. kind: intended, the only kind (docs/adr/0021-app-model-runs-follow-the-cli-slurm-job.md decides it). Not listed, so they must be identical: the module lines (python/<v> from the venv's pyvenv.cfg, then the manifest's), --gres (gpu:1, or the run's own request), --constraint (the manifest's, or the run's own node features), --time (the CLI's estimate), --mail-type, --output/--error (~/logs/%x-%j), PYTHONPATH, --cpus-per-task, --mem, set -euo pipefail, the module guard (the lines that stop the job with a message when its shell has no `module`) and module purge in a job that loads modules, the partition, and --signal (from the time limit), the stop lines (`on_stop`, `run_step` and the trap), the run block (`set +e`, `run_step \\`, model run, `RC=$?`, `set -e`, `echo \"model run exit $RC\"`), which the test also checks in place on both sides with the work copy and the exit after it. The scratch setup is also compared step by step on both sides (tests/test_plan_parity.py _scratch_setup: set -euo pipefail first, the scratch folder on the profile's template, its mkdir, the EXIT trap, TMPDIR and the work folder, in that order, before module purge, or before the PYTHONPATH export in a job that loads no modules), so the one-sided scratch lines here excuse only the variable's name (SCRATCH, SCRATCH_DIR), the app's mode 0700 and each side's own folders. A job that loads no modules is the one place where the module lines differ: the CLI writes a purge behind a test for `module`, the app writes no module line (row module_purge, case no_modules). An entry that names a case's paths lists its cases; spaces_and_quotes and proxy_jump_modules have their own rows for those lines, with the same reasons.",
   "lines": [
     {
       "id": "comments",
@@ -736,6 +736,94 @@
       ]
     },
     {
+      "id": "resume",
+      "side": "cli",
+      "match": "if \\[ -d .+ \\]; then",
+      "kind": "intended",
+      "why": "The CLI's job starts in an empty scratch folder, so it stages the run folder to go on with its finished scenes; the app's job runs in the run folder itself.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "resume",
+      "side": "cli",
+      "match": "  mkdir -p \"\\$SCRATCH/out/\\$RUN_ID\"",
+      "kind": "intended",
+      "why": "The CLI's job starts in an empty scratch folder, so it stages the run folder to go on with its finished scenes; the app's job runs in the run folder itself.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "resume",
+      "side": "cli",
+      "match": "  rsync -a (--exclude='\\S+' ){5}.+/ \"\\$SCRATCH/out/\\$RUN_ID/\"",
+      "kind": "intended",
+      "why": "The CLI's job starts in an empty scratch folder, so it stages the run folder to go on with its finished scenes; the app's job runs in the run folder itself. The files of an earlier scoring stay out, so that the copy home replaces none of them.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "resume",
+      "side": "cli",
+      "match": "fi",
+      "kind": "intended",
+      "why": "The CLI's job starts in an empty scratch folder, so it stages the run folder to go on with its finished scenes; the app's job runs in the run folder itself.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "stop_copies",
+      "side": "cli",
+      "match": "rsync -a --include='/\\*/' --include='/\\*/boxes\\.parquet' --exclude='\\*' --prune-empty-dirs \"\\$SCRATCH/out/\\$RUN_ID/\" .+/",
+      "kind": "intended",
+      "why": "The CLI brings the finished scenes home first, because the job may be ended before the rest is copied; the app's job writes them in place.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "stop_copies",
+      "side": "cli",
+      "match": "\\[ ! -f \"\\$SCRATCH/out/\\$RUN_ID/run\\.json\" \\] \\|\\| rsync -a \"\\$SCRATCH/out/\\$RUN_ID/run\\.json\" .+/",
+      "kind": "intended",
+      "why": "The CLI brings run.json home after the scenes it names and before the rest; the app's job writes it in place.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "stop_copies",
+      "side": "cli",
+      "match": "\\[ ! -f \"\\$SCRATCH/out/\\$RUN_ID/environment\\.json\" \\] \\|\\| rsync -a \"\\$SCRATCH/out/\\$RUN_ID/environment\\.json\" .+/",
+      "kind": "intended",
+      "why": "The CLI writes environment.json in scratch after the run has come home, and then copies it; the app's job writes it in place.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch"
+    },
+    {
+      "id": "stop_copies",
+      "side": "both",
+      "match": "\\)",
+      "kind": "intended",
+      "why": "Both jobs copy in a subshell that no second signal ends. It ends after the home copy in the CLI's job and after the work copy in the app's, so the two lines do not line up; in a job that is scored both stand before the scoring step and do.",
+      "cite": "docs/models.md, 'At the time limit or after a cancel'; coperceive/models/slurm.py plan_sbatch",
+      "cases": [
+        "base",
+        "legacy_protocol",
+        "ckpt_root_custom",
+        "mixed_partition",
+        "modules_no_gpu_discovery",
+        "modules_profile_other_python",
+        "venv_profile",
+        "venv_script_command",
+        "proxy_jump_modules",
+        "spaces_and_quotes",
+        "no_media_root",
+        "no_raw_root",
+        "opencood_transmit_bits",
+        "plugin_python_override",
+        "own_gres_and_constraint",
+        "own_constraint_over_manifest",
+        "no_modules",
+        "capture_features",
+        "config_overrides",
+        "own_code_recorded",
+        "own_code_no_record",
+        "path_options"
+      ]
+    },
+    {
       "id": "work_copy",
       "side": "cli",
       "match": "rsync -a --include='\\*/' --include='\\*\\.log' --include='artifacts/\\*\\*\\*' --exclude='\\*' --prune-empty-dirs \"\\$SCRATCH/work/\" /home/tester/results/\"\\$SLURM_JOB_ID\"/work/",
@@ -953,7 +1041,7 @@
     {
       "id": "scoring-guard-cli",
       "side": "cli",
-      "match": "if \\[ -f \"\\$SCRATCH/out/\\$RUN_ID/run\\.json\" \\]; then",
+      "match": "elif \\[ -f \"\\$SCRATCH/out/\\$RUN_ID/run\\.json\" \\]; then",
       "kind": "intended",
       "why": "The scoring step is guarded by the run's run.json on both sides; the CLI's run is in scratch under $RUN_ID, the app's is written in place under its output directory and plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
@@ -974,7 +1062,7 @@
     {
       "id": "scoring-guard-app",
       "side": "app",
-      "match": "if \\[ -f \"\\$OUT_DIR/plan-[0-9]+-[0-9a-f]+/run\\.json\" \\]; then",
+      "match": "elif \\[ -f \"\\$OUT_DIR/plan-[0-9]+-[0-9a-f]+/run\\.json\" \\]; then",
       "kind": "intended",
       "why": "The scoring step is guarded by the run's run.json on both sides; the CLI's run is in scratch under $RUN_ID, the app's is written in place under its output directory and plan id.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
@@ -1087,9 +1175,177 @@
     {
       "id": "scoring-copy-home",
       "side": "cli",
-      "match": "  rsync -a \"\\$SCRATCH/out/(\\$RUN_ID/)?\" \\S+/",
+      "match": "    rsync -a \"\\$SCRATCH/out/(\\$RUN_ID/)?\" \\S+/",
       "kind": "intended",
       "why": "The CLI's run lives in scratch, so after scoring it copies the run directory home again with metrics.json and evaluation.json; the app's run already writes to its output directory, so there is nothing to copy.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "    cmp -s \"\\$SCRATCH/out/\\$RUN_ID/evaluation\\.json\" \\S+/evaluation\\.json \\|\\| rm -f \\S+/evaluation\\.json \\S+/evaluation\\.failed\\.json",
+      "kind": "intended",
+      "why": "The CLI removes the record of an earlier scoring at home before it copies results that replace it; the app's job scores in place, where eval run does that itself.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "    rsync -a --exclude='/evaluation\\.json' \"\\$SCRATCH/out/\\$RUN_ID/\" \\S+/",
+      "kind": "intended",
+      "why": "The CLI copies evaluation.json home after the results it describes; the app's scoring step copies nothing.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "  trap '' TERM INT",
+      "kind": "intended",
+      "why": "The copies that end the CLI's scoring step run to their end, whatever signal comes; the app's scoring step copies nothing.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "  \\[ ! -f \\S+/evaluation\\.json \\] \\|\\| cp -p \\S+/evaluation\\.json \"\\$SCRATCH/out/\\$RUN_ID/\"",
+      "kind": "intended",
+      "why": "The CLI's scoring step takes the record of the last scoring from the run folder, so that one that fails does not replace a good one; the app's job scores in that folder.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "  if \\[ -f \"\\$SCRATCH/out/\\$RUN_ID/evaluation\\.failed\\.json\" \\]; then",
+      "kind": "intended",
+      "why": "A scoring that failed beside a good one brings only its reason home; the app's job scores in place, where eval run does that itself.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "    rsync -a \"\\$SCRATCH/out/\\$RUN_ID/evaluation\\.failed\\.json\" \\S+/",
+      "kind": "intended",
+      "why": "The copy of that reason, to the run folder and to the job's results; the app's scoring step copies nothing.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "  elif \\[ \"\\$EVAL_RC\" -le 1 \\]; then",
+      "kind": "intended",
+      "why": "The CLI does not copy the files of a scoring that was stopped or killed half-way over the ones at home; the app's scoring step copies nothing.",
+      "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
+      "cases": [
+        "evaluate_with_preset",
+        "evaluate_with_preset_own_request",
+        "evaluate_after_run",
+        "experiment_preset_own_request",
+        "experiment_fault_v2",
+        "experiment_fault_repair",
+        "experiment_config_overrides",
+        "experiment_config_base_sha256",
+        "experiment_overrides_repair",
+        "own_code_experiment",
+        "own_code_overrides"
+      ]
+    },
+    {
+      "id": "scoring-copy-home",
+      "side": "cli",
+      "match": "  fi",
+      "kind": "intended",
+      "why": "The end of that condition.",
       "cite": "docs/models.md, 'Scoring in the job (--evaluate)'; coperceive/models/slurm.py evaluate_lines; src-tauri/src/job_submit.rs evaluate_lines",
       "cases": [
         "evaluate_with_preset",

@@ -64,6 +64,7 @@ import math
 import statistics
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -77,7 +78,7 @@ from coperceive.evaluation.predictions import BOXES_FILE, PredictionError, check
 from coperceive.evaluation.presets import EvalPreset, get_preset
 from coperceive.evaluation.report import aggregate, ap_column, collect
 from coperceive.evaluation.requirements import RequirementResult, contradicted
-from coperceive.evaluation.scoring import discard_record, score_run
+from coperceive.evaluation.scoring import replace_earlier, score_run
 from coperceive.model import Scene
 from coperceive.models.batch import (
     BatchError,
@@ -837,6 +838,22 @@ def _check_cell_scenes(
         raise SweepError(f"{refusal} {error}") from None
 
 
+def _check_job_scenes(options: SweepOptions, run_ids: Iterable[str]) -> None:
+    """``_check_cell_scenes`` for the jobs of the cells, before a script is written: without
+    ``--force`` each one goes on with its cell's run folder."""
+    if options.force:
+        return
+    directories = _scene_directories(options.scenes, options.scene_ids)
+    scenes = {name: directories[name] for name in _selected(directories, options.scene_ids)}
+    fingerprint = fingerprint_once()
+    way_out = "Use --force to compute these scenes again, or choose another --run-id"
+    try:
+        for run_id in run_ids:
+            check_stored_scenes(options.out / run_id, scenes, fingerprint, way_out)
+    except (BatchError, PredictionError) as error:
+        raise SweepError(f"No script was written: {error}") from None
+
+
 def _to_run(
     options: SweepOptions, model: ModelSpec, cells: Sequence[SweepCell]
 ) -> list[tuple[SweepCell, str]]:
@@ -999,6 +1016,7 @@ def emit_slurm_files(options: SweepOptions) -> tuple[PlanFiles, ...]:
     for cell in options.grid.cells():
         run_id = run_id_for(options, model, cell.spec)
         plans.append((run_id, _plan(options, model, scenes, run_id, cell.spec)))
+    _check_job_scenes(options, (run_id for run_id, _ in plans))
     return tuple(write_plan_files(plan, options.out, run_id) for run_id, plan in plans)
 
 
@@ -1106,6 +1124,8 @@ def plan_slurm_array(options: SweepOptions) -> ArrayEmission:
     array = ArrayJob(tuple(tasks), min(limit, len(tasks)), slowest, job_specs=specs)
     plan = _plan(options, model, scenes, options.run_id, None, array)
     submitted = submitted_record(options.out, options.run_id, plan)
+    if submitted is None:  # a submitted array is shown as it is and writes no script
+        _check_job_scenes(options, (task.run_id for task in tasks))
     limits = array_limits(plan, submitted)
     return ArrayEmission(plan, cells, limits, _made_from(options, model), submitted)
 
@@ -1334,8 +1354,8 @@ def _evaluate_cell(
         if choice.preset is None:
             # No record is written on this path. One left by an earlier scoring of the
             # same cell (a sweep with --preset in this folder, or `eval run`) would name a
-            # preset and a config the metrics below were not scored under: remove it.
-            discard_record(options.out, run_id)
+            # preset and a config the metrics below were not scored under: it goes when they
+            # replace the earlier ones.
             report = evaluate_run(
                 options.scenes,
                 options.out,
@@ -1344,6 +1364,7 @@ def _evaluate_cell(
                 scene_ids=options.scene_ids,
                 created_utc=utc_now(),
                 fingerprint=fingerprint,
+                before_install=partial(replace_earlier, options.out, run_id),
             )
         else:
             # As `eval run --preset`: the preset beside the config in every metrics.json,

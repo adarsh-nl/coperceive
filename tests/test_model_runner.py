@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -23,6 +24,7 @@ from coperceive.models.protocol import (
 from coperceive.models.runner import (
     PluginProcess,
     RunnerError,
+    RunnerStopped,
     RunnerTimeout,
     child_environment,
     redact,
@@ -208,6 +210,21 @@ def test_frame_timeout(process: PluginProcess, tmp_path: Path) -> None:
     process.send(_frame())
     with pytest.raises(RunnerTimeout):
         process.receive(timeout_s=0.5)
+
+
+def test_a_noted_stop_ends_the_wait_for_an_answer(process: PluginProcess, tmp_path: Path) -> None:
+    """A signal that is only noted does not wake the wait by itself."""
+    process.send(_configure(tmp_path, tmp_path, "sleep"))
+    assert isinstance(process.receive(timeout_s=10.0), Configured)
+    process.send(_frame())
+    stops: list[int] = []
+    timer = threading.Timer(0.1, stops.append, (15,))
+    timer.start()
+    started = time.monotonic()
+    with pytest.raises(RunnerStopped):
+        process.receive(60.0, stops)
+    assert time.monotonic() - started < 4.0  # the worker answers after 5 s
+    timer.join()
 
 
 def test_cancel_is_answered(process: PluginProcess, tmp_path: Path) -> None:

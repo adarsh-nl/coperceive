@@ -13,6 +13,7 @@ import {
   runMetrics,
 } from "./local";
 import {
+  failureHeadline,
   failureNextAction,
   isJobActive,
   jobWatchLabel,
@@ -426,14 +427,14 @@ export default function JobWatch({
             </div>
           ) : state === "failed" ? (
             <div>
-              <strong>Run failed.</strong>
+              <strong>{failureHeadline(status?.exit_code, builtin)}</strong>
               {failureTail.trim() ? (
                 <pre style={logBox}>{failureTail}</pre>
               ) : (
                 <div style={{ opacity: 0.75 }}>No stderr output was written.</div>
               )}
               <div style={{ marginTop: "0.35rem", color: "#f0b400" }}>
-                Next action: {failureNextAction()}
+                Next action: {failureNextAction(status?.exit_code, builtin)}
               </div>
             </div>
           ) : builtin ? (

@@ -17,6 +17,8 @@ from typing import cast
 import pytest
 from coperceive.cli import main
 from coperceive.demo import DemoScene, create
+from coperceive.evaluation import evaluate
+from coperceive.evaluation.evaluate import EvaluationError, SceneEvaluation
 from coperceive.evaluation.presets import get_preset
 from coperceive.evaluation.schemautil import SchemaError, validate_schema
 from coperceive.evaluation.scoring import config_sha256, read_record
@@ -633,6 +635,25 @@ def test_a_sweep_without_a_preset_leaves_no_record_of_an_earlier_preset_sweep(
     assert read_record(out, run_id) is not None
     run_sweep(_options(coop, out, PRESET_GRID))
     assert read_record(out, run_id) is None
+
+
+def test_a_cell_that_cannot_be_scored_keeps_its_earlier_scores(
+    coop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    preset = get_preset("opencood-style-v1")
+    run_sweep(_options(coop, out, PRESET_GRID, evals=(preset_eval(preset.id),)))
+    first = _arr(_document(out)["cells"])[0]
+    before = _cell_files(out, first)
+    assert before[1] is not None
+
+    def fails(*_args: object, **_kwargs: object) -> SceneEvaluation:
+        raise EvaluationError("synthetic failure")
+
+    monkeypatch.setattr(evaluate, "evaluate_scene", fails)
+    with pytest.raises(SweepError, match="synthetic failure"):
+        run_sweep(_options(coop, out, PRESET_GRID))
+    assert _cell_files(out, first) == before
 
 
 def test_a_sweep_run_again_under_another_preset_names_only_the_new_one(

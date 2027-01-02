@@ -138,6 +138,7 @@ class Worker:
         self.options: dict[str, Any] = {}
         self.no_exit = False
         self.reported = False
+        self.scenes = 0
 
     @property
     def misbehave(self) -> str:
@@ -174,6 +175,7 @@ class Worker:
 
     def _configure(self, message: dict[str, Any]) -> None:
         self.config = message
+        self.scenes += 1
         options = message.get("options", {})
         self.options = options if isinstance(options, dict) else {}
         if message.get("model") not in MODELS:
@@ -240,6 +242,10 @@ class Worker:
         fault = self.misbehave
         if fault == "sleep":
             if self._sleep_cancellable(5.0, frame_id):
+                return
+        if fault == "hold-second" and self.scenes == 2:  # a run that a stop has to end
+            _log("holding the second scene")
+            if self._sleep_cancellable(120.0, frame_id):
                 return
         if fault == "secret":
             secret = os.environ.get("FAKE_SECRET", "")

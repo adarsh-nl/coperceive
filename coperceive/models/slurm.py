@@ -5,7 +5,10 @@ batch run (ADR 0011 decision 5).
 The script stages exactly the scene files and raw files the selected scenes need into the
 cluster profile's ``scratch_template`` (for example ``/scratch/$USER/$SLURM_JOB_ID``) with
 ``rsync --files-from``, runs the same ``coperceive model run`` there, and copies the run home
-before the trap wipes the scratch, then the trap removes it. Both the scratch template and
+before the trap wipes the scratch, then the trap removes it. Without ``--force`` it also stages
+the run folder when there is one, so a job goes on with the scenes that are not finished. The
+scheduler is asked for a signal before the time limit (``stop_notice_s``), so that a run that
+needs longer still brings its finished scenes home. Both the scratch template and
 the partition come from the server profile: ``--slurm-scratch-template`` /
 ``COPERCEIVE_SLURM_SCRATCH_TEMPLATE`` and ``--slurm-partition`` /
 ``COPERCEIVE_SLURM_PARTITION``. There is no hard-coded site name, node or path; the profile
@@ -32,7 +35,14 @@ from pathlib import Path
 from typing import cast
 
 from coperceive.errors import CoperceiveError
-from coperceive.evaluation.predictions import list_runs, read_run_meta
+from coperceive.evaluation.evaluate import MATCHES_FILE, METRICS_FILE
+from coperceive.evaluation.outcomes import OUTCOMES_FILE
+from coperceive.evaluation.predictions import (
+    EVALUATION_FILE,
+    FAILURE_FILE,
+    list_runs,
+    read_run_meta,
+)
 from coperceive.model import Scene
 from coperceive.models.array_jobs import ARRAY_JOBS_SUFFIX, array_jobs_text
 from coperceive.models.batch import (
@@ -701,6 +711,79 @@ def clock_seconds(text: str) -> int:
     return hours * 3600 + minutes * 60 + seconds
 
 
+# A model run job gets its signal a tenth of its time limit before the limit, but at least
+# STOP_NOTICE_MIN_S and at most STOP_NOTICE_MAX_S; a job below STOP_NOTICE_FLOOR_S gets none.
+# The desktop app has the same numbers (src-tauri/src/job_submit.rs).
+STOP_NOTICE_MIN_S = 60
+STOP_NOTICE_MAX_S = 300
+STOP_NOTICE_FLOOR_S = 300
+
+
+def stop_notice_s(limit: str) -> int | None:
+    """How many seconds before the time ``limit`` (``HH:MM:SS`` or ``D-HH:MM:SS``) a model run
+    job is asked to stop; ``None`` for a limit too short to give some of it away."""
+    days, _, clock = limit.rpartition("-")
+    seconds = int(days or 0) * 86400 + clock_seconds(clock)
+    if seconds < STOP_NOTICE_FLOOR_S:
+        return None
+    return min(STOP_NOTICE_MAX_S, max(STOP_NOTICE_MIN_S, seconds // 10))
+
+
+# The stop of a model run job, word for word what the desktop app's job has. A step (the run,
+# then the scoring) runs in the background: for a command in the foreground bash would run the
+# trap only after that command has ended. The trap passes the stop on and the loop waits again,
+# because a signal ends ``wait`` early; ``wait`` gives the exit status of a step that has ended
+# already. INT is trapped as well: it would end the shell and leave the step running. rsync sets
+# its own handlers, also for a signal that its shell ignores, so ``trap ''`` alone does not
+# protect a copy from a cancel that reaches every process of the job.
+STOP_LINES = (
+    "# Before its time limit or after a cancel the job gets a signal. It is passed on to the step",
+    "# that runs, which then ends early. Every finished scene is kept.",
+    "STOPPED=",
+    "STEP=",
+    "on_stop() {",
+    "  STOPPED=1",
+    "  WAITING=1",
+    '  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true',
+    '  echo "stop requested: this job ends early, its finished scenes are kept" >&2',
+    "}",
+    "run_step() {",
+    '  "$@" &',
+    "  STEP=$!",
+    '  [ -z "$STOPPED" ] || kill -TERM "$STEP" 2>/dev/null || true',
+    "  WAITING=1",
+    '  while [ -n "$WAITING" ]; do',
+    "    WAITING=",
+    '    wait "$STEP"',
+    "    STEP_RC=$?",
+    "  done",
+    "  STEP=",
+    '  return "$STEP_RC"',
+    "}",
+    "# A signal ends rsync with 20 even when this shell ignores it: that copy is started again.",
+    "rsync() {",
+    "  local rc=20",
+    '  while [ "$rc" -eq 20 ]; do',
+    "    rc=0",
+    '    command rsync "$@" || rc=$?',
+    "  done",
+    '  return "$rc"',
+    "}",
+    "trap on_stop TERM INT",
+)
+
+
+# What a scoring writes into the run folder. A job leaves the earlier ones at home, where a later
+# scoring may replace them while it runs.
+SCORE_FILES = (
+    f"/{EVALUATION_FILE}",
+    f"/{FAILURE_FILE}",
+    f"/*/{METRICS_FILE}",
+    f"/*/{MATCHES_FILE}",
+    f"/*/{OUTCOMES_FILE}",
+)
+
+
 def check_array(array: ArrayJob) -> None:
     """Refuse an array that the script or its task map cannot carry, before either is written."""
     if not array.tasks:
@@ -1063,11 +1146,14 @@ def sbatch_header(
     own_constraint: bool,
     secrets: Sequence[str] = (),
     array: ArrayJob | None = None,
+    notice: int | None = None,
 ) -> list[str]:
     """The header every job script of this package shares (``model run`` and ``model
     train``): the notes for a value the run set itself, the ``#SBATCH`` lines, and the
     comment that names secret variables. Every value is validated by the caller. With
-    ``array`` (a sweep's job array) it adds the ``--array`` line and names the logs per task."""
+    ``array`` (a sweep's job array) it adds the ``--array`` line and names the logs per task.
+    ``notice`` is how many seconds before the limit the job's shell gets a TERM; without it
+    there is no such line."""
     lines = [
         *(OWN_GRES_NOTE if own_gres else ()),
         *(OWN_CONSTRAINT_NOTE if own_constraint else ()),
@@ -1080,6 +1166,9 @@ def sbatch_header(
     lines.append(f"#SBATCH --cpus-per-task={cpus}")
     lines.append(f"#SBATCH --mem={mem_gb}G")
     lines.append(f"#SBATCH --time={limit}")
+    if notice is not None:
+        # B: the job's shell alone, whose trap passes it on (STOP_LINES).
+        lines.append(f"#SBATCH --signal=B:TERM@{notice}")
     if features is not None:
         lines.append(f'#SBATCH --constraint="{features}"')
     # %j is the job id; in an array %A is the array's job id and %a the task index.
@@ -1147,6 +1236,9 @@ def plan_sbatch(
     ``run_id`` names the array (job name and file names), and each task takes its own run
     id and arguments from the task map (``array_select_lines``). ``options`` then holds
     what every task shares.
+
+    The job stages the run folder under ``--out`` when there is one (not with ``--force``), as
+    ``check_job_run`` expects, and ``--signal`` asks for a TERM before the time limit.
 
     ``pinned`` is the time limit and estimate of a job spec. With it, ``--time`` and the
     opening comment are written from those values and not estimated again. A job spec
@@ -1346,6 +1438,7 @@ def plan_sbatch(
             own_constraint=constraint is not None,
             secrets=manifest.environment.secrets,
             array=array,
+            notice=stop_notice_s(limit),
         ),
     ]
     lines.extend(
@@ -1399,19 +1492,66 @@ def plan_sbatch(
         lines.append(f'mkdir -p "$SCRATCH/checkpoints/{task_option}"')
         lines.append(f'rsync -a "$CELL_CHECKPOINT" "$SCRATCH/checkpoints/{task_option}/"')
     lines.append("STAGING=$((SECONDS - STAGE_START))  # rsync wall time -> timings.staging_s")
+    if not options.force:
+        lines.extend(
+            [
+                "# What this run has already: its finished scenes are kept and not run again. Its",
+                "# scores stay there.",
+                f"if [ -d {home_word()} ]; then",
+                '  mkdir -p "$SCRATCH/out/$RUN_ID"',
+                "  rsync -a "
+                + " ".join(f"--exclude='{name}'" for name in SCORE_FILES)
+                + f' {home_word()}/ "$SCRATCH/out/$RUN_ID/"',
+                "fi",
+            ]
+        )
     lines.append("")
     results = results_dir.resolve()
     target = out_root.resolve() / run_id
     lines.extend(
         [
+            *STOP_LINES,
             "# The run's exit status is kept: a partial run (3 or 4) still comes home below.",
             "set +e",
+            "run_step \\",
             " ".join(command),
             "RC=$?",
             "set -e",
             'echo "model run exit $RC"',
             "",
+            "(  # A second signal ends no copy: only this job's shell notes it.",
+            "trap '' TERM INT",
             'mkdir -p "$SCRATCH/out/$RUN_ID"',
+            f"mkdir -p {home_word()}",
+            # Without --force the job only adds scenes.
+            *(_outdated_record_lines("$SCRATCH/out/$RUN_ID", home_word()) if options.force else []),
+            "# The finished scenes first and then run.json, which names them, in case the job is",
+            "# ended before all the rest is copied.",
+            "rsync -a --include='/*/' --include='/*/boxes.parquet' --exclude='*' "
+            f'--prune-empty-dirs "$SCRATCH/out/$RUN_ID/" {home_word()}/',
+            _copy_if_there_line("$SCRATCH/out/$RUN_ID/run.json", home_word()),
+            f'rsync -a "$SCRATCH/out/$RUN_ID/" {home_word()}/',
+            *[
+                line
+                for member in closure
+                # A dependency is a run of its own: <run_id>-<model>. It is not there when the
+                # job was stopped before it, or had no scene left to run.
+                if member is not spec
+                for line in (
+                    f'if [ -d "$SCRATCH/out/{scratch_id}-{member.key}" ]; then',
+                    f"  mkdir -p {home_word(f'-{member.key}')}",
+                    *(
+                        f"  {line}"
+                        for line in _outdated_record_lines(
+                            f"$SCRATCH/out/{scratch_id}-{member.key}",
+                            home_word(f"-{member.key}"),
+                        )
+                    ),
+                    f'  rsync -a "$SCRATCH/out/{scratch_id}-{member.key}/" '
+                    f"{home_word(f'-{member.key}')}/",
+                    "fi",
+                )
+            ],
             *environment_capture_lines(
                 '"$SCRATCH/out/$RUN_ID/environment.json"',
                 python=shlex.quote(str(python)),
@@ -1422,18 +1562,8 @@ def plan_sbatch(
             "# The work directory's logs and artefacts, not its inputs or any toolkit copy.",
             "rsync -a " + " ".join(work_copy_filter(transient)) + " "
             f'"$SCRATCH/work/" {shlex.quote(str(results))}/"$SLURM_JOB_ID"/work/',
-            f"mkdir -p {home_word()}",
-            f'rsync -a "$SCRATCH/out/$RUN_ID/" {home_word()}/',
-            *[
-                line
-                for member in closure
-                if member is not spec  # a dependency is a run of its own: <run_id>-<model>
-                for line in (
-                    f"mkdir -p {home_word(f'-{member.key}')}",
-                    f'rsync -a "$SCRATCH/out/{scratch_id}-{member.key}/" '
-                    f"{home_word(f'-{member.key}')}/",
-                )
-            ],
+            _copy_if_there_line("$SCRATCH/out/$RUN_ID/environment.json", home_word()),
+            ")",
             *(
                 evaluate_lines(python, options, results=results, target=target, home=home_word())
                 if options.evaluate
@@ -1491,6 +1621,24 @@ def plan_sbatch(
     return replace(plan, job_spec=job_spec, job_spec_note=note)
 
 
+def _copy_if_there_line(source: str, home: str) -> str:
+    return f'[ ! -f "{source}" ] || rsync -a "{source}" {home}/'
+
+
+def _outdated_record_lines(source: str, home: str) -> list[str]:
+    """Remove the scoring records of the run at ``home`` when ``source`` holds new boxes for a
+    scene that has boxes there, as ``write_run`` does for a run that is written in place."""
+    return [
+        "# Scores at home are those of the boxes that are replaced now: their record goes first.",
+        f'for boxes in "{source}"/*/boxes.parquet; do',
+        "  scene=${boxes%/boxes.parquet}",
+        "  scene=${scene##*/}",
+        f'  [ ! -e {home}/"$scene"/boxes.parquet ] || '
+        f"rm -f {home}/{EVALUATION_FILE} {home}/{FAILURE_FILE}",
+        "done",
+    ]
+
+
 def evaluate_lines(
     python: Path,
     options: RunOptions,
@@ -1504,12 +1652,19 @@ def evaluate_lines(
     The model's run line is unchanged. Its output is copied home first (above), so a
     scoring step stopped by ``--time`` or memory never costs a finished run. Then
     ``eval run`` scores it on the scenes this job staged, and the run directory, now with
-    ``metrics.json`` and ``evaluation.json``, is copied home again. A run without
-    ``run.json`` counts as a scoring failure, not a skip. A model failure keeps its code;
-    a complete run whose scoring failed exits 5 (spec §Exit codes). ``home`` is the shell
-    word of the run's directory when it is not the plain ``target`` path (a job array).
+    ``metrics.json`` and ``evaluation.json``, is copied home again. ``evaluation.json`` comes
+    last, and one at home that this scoring replaces goes first, so a copy that is cut short
+    leaves a run that is not scored there. ``eval run`` sees the record that is at home now, and
+    when it leaves that one in place, only its ``evaluation.failed.json`` goes home. A run without
+    ``run.json`` counts as a scoring failure, not a skip, and so does a job that was asked to
+    stop, which starts no scoring. A model failure keeps its code; a complete run whose
+    scoring failed exits 5 (spec §Exit codes). ``home`` is the shell word of the run's
+    directory when it is not the plain ``target`` path (a job array). ``run_step`` and
+    ``STOPPED`` are those of ``STOP_LINES``.
     """
     home_word = shlex.quote(str(target)) if home is None else home
+    results_word = shlex.quote(str(results))
+    run = "$SCRATCH/out/$RUN_ID"
     argv = [
         shlex.quote(str(python)),
         "-m",
@@ -1532,14 +1687,32 @@ def evaluate_lines(
         "",
         "# --evaluate: score the run, as 'eval run' does, on the scenes staged above.",
         "EVAL_RC=0",
-        'if [ -f "$SCRATCH/out/$RUN_ID/run.json" ]; then',
+        'if [ -n "$STOPPED" ]; then',
+        '  echo "eval run skipped: the job was asked to stop; submit it again to go on" >&2',
+        "  EVAL_RC=1",
+        'elif [ -f "$SCRATCH/out/$RUN_ID/run.json" ]; then',
         "  set +e",
+        "  # The record at home, so that a scoring that fails does not replace a good one.",
+        f'  [ ! -f {home_word}/{EVALUATION_FILE} ] || cp -p {home_word}/{EVALUATION_FILE} "{run}/"',
+        "  run_step \\",
         "  " + " ".join(argv),
         "  EVAL_RC=$?",
         "  set -e",
+        "  trap '' TERM INT  # only the last copies are left",
         '  echo "eval run exit $EVAL_RC"',
-        f'  rsync -a "$SCRATCH/out/" {shlex.quote(str(results))}/"$SLURM_JOB_ID"/',
-        f'  rsync -a "$SCRATCH/out/$RUN_ID/" {home_word}/',
+        "  # A scoring that failed beside a good one brings its reason home and nothing else. One",
+        "  # that was stopped or killed (a status above 1) leaves files cut short: they stay here.",
+        "  # A record at home that is replaced goes first, and the new one comes last.",
+        f'  if [ -f "{run}/{FAILURE_FILE}" ]; then',
+        f'    rsync -a "{run}/{FAILURE_FILE}" {home_word}/',
+        f'    rsync -a "{run}/{FAILURE_FILE}" {results_word}/"$SLURM_JOB_ID"/"$RUN_ID"/',
+        '  elif [ "$EVAL_RC" -le 1 ]; then',
+        f'    rsync -a "$SCRATCH/out/" {results_word}/"$SLURM_JOB_ID"/',
+        f'    cmp -s "{run}/{EVALUATION_FILE}" {home_word}/{EVALUATION_FILE} || '
+        f"rm -f {home_word}/{EVALUATION_FILE} {home_word}/{FAILURE_FILE}",
+        f"    rsync -a --exclude='/{EVALUATION_FILE}' \"{run}/\" {home_word}/",
+        f'    rsync -a "{run}/" {home_word}/',
+        "  fi",
         "else",
         "  # No run.json means nothing to score: a failure, never a silent skip.",
         '  echo "eval run skipped: no run.json for $RUN_ID" >&2',
@@ -1763,6 +1936,7 @@ __all__ = [
     "MODULE_GUARD",
     "MODULE_PURGE_IF_PRESENT",
     "SLURM_DIR",
+    "STOP_LINES",
     "WORK_COPY_FILTER",
     "model_closure",
     "work_copy_filter",
@@ -1794,6 +1968,7 @@ __all__ = [
     "resource_request",
     "sbatch_header",
     "staged_files",
+    "stop_notice_s",
     "submit",
     "time_limit",
     "validate_constraint",

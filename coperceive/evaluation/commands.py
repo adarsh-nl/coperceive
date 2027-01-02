@@ -104,7 +104,15 @@ from coperceive.evaluation.requirements import (
     contradiction_warning,
     requirement_lines,
 )
-from coperceive.evaluation.scoring import Scoring, config_sha256, read_record, score_run
+from coperceive.evaluation.scoring import (
+    FAILURE_FILE,
+    Scoring,
+    config_sha256,
+    good_record,
+    read_failure,
+    read_record,
+    score_run,
+)
 from coperceive.model import Scene
 from coperceive.store import read_scene
 
@@ -664,14 +672,18 @@ def _run(args: argparse.Namespace) -> None:
             preset=preset,
             strict_requirements=strict,
         )
-    except RequirementError as refused:
-        # Strict mode stops the scoring, not the report: every result is printed (the
-        # matching and the unreported ones too), then the error says nothing was scored.
-        _print_requirements(refused.preset, refused.results)
-        raise
+    except EVAL_USER_ERRORS as exc:
+        if isinstance(exc, RequirementError):
+            # Strict mode stops the scoring, not the report: every result is printed (the
+            # matching and the unreported ones too), then the error says nothing was scored.
+            _print_requirements(exc.preset, exc.results)
+        print(str(exc), file=sys.stderr)
+        print_kept(predictions, str(args.run_id))
+        raise SystemExit(1) from None
     print_scoring(scoring.report)
     print_preset(scoring, str(args.run_id))
     if scoring.report.errors:
+        print_kept(predictions, str(args.run_id))
         raise SystemExit(1)
 
 
@@ -717,6 +729,31 @@ def print_scoring(report: RunReport) -> None:
     for error in report.errors:
         print(f"error\t{error}")
     print("".join(f"warning\t{warning}\n" for warning in report.warnings), end="")
+
+
+def print_kept(predictions: Path, run_id: str) -> None:
+    """After a scoring that failed: that the results of an earlier one were kept, and what to do
+    next. Nothing when there were none (``model run --evaluate`` prints the same)."""
+    kept, failure = good_record(predictions, run_id), read_failure(predictions, run_id)
+    if kept is None or failure is None:
+        return
+    preset = kept.get("preset")
+    rules = cast(dict[str, object], preset).get("id") if isinstance(preset, dict) else None
+    earlier = f"run {run_id!r} ({kept.get('created_utc')}, {rules or kept.get('protocol')})"
+    errors, evaluated = (cast(list[object], failure.get(key)) for key in ("errors", "evaluated"))
+    if errors:
+        text = (
+            f"{len(errors)} of {len(errors) + len(evaluated)} scenes could not be scored, so the "
+            f"earlier scoring of {earlier} was kept and nothing was replaced. Repair the scenes "
+            "named above, or leave them out with `coperceive eval run --scenes`, and score again."
+        )
+    else:
+        text = (
+            f"The earlier scoring of {earlier} is unchanged: this attempt replaced nothing. The "
+            f"reason is in {predictions / run_id / FAILURE_FILE}. Correct the command and score "
+            "again."
+        )
+    print(text, file=sys.stderr)
 
 
 def print_preset(scoring: Scoring, run_id: str) -> None:
@@ -840,15 +877,32 @@ def _report(args: argparse.Namespace) -> None:
 
 def _unscored_note(predictions: Path, run_id: str) -> str | None:
     """Names the scenes the run's last scoring failed on: nothing was written for them, so
-    the files of an earlier scoring, when there are any, are still read."""
-    errors = (read_record(predictions, run_id) or {}).get("errors")
-    if not isinstance(errors, list) or not errors:
-        return None
-    scenes = ", ".join(str(entry).split(": ", 1)[0] for entry in cast(list[object], errors))
-    return (
-        f"note: the last scoring of {run_id} reported an error for {scenes}. Such a scene is "
-        "missing below or shows an earlier result; run `coperceive eval run` again to see why"
-    )
+    the files of an earlier scoring, when there are any, are still read. When the last scoring
+    replaced nothing at all, a note says so first."""
+    record, failure = read_record(predictions, run_id) or {}, read_failure(predictions, run_id)
+    notes: list[str] = []
+    if failure is not None:
+        scenes, reason = _failed_scenes(failure), " ".join(str(failure.get("error")).split())
+        what = f"reported an error for {scenes}" if scenes else f"failed ({reason})"
+        notes.append(
+            f"note: the last scoring of {run_id} {what}. It replaced nothing: the numbers below "
+            f"are those of the scoring of {record.get('created_utc')}"
+        )
+    scenes = _failed_scenes(record)
+    if scenes:
+        which = "last" if failure is None else "earlier"
+        notes.append(
+            f"note: the {which} scoring of {run_id} reported an error for {scenes}. Such a scene "
+            "is missing below or shows an earlier result; run `coperceive eval run` again to see "
+            "why"
+        )
+    return "\n".join(notes) or None
+
+
+def _failed_scenes(record: Mapping[str, object]) -> str:
+    errors = record.get("errors")
+    entries = cast(list[object], errors) if isinstance(errors, list) else []
+    return ", ".join(str(entry).split(": ", 1)[0] for entry in entries)
 
 
 def compare_command(args: argparse.Namespace) -> None:

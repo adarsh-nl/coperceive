@@ -51,14 +51,16 @@ const RUN_FLAGS: [&str; 12] = [
     "--perturb",
     "--plugin-python",
 ];
-/// The header lines of the app's script: recorded, or the same for every app job.
-const HEADER_KEYS: [&str; 12] = [
+/// The header lines of the app's script: recorded, the same for every app job, or made from
+/// the recorded time limit (`signal`).
+const HEADER_KEYS: [&str; 13] = [
     "job-name",
     "partition",
     "gres",
     "cpus-per-task",
     "mem",
     "time",
+    "signal",
     "constraint",
     "account",
     "qos",

@@ -6852,7 +6852,7 @@ mod tests {
     #[test]
     fn the_manifests_gpu_constraint_is_written_in_every_discovery_state() {
         // plan_sbatch writes resources.slurm_constraint as #SBATCH --constraint="a40" after
-        // --time (Griffin's torch ships SASS for sm_86/sm_80 only). The GPU request is
+        // --time and --signal (Griffin's torch ships SASS for sm_86/sm_80 only). The GPU request is
         // gpu:1 in every state, as plan_sbatch writes it: the constraint picks the type.
         for (partition, types, gres) in [
             ("main", None, "gpu:1"),
@@ -6868,7 +6868,8 @@ mod tests {
             assert!(script.contains(&format!("#SBATCH --gres={gres}\n")), "{partition}: {script}");
             let lines: Vec<&str> = script.lines().collect();
             let time = lines.iter().position(|line| line.starts_with("#SBATCH --time=")).unwrap();
-            assert_eq!(lines[time + 1], "#SBATCH --constraint=\"a40\"", "{partition}: {script}");
+            assert!(lines[time + 1].starts_with("#SBATCH --signal=B:TERM@"), "{partition}: {script}");
+            assert_eq!(lines[time + 2], "#SBATCH --constraint=\"a40\"", "{partition}: {script}");
             assert_eq!(script.matches("--constraint").count(), 1, "{script}");
         }
         // A model without one gets no constraint line.

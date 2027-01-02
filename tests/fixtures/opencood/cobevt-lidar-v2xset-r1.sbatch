@@ -8,6 +8,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --time=00:20:00
+#SBATCH --signal=B:TERM@120
 #SBATCH --output=<tmp>/logs/%x-%j.out
 #SBATCH --error=<tmp>/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
@@ -33,15 +34,63 @@ rsync -a --files-from=<tmp>/predictions/.slurm/r1.scenes.txt <tmp>/scenes/ "$SCR
 mkdir -p "$SCRATCH/checkpoints/checkpoint"
 rsync -a <tmp>/cobevt_lidar.zip "$SCRATCH/checkpoints/checkpoint/"
 STAGING=$((SECONDS - STAGE_START))  # rsync wall time -> timings.staging_s
+# What this run has already: its finished scenes are kept and not run again. Its
+# scores stay there.
+if [ -d <tmp>/predictions/r1 ]; then
+  mkdir -p "$SCRATCH/out/$RUN_ID"
+  rsync -a --exclude='/evaluation.json' --exclude='/evaluation.failed.json' --exclude='/*/metrics.json' --exclude='/*/matches.parquet' --exclude='/*/outcomes.json' <tmp>/predictions/r1/ "$SCRATCH/out/$RUN_ID/"
+fi
 
+# Before its time limit or after a cancel the job gets a signal. It is passed on to the step
+# that runs, which then ends early. Every finished scene is kept.
+STOPPED=
+STEP=
+on_stop() {
+  STOPPED=1
+  WAITING=1
+  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true
+  echo "stop requested: this job ends early, its finished scenes are kept" >&2
+}
+run_step() {
+  "$@" &
+  STEP=$!
+  [ -z "$STOPPED" ] || kill -TERM "$STEP" 2>/dev/null || true
+  WAITING=1
+  while [ -n "$WAITING" ]; do
+    WAITING=
+    wait "$STEP"
+    STEP_RC=$?
+  done
+  STEP=
+  return "$STEP_RC"
+}
+# A signal ends rsync with 20 even when this shell ignores it: that copy is started again.
+rsync() {
+  local rc=20
+  while [ "$rc" -eq 20 ]; do
+    rc=0
+    command rsync "$@" || rc=$?
+  done
+  return "$rc"
+}
+trap on_stop TERM INT
 # The run's exit status is kept: a partial run (3 or 4) still comes home below.
 set +e
+run_step \
 <python> -m coperceive model run --manifest <plugin>/model.yaml --scenes "$SCRATCH/scenes" --out "$SCRATCH/out" --run-id r1 --work "$SCRATCH/work" --staging-seconds "$STAGING" --model cobevt-lidar-v2xset --option "checkpoint=$SCRATCH/checkpoints/checkpoint/cobevt_lidar.zip"
 RC=$?
 set -e
 echo "model run exit $RC"
 
+(  # A second signal ends no copy: only this job's shell notes it.
+trap '' TERM INT
 mkdir -p "$SCRATCH/out/$RUN_ID"
+mkdir -p <tmp>/predictions/r1
+# The finished scenes first and then run.json, which names them, in case the job is
+# ended before all the rest is copied.
+rsync -a --include='/*/' --include='/*/boxes.parquet' --exclude='*' --prune-empty-dirs "$SCRATCH/out/$RUN_ID/" <tmp>/predictions/r1/
+[ ! -f "$SCRATCH/out/$RUN_ID/run.json" ] || rsync -a "$SCRATCH/out/$RUN_ID/run.json" <tmp>/predictions/r1/
+rsync -a "$SCRATCH/out/$RUN_ID/" <tmp>/predictions/r1/
 <python> - "$SCRATCH/out/$RUN_ID/environment.json" <<'PY' || true
 import hashlib
 import json
@@ -129,7 +178,7 @@ mkdir -p <tmp>/results/"$SLURM_JOB_ID"
 rsync -a "$SCRATCH/out/" <tmp>/results/"$SLURM_JOB_ID"/
 # The work directory's logs and artefacts, not its inputs or any toolkit copy.
 rsync -a --include='*/' --include='*.log' --include='artifacts/***' --exclude='*' --prune-empty-dirs "$SCRATCH/work/" <tmp>/results/"$SLURM_JOB_ID"/work/
-mkdir -p <tmp>/predictions/r1
-rsync -a "$SCRATCH/out/$RUN_ID/" <tmp>/predictions/r1/
+[ ! -f "$SCRATCH/out/$RUN_ID/environment.json" ] || rsync -a "$SCRATCH/out/$RUN_ID/environment.json" <tmp>/predictions/r1/
+)
 echo "done:" <tmp>/predictions/r1 "(exit $RC)"
 exit "$RC"

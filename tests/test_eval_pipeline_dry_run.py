@@ -207,5 +207,6 @@ def test_dry_run_never_submits_and_never_uses_a_real_profile(tmp_path: Path) -> 
             ]
         )
     assert "sbatch" not in captured.getvalue().splitlines()[-1]
-    assert "job " not in captured.getvalue()
+    # What --submit prints is a line of its own: "job <id>".
+    assert not any(line.startswith("job ") for line in captured.getvalue().splitlines())
     assert (out / ".slurm" / f"{RUN_ID}.sbatch").is_file()

@@ -57,6 +57,7 @@ ALLOWED_ENV = (
 )
 REDACTED = "[redacted]"
 _MIN_SECRET_LEN = 4
+STOP_POLL_S = 0.5  # how late a noted stop is seen while the child is silent
 
 
 class RunnerError(CoperceiveError):
@@ -65,6 +66,10 @@ class RunnerError(CoperceiveError):
 
 class RunnerTimeout(RunnerError):
     """The child did not answer within the allowed time."""
+
+
+class RunnerStopped(RunnerError):
+    """This process was asked to stop while it waited for the child."""
 
 
 def child_environment(
@@ -214,12 +219,14 @@ class PluginProcess:
         hello_timeout_s: float,
         options: Mapping[str, object] | None = None,
         python_override: Path | None = None,
+        stops: Sequence[int] = (),
     ) -> PluginProcess:
         """Start the child, read ``hello`` and check §Ordering 1.
 
         ``options`` are the model's validated effective options; a ``{option:NAME}``
         placeholder in ``commands.batch`` is rendered from them. ``python_override``
         (``--plugin-python``) replaces the interpreter the manifest's environment names.
+        ``stops`` is as in :meth:`receive`.
         """
         python, _source = plugin_interpreter(
             manifest.environment, plugin_dir=plugin_dir, override=python_override
@@ -260,7 +267,7 @@ class PluginProcess:
             plugin_log=plugin_log,
         )
         try:
-            first = child.receive(hello_timeout_s)
+            first = child.receive(hello_timeout_s, stops)
         except RunnerError:
             child.close(grace_s=1.0)
             raise
@@ -305,14 +312,27 @@ class PluginProcess:
             self._broken = True
             raise RunnerError(f"the child closed its stdin: {exc}") from None
 
-    def receive(self, timeout_s: float) -> Message:
-        """The next message; a non-protocol line or an early exit closes the child."""
+    def receive(self, timeout_s: float, stops: Sequence[int] = ()) -> Message:
+        """The next message; a non-protocol line or an early exit closes the child.
+
+        ``stops`` is the list of a ``noted_stops`` block: once it holds a signal the wait ends
+        with :class:`RunnerStopped`. A noted signal does not wake ``Queue.get``, so the wait is
+        cut into slices."""
         if self._broken:
             raise RunnerError("the child is gone")
-        try:
-            raw = self._lines.get(timeout=timeout_s)
-        except queue.Empty:
-            raise RunnerTimeout(f"no message from the child within {timeout_s:g} s") from None
+        end = time.monotonic() + timeout_s
+        while True:
+            if stops:
+                raise RunnerStopped("asked to stop while waiting for the child")
+            left = end - time.monotonic()
+            try:
+                raw = self._lines.get(timeout=max(0.0, min(left, STOP_POLL_S)))
+                break
+            except queue.Empty:
+                if left <= STOP_POLL_S:
+                    raise RunnerTimeout(
+                        f"no message from the child within {timeout_s:g} s"
+                    ) from None
         if raw is None:
             code = self._process.wait(timeout=5.0)
             self._broken = True
@@ -440,6 +460,7 @@ __all__ = [
     "REDACTED",
     "PluginProcess",
     "RunnerError",
+    "RunnerStopped",
     "RunnerTimeout",
     "child_environment",
     "redact",
