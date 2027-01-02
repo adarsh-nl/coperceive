@@ -327,6 +327,11 @@ def _read_entries(
     return files, dirs
 
 
+def _hidden(rel_dir: str) -> bool:
+    """A leading dot: a working folder (``.old-<scene>``), which no scene list shows."""
+    return Path(rel_dir).name.startswith(".")
+
+
 def _folder_record(
     state: _State,
     real_dir: Path,
@@ -338,7 +343,7 @@ def _folder_record(
     """Record a listed folder (and the scene it is, if any) in ``state``."""
     has_manifest = MANIFEST in files
     has_complete = COMPLETE in files
-    is_scene = has_manifest and has_complete
+    is_scene = has_manifest and has_complete and not _hidden(rel_dir)
     scene_id = _manifest_scene_id(real_dir / MANIFEST) if is_scene else None
     record: FolderInfo = {
         "path": rel_dir,
@@ -422,7 +427,7 @@ def _list_shallow(state: _State, real_dir: Path, rel_dir: str) -> tuple[FolderIn
         # os.path.isfile, not Path.is_file: an unreadable child is "no", not an error.
         has_manifest = checking and os.path.isfile(child_real / MANIFEST)
         has_complete = checking and os.path.isfile(child_real / COMPLETE)
-        is_scene = has_manifest and has_complete
+        is_scene = has_manifest and has_complete and not _hidden(child_rel)
         state.folders.append(
             {
                 "path": child_rel,

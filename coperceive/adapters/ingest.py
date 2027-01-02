@@ -3,9 +3,10 @@
 
 Scenes run in parallel. A scene is skipped when ``COMPLETE.json`` matches its
 sample list and records the digest of the adapter manifest in use; a scene prepared
-under another manifest is built again. A partial directory is removed and rebuilt,
-unless it already has a matching marker, in which case it is renamed into place. One scene's failure
-leaves the scenes that finished. ``COMPLETE.json`` is not part of schema 1.
+under another manifest is built again, and the old scene stays until the new one is
+complete. A partial directory is removed and rebuilt, unless it already has a matching
+marker, in which case it is renamed into place. One scene's failure leaves the scenes
+that finished. ``COMPLETE.json`` is not part of schema 1.
 """
 
 from __future__ import annotations
@@ -23,7 +24,14 @@ from typing import Protocol, cast
 
 from coperceive.adapters.build import CheckReport, SceneRef
 from coperceive.adapters.prefetch import current_stats
-from coperceive.adapters.scene_paths import ScenePathError, safe_scene_id, scene_path
+from coperceive.adapters.scene_paths import (
+    ScenePathError,
+    remove_set_aside,
+    replace_scene,
+    restore_set_aside,
+    safe_scene_id,
+    scene_path,
+)
 from coperceive.adapters.spec import builtin_manifest_names, builtin_manifest_path
 from coperceive.errors import CoperceiveError
 from coperceive.model import SCHEMA_VERSION, Scene
@@ -196,16 +204,14 @@ def ingest_one(job: _Job) -> _Result:
     if partial_root.is_symlink():
         raise ScenePathError(f"unsafe scene path: {partial_root} is a symlink")
     partial = scene_path(partial_root, job.ref.scene_id)
+    restore_set_aside(out, job.ref.scene_id)
     expected = _expected(job.ref)
     current = dict(job.provenance).get(MANIFEST_SHA256)
     if _is_complete(final, expected) and not manifest_changed(final, current):
+        remove_set_aside(out, job.ref.scene_id)  # a kill while it was removed leaves it
         return _Result(job.ref.scene_id, "skipped", len(job.ref.samples), _stored_variants(final))
-    if final.exists():
-        if final.is_symlink():
-            raise ScenePathError(f"unsafe scene path: {final} is a symlink")
-        shutil.rmtree(final)
     if _is_complete(partial, expected) and not manifest_changed(partial, current):
-        partial.rename(final)
+        replace_scene(partial, out, job.ref.scene_id)
         return _Result(job.ref.scene_id, "resumed", len(job.ref.samples), _stored_variants(final))
     if partial.exists():
         if partial.is_symlink():
@@ -230,7 +236,7 @@ def ingest_one(job: _Job) -> _Result:
             marker["label_field_counts"] = {str(w): c for w, c in variants}
         marker.update(dict(job.provenance))
         (partial / COMPLETE).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
-        partial.rename(final)
+        replace_scene(partial, out, job.ref.scene_id)
     except Exception:
         if not partial.is_symlink():
             shutil.rmtree(partial, ignore_errors=True)

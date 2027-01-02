@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+from contextlib import suppress
 from pathlib import Path
 
 from coperceive.errors import CoperceiveError
@@ -73,6 +75,67 @@ def remove_scene_tree(path: Path, root: Path, scene_id: str) -> None:
     if path != target:
         raise ScenePathError(f"unsafe scene path for {scene_id!r}")
     if path.exists():
-        import shutil
-
         shutil.rmtree(path)
+
+
+def _set_aside_path(root: Path, scene_id: str) -> Path:
+    """Where the old scene waits while a new one takes its name; no scene list shows it."""
+    return scene_path(root, f".old-{safe_scene_id(scene_id)}")
+
+
+def _remove_set_aside(aside: Path) -> None:
+    # The marker goes first, so that a half-removed copy never counts as a complete scene.
+    with suppress(OSError):
+        (aside / "COMPLETE.json").unlink()
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def remove_set_aside(root: Path, scene_id: str) -> None:
+    """Remove the old copy a kill inside :func:`replace_scene` left, as far as possible.
+
+    Only for a scene known to be complete at its name: the copy may be the only one.
+    """
+    _remove_set_aside(_set_aside_path(root, scene_id))
+
+
+def restore_set_aside(root: Path, scene_id: str) -> None:
+    """Give a complete old scene its name back after a kill inside :func:`replace_scene`.
+
+    Call it at the start of a preparation: a build that then fails leaves the old scene.
+    """
+    final = scene_path(root, scene_id)
+    aside = _set_aside_path(root, scene_id)
+    if final.exists():
+        return
+    if all((aside / name).is_file() for name in ("manifest.json", "COMPLETE.json")):
+        aside.rename(final)
+
+
+def replace_scene(new: Path, root: Path, scene_id: str) -> None:
+    """Put the complete scene ``new`` at ``root / scene_id``, in place of an old one if any.
+
+    The old scene is set aside and removed only once the new one has its name. When the
+    new one cannot be renamed, the old one gets its name back and the error is raised. An
+    old scene that cannot be removed stays set aside; the new one is in place all the same,
+    but the next replacement is refused until that copy is gone.
+    """
+    final = scene_path(root, scene_id)
+    aside = _set_aside_path(root, scene_id)
+    replaces = final.is_dir()
+    if replaces:
+        _remove_set_aside(aside)
+        if aside.exists():
+            raise ScenePathError(
+                f"the earlier copy of this scene in {aside} could not be removed, so the new one "
+                "was not put in place; the scene is unchanged. Close what still uses that folder, "
+                "delete it, and prepare the scene again"
+            )
+        final.rename(aside)
+    try:
+        new.rename(final)
+    except BaseException:
+        if replaces:
+            with suppress(OSError):  # the first error is the one to report
+                aside.rename(final)
+        raise
+    _remove_set_aside(aside)

@@ -224,8 +224,9 @@ fields of its index row, as Griffin's manifest does:
 
 `ingest` is the same driver Griffin uses: scenes in parallel (up to 8), a
 `.partial/` directory per scene while it is written, and a `COMPLETE.json`
-marker that lets a second run skip finished scenes. The marker also records
-the adapter name, the manifest's SHA-256 and the coperceive version.
+marker that lets a second run skip finished scenes. A scene that is built again
+replaces the old one only when it is complete. The marker also records the
+adapter name, the manifest's SHA-256 and the coperceive version.
 
 A manifest with parameters (Griffin's `subset`) takes them on the command
 line: `--param subset=25m`. `--scenes a,b` limits a run.

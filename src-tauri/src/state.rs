@@ -1017,6 +1017,13 @@ fn name_ends_with_partial(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".partial"))
 }
 
+/// A working folder of a preparation (`.old-<scene>`), which no scene list shows.
+fn name_is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.'))
+}
+
 /// Validates whether a directory is a valid Coperceive dataset root.
 ///
 /// A valid dataset root is an existing directory that either:
@@ -1058,6 +1065,7 @@ pub fn validate_dataset_root(path: &Path) -> Result<(), String> {
         let child_path = entry.path();
         if child_path.is_dir()
             && !name_ends_with_partial(&child_path)
+            && !name_is_hidden(&child_path)
             && child_path.join("manifest.json").is_file()
             && child_path.join("COMPLETE.json").is_file()
         {
@@ -2082,6 +2090,14 @@ pub mod tests {
         fs::write(only_child.join("manifest.json"), "{}").expect("write only manifest");
         fs::write(only_child.join("COMPLETE.json"), "{}").expect("write only complete");
         assert!(validate_dataset_root(&only_partial).is_err());
+
+        // Nor is an old scene that a preparation set aside (.old-<scene>).
+        let only_set_aside = tmp.join("only_set_aside");
+        let set_aside = only_set_aside.join(".old-scene_004");
+        let _ = fs::create_dir_all(&set_aside);
+        fs::write(set_aside.join("manifest.json"), "{}").expect("write set-aside manifest");
+        fs::write(set_aside.join("COMPLETE.json"), "{}").expect("write set-aside complete");
+        assert!(validate_dataset_root(&only_set_aside).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }
