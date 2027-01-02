@@ -51,6 +51,8 @@
   color-scheme: dark;
   --bg: var(--viewer-bg);
   --panel: var(--viewer-panel);
+  /* The ground of option groups, menus and fields: the light theme's is as light as the text here. */
+  --sunken: var(--viewer-bg);
   --text: var(--viewer-text);
   --text-secondary: var(--viewer-text-secondary);
   --text-tertiary: var(--viewer-text-secondary);

@@ -655,7 +655,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-radius: 6px;
   justify-content: center;
 }
-.seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 1px 2px rgba(28, 28, 28, 0.06); }
+/* The chosen option is filled: --panel on --sunken is only 1.02:1 in the dark theme and 1.05:1 in
+   the light one. --accent is 3.8:1 or more on every ground of a group, its text 4.6:1. */
+.seg button[aria-pressed="true"],
+.viewer .cam-mode button[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); }
 
 .stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .viewport {
@@ -1007,14 +1010,16 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .sparks { display: grid; gap: 2px; }
 .spark { position: relative; height: 28px; }
 .spark-eval path.b { stroke-width: 0.9; opacity: 0.85; }
+/* In the label column of .timeline-body (68px and its 12px gap), under "boxes in range": the
+   curve keeps the whole width of the slider above it. */
 .spark span {
   position: absolute;
-  left: 0;
+  right: calc(100% + 12px);
   top: 0;
-  z-index: 1;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  width: 68px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-align: right;
   color: var(--muted);
 }
 .spark svg { width: 100%; height: 28px; display: block; }
@@ -1264,10 +1269,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   gap: 8px 14px;
   align-items: center;
 }
-.paper-options label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .paper-note { margin: 8px 0; font-size: 12px; color: var(--muted, #9a9588); }
 .paper-capsules { margin: 8px 0; font-size: 13px; }
-.paper-capsules label { display: flex; gap: 6px; align-items: center; }
+/* .dialog label is a small upper-case caption above its field; here each label is one line. */
+.paper-options label, .paper-capsules label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+}
+.paper-export input[type="checkbox"] { flex: none; min-width: 0; margin: 0; padding: 0; }
 .paper-capsules label + label { margin-top: 8px; }
 .paper-capsules input[type="url"] { flex: 1 1 14rem; min-width: 0; }
 .paper-capsules .alert { margin: 6px 0 0; }
@@ -3716,7 +3731,6 @@ main > .tab-panel:not([hidden]) {
 .cam-strip[data-open="false"] .cam-strip-head { flex-direction: row; align-items: center; }
 .viewer .cam-mode { padding: 2px; border-radius: 6px; }
 .viewer .cam-mode button { padding: 2px 8px; font-size: 11.5px; border-radius: 4px; color: var(--muted); }
-.viewer .cam-mode button[aria-checked="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(28, 28, 28, 0.06); }
 .viewer .cam-strip .cam-group-head { flex: none; min-width: 0; max-width: 140px; }
 .viewer .cam-strip .cam-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

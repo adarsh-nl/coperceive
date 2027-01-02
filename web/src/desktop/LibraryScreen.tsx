@@ -632,6 +632,7 @@ export default function LibraryScreen({
     ),
   });
 
+  // `drop`: the inspector shows these for the selected scene, so they make room for Check and Open.
   const columns: GridColumn<LibrarySceneInfo>[] = [
     {
       key: "scene",
@@ -661,6 +662,7 @@ export default function LibraryScreen({
       header: "Duration",
       min: 110,
       max: 110,
+      drop: 4,
       render: (scene) =>
         typeof scene.duration_s === "number" ? (
           <span style={{ display: "flex", alignItems: "center", gap: "8px", fontVariantNumeric: "tabular-nums" }}>
@@ -678,6 +680,7 @@ export default function LibraryScreen({
       header: "Agents",
       min: 64,
       max: 64,
+      drop: 2,
       render: (scene) => (
         <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           {scene.agent_count ?? "—"}
@@ -694,6 +697,7 @@ export default function LibraryScreen({
       header: "Modalities",
       min: 150,
       max: 150,
+      drop: 1,
       render: (scene) => (
         <span style={{ display: "flex", gap: "4px" }}>
           {modalityChips(scene).map(([label, on]) => (
@@ -709,6 +713,7 @@ export default function LibraryScreen({
       header: "Size",
       min: 72,
       max: 72,
+      drop: 3,
       align: "right",
       render: (scene) => <span style={{ fontVariantNumeric: "tabular-nums" }}>{formatBytes(scene.size_bytes)}</span>,
     },

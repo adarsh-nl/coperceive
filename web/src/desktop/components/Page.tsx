@@ -7,7 +7,8 @@
  * Tables give every column a maximum width, so a wide window adds space after
  * the last column (and to the inspector), never between the columns of a row.
  */
-import React, { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { fittingColumns, gridMinWidth } from "../gridColumns.ts";
 
 // -- header ---------------------------------------------------------------------
 
@@ -198,6 +199,11 @@ export interface GridColumn<T> {
   min: number;
   max: number;
   align?: "left" | "right";
+  /**
+   * The column may be left out when the table is too narrow for all of them; the
+   * lowest number goes first. Only for what the page also shows elsewhere.
+   */
+  drop?: number;
   render: (row: T, index: number) => React.ReactNode;
 }
 
@@ -221,7 +227,7 @@ export function gridTemplate(columns: Array<{ min: number; max: number }>): stri
 
 export function GridTable<T>({
   label,
-  columns,
+  columns: allColumns,
   rows,
   rowKey,
   selectedKey,
@@ -232,8 +238,24 @@ export function GridTable<T>({
   rowClassName,
 }: GridTableProps<T>) {
   const ref = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  const mayDrop = allColumns.some((column) => column.drop !== undefined);
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!mayDrop || !node) return;
+    // 0 is a page that is not shown, not a narrow one: the last width stays.
+    const measure = () => {
+      if (node.clientWidth > 0) setWidth(node.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mayDrop]);
+  const columns = fittingColumns(allColumns, width);
   const template = gridTemplate(columns);
-  const minWidth = columns.reduce((sum, column) => sum + column.min, 0) + 12 * (columns.length - 1) + 48;
+  const minWidth = gridMinWidth(columns);
   const selectedIndex = rows.findIndex((row, index) => rowKey(row, index) === selectedKey);
 
   const select = (index: number) => {
@@ -258,7 +280,7 @@ export function GridTable<T>({
   };
 
   return (
-    <div className="c-grid-scroll">
+    <div ref={scroller} className="c-grid-scroll">
       <div
         ref={ref}
         role="grid"
