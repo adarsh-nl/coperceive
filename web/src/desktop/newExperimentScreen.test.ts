@@ -171,10 +171,12 @@ let servers = [server, otherServer];
 let serversFail = false;
 let nothingPrepared = false;
 let noModels = false;
+let modelsFail = false;
 let presetsFail = false;
 // One model the server's list lacks beside its others, and whether scene s4 is prepared by now.
 let notListed = "";
 let fourthReady = false;
+const MODELS_ERROR = "The cluster did not answer within 8 seconds, so its model plugins were not read.";
 const PRESETS_ERROR =
   "Could not list the evaluation presets on the cluster: the command failed without printing a message. " +
   "Check the profile's coperceive command, then try again.";
@@ -232,6 +234,7 @@ Object.assign(dom.window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListen
       case "model_code_list":
         return [ownModel];
       case "list_pipeline_options":
+        if (modelsFail) throw MODELS_ERROR;
         if (noModels) return [];
         if (notListed === "") return [pipeline];
         return [
@@ -2058,6 +2061,39 @@ test("a fault studio request is filled in once, Look again keeps its scene, and 
   } finally {
     noModels = false;
     holdScenes = null;
+    studioAsk.finish();
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+});
+
+test("a model list that was not read is not called a server without models", async () => {
+  studioAsk.finish();
+  modelsFail = true;
+  const dataset = { profile_id: "server-1", cache: `/home/tester/results/${RELATIVE}`, raw_root: "/data/v2xset" };
+  const request = { scene_id: "s2", plugin: "opencood", model: "fcooper-lidar-opv2v", spec: FAULT_TEXT, repair: null };
+  studioAsk.put({ request, dataset });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(NewExperiment));
+  });
+  const modelStep = () => document.querySelector('[aria-label="Step 4: Model"]')?.textContent ?? "";
+  const notRead = `The cluster's model list could not be read: ${MODELS_ERROR} Choose Look again in step 2.`;
+  try {
+    await until("the reason", () => modelStep().includes(notRead) && studioBanner().includes("is not chosen"));
+    assert.ok(!modelStep().includes("The app found no model on this server"), modelStep());
+    assert.ok(!studioBanner().includes("The cluster's list has no model"), studioBanner());
+
+    modelsFail = false;
+    await click(button("Look again"));
+    await until("the request's model", () => chosenModel() === "opencood/fcooper-lidar-opv2v");
+    assert.ok(!modelStep().includes("could not be read"), modelStep());
+  } finally {
+    modelsFail = false;
     studioAsk.finish();
     await act(async () => {
       root.unmount();

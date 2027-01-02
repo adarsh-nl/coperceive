@@ -3835,14 +3835,15 @@ async fn dataset_index(
 }
 
 /// Installed model plugins on the cluster, offered as built-in pipelines. A
-/// cluster without plugins returns an empty list; the UI also accepts a custom
-/// `coperceive-pipeline.json` script path.
+/// cluster without plugins returns an empty list, and a list that could not be
+/// read is an error; the UI also accepts a custom `coperceive-pipeline.json`
+/// script path.
 #[tauri::command]
 async fn list_pipeline_options(profile_id: String) -> Result<Vec<PipelineEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = find_server_entry(&profile_id)?;
         let runner = plan_runner(&entry)?;
-        Ok::<Vec<PipelineEntry>, String>(run_plan::list_builtin_pipelines(&runner, &entry.profile))
+        run_plan::list_builtin_pipelines(&runner, &entry)
     })
     .await
     .map_err(|error| format!("Could not list pipelines: {error}"))?
@@ -3888,7 +3889,7 @@ async fn experiment_plan_request(
             .as_str()
             .unwrap_or("")
             .to_string();
-        let pipeline = run_plan::list_builtin_pipelines(&runner, &entry.profile)
+        let pipeline = run_plan::list_builtin_pipelines(&runner, &entry)?
             .into_iter()
             .find(|item| item.source == "builtin" && item.name == plugin)
             .ok_or_else(|| {

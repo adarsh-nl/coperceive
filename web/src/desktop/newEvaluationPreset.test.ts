@@ -3,8 +3,9 @@
  * New evaluation: the evaluation preset chooser. The ids come from the cluster's
  * `coperceive eval presets list --json` (the `list_eval_presets` command); only those, and
  * only the ones the AP protocol allows, can be chosen, and the plan request carries
- * `eval_preset` only when one is chosen for a scored run. The panel is rendered in jsdom and
- * every desktop command is answered here. Names, paths and hashes are made up.
+ * `eval_preset` only when one is chosen for a scored run. Also the server's plugin list: one
+ * that was not read is told apart from an empty one. The panel is rendered in jsdom and every
+ * desktop command is answered here. Names, paths and hashes are made up.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -103,6 +104,10 @@ interface Call {
 }
 const calls: Call[] = [];
 let presetAnswer: () => Promise<EvalPresetChoices> = async () => PRESETS;
+let catalogAnswer: (profileId: unknown) => Promise<PipelineEntry[]> = async () => [pipeline];
+// The page needs no plan to be shown for most checks: a refusal keeps it simple.
+const refusePlan = async (): Promise<unknown> => Promise.reject(new Error("plan not built in this test"));
+let planAnswer = refusePlan;
 let servers: ServerEntry[] = [server];
 
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
@@ -114,12 +119,13 @@ let servers: ServerEntry[] = [server];
       case "get_plugin_python_setting":
         return null;
       case "list_pipeline_options":
-        return [pipeline];
+        return await catalogAnswer(args.profileId);
+      case "read_custom_pipeline":
+        return { ...pipeline, id: "mine", name: "mine", source: "custom", builtin: null, plugin_manifest: null };
       case "list_eval_presets":
         return await presetAnswer();
       case "build_run_plan":
-        // The page needs no plan to be shown for these checks: a refusal keeps it simple.
-        throw new Error("plan not built in this test");
+        return await planAnswer();
       default:
         throw new Error(`unexpected command ${command}`);
     }
@@ -174,7 +180,8 @@ async function checkedRequest(): Promise<Record<string, unknown>> {
   return last?.args.request as Record<string, unknown>;
 }
 
-async function mount(): Promise<() => Promise<void>> {
+/** Opens the page; with `split`, its test split is filled in once a plugin is chosen. */
+async function mount(split = true): Promise<() => Promise<void>> {
   calls.length = 0;
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -182,8 +189,10 @@ async function mount(): Promise<() => Promise<void>> {
   await act(async () => {
     root.render(React.createElement(NewEvaluation));
   });
-  await until("the test split field", () => document.querySelector("#plan-split") !== null);
-  await change(document.querySelector<HTMLInputElement>("#plan-split")!, "/data/scenes", "input");
+  if (split) {
+    await until("the test split field", () => document.querySelector("#plan-split") !== null);
+    await change(document.querySelector<HTMLInputElement>("#plan-split")!, "/data/scenes", "input");
+  }
   return async () => {
     await act(async () => {
       root.unmount();
@@ -338,6 +347,160 @@ test("a seeded screen shows a settled preset field, never one that keeps reading
     assert.deepEqual(offered(), ["", "own-rules-v1", "older-rules-v2"]);
     assert.equal(presetReads().length, 1, "a seed reads nothing from a cluster");
   } finally {
+    await unmount();
+  }
+});
+
+const NOT_READ =
+  "The cluster did not answer within 8 seconds, so its model plugins were not read. " +
+  "The login node may be busy; try again in a minute.";
+const NONE = "No installed plugins found";
+const shows = (text: string) => (document.body.textContent ?? "").includes(text);
+const catalogReads = () => calls.filter((call) => call.command === "list_pipeline_options").map((call) => call.args.profileId);
+const chosen = () => document.querySelector<HTMLSelectElement>("#plan-pipeline")?.value;
+const buttonNamed = (label: string) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent === label);
+
+test("a plugin list that was not read says why, and Look again reads it again", async () => {
+  // Tauri rejects with the command's error text.
+  catalogAnswer = async () => Promise.reject(NOT_READ);
+  const unmount = await mount(false);
+  try {
+    await until("the reason", () => shows(`The installed plugins could not be read: ${NOT_READ} This does not mean that there are none.`));
+    assert.equal(shows(NONE), false);
+
+    // A custom script loaded instead stays chosen when the list is read after all.
+    await change(document.querySelector<HTMLInputElement>("#plan-custom")!, "/data/code/mine.py", "input");
+    await clickOn(buttonNamed("Load pipeline")!);
+    await until("the custom pipeline", () => chosen() === "mine");
+    assert.ok(shows(NOT_READ), "the list is still not read");
+    catalogAnswer = async () => [pipeline];
+    await clickOn(buttonNamed("Look again")!);
+    await until("the plugins", () => document.querySelectorAll("#plan-pipeline option").length === 2);
+    assert.deepEqual(catalogReads(), ["server-1", "server-1"]);
+    assert.equal(chosen(), "mine");
+    assert.equal(shows(NOT_READ), false);
+    assert.equal(buttonNamed("Look again"), undefined);
+  } finally {
+    catalogAnswer = async () => [pipeline];
+    await unmount();
+  }
+});
+
+test("Look again keeps the keyboard focus while it reads, and hands it to the pipeline field", async () => {
+  catalogAnswer = async () => Promise.reject(NOT_READ);
+  const unmount = await mount(false);
+  let fail: (reason: string) => void = () => {};
+  let answer: (list: PipelineEntry[]) => void = () => {};
+  const pending = () =>
+    new Promise<PipelineEntry[]>((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    });
+  try {
+    await until("the reason", () => shows(NOT_READ));
+    await change(document.querySelector<HTMLInputElement>("#plan-custom")!, "/data/code/mine.py", "input");
+    await clickOn(buttonNamed("Load pipeline")!);
+    await until("the custom pipeline", () => chosen() === "mine");
+    catalogAnswer = pending;
+    const again = buttonNamed("Look again")!;
+    again.focus();
+    await clickOn(again);
+    assert.equal(document.activeElement, again, "the button stays while it reads");
+    assert.equal(again.getAttribute("aria-disabled"), "true");
+    assert.ok(shows("Looking for installed plugins"), "said beside a custom pipeline too");
+    await until("the second read", () => catalogReads().length === 2);
+    await clickOn(again);
+
+    await act(async () => fail(NOT_READ));
+    await until("the reason again", () => shows(NOT_READ));
+    assert.equal(document.activeElement, again);
+    assert.equal(again.getAttribute("aria-disabled"), "false");
+    assert.equal(catalogReads().length, 2, "a press while it read asked nothing");
+
+    await clickOn(again);
+    await until("the third read", () => catalogReads().length === 3);
+    await act(async () => answer([pipeline]));
+    await until("the plugins", () => document.querySelectorAll("#plan-pipeline option").length === 2);
+    assert.equal(document.activeElement?.id, "plan-pipeline");
+  } finally {
+    catalogAnswer = async () => [pipeline];
+    await unmount();
+  }
+});
+
+test("a check that ends after the server changed does not pass the new server's list off as empty", async () => {
+  servers = [server, { ...server, id: "server-2", profile: { ...server.profile, name: "Cluster B" } } as ServerEntry];
+  let endCheck: (reason: Error) => void = () => {};
+  let list: (plugins: PipelineEntry[]) => void = () => {};
+  planAnswer = () => new Promise((_resolve, reject) => (endCheck = reject));
+  catalogAnswer = async (profileId) =>
+    profileId === "server-1" ? [pipeline] : new Promise<PipelineEntry[]>((resolve) => (list = resolve));
+  const unmount = await mount();
+  try {
+    await checkedRequest();
+    await change(document.querySelector<HTMLInputElement>("#plan-custom")!, "/data/code/mine.py", "input");
+    await change(document.querySelector<HTMLSelectElement>("#plan-profile")!, "server-2", "change");
+    await act(async () => {
+      endCheck(new Error("too late"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.ok(shows("Looking for installed plugins"), "server-2 is still being asked");
+    assert.equal(shows(NONE), false);
+    // A script loaded now would be dropped when the list arrives.
+    assert.equal(buttonNamed("Load pipeline")?.disabled, true);
+    await until("the question to server-2", () => catalogReads().at(-1) === "server-2");
+    await act(async () => list([]));
+    await until("the note", () => shows(NONE));
+    assert.equal(buttonNamed("Load pipeline")?.disabled, false);
+  } finally {
+    planAnswer = refusePlan;
+    servers = [server];
+    catalogAnswer = async () => [pipeline];
+    await unmount();
+  }
+});
+
+test("a server that answers with no plugins still says that none is installed", async () => {
+  catalogAnswer = async () => [];
+  const unmount = await mount(false);
+  try {
+    await until("the note", () => shows(NONE));
+    assert.equal(shows("could not be read"), false);
+    assert.equal(buttonNamed("Look again"), undefined);
+  } finally {
+    catalogAnswer = async () => [pipeline];
+    await unmount();
+  }
+});
+
+test("another server clears the reason, and a late answer for the server before it changes nothing", async () => {
+  const named = (id: string) => ({ ...server, id, profile: { ...server.profile, name: id } }) as ServerEntry;
+  servers = [server, named("server-2"), named("server-3")];
+  let late: (list: PipelineEntry[]) => void = () => {};
+  let end: (list: PipelineEntry[]) => void = () => {};
+  catalogAnswer = (profileId) =>
+    profileId === "server-1"
+      ? Promise.reject(NOT_READ)
+      : new Promise((resolve) => {
+          if (profileId === "server-2") late = resolve;
+          else end = resolve;
+        });
+  const unmount = await mount(false);
+  const choose = (id: string) => change(document.querySelector<HTMLSelectElement>("#plan-profile")!, id, "change");
+  try {
+    await until("the reason", () => shows(NOT_READ));
+    await choose("server-2");
+    assert.equal(shows(NOT_READ), false);
+    assert.ok(shows("Looking for installed plugins"));
+    await choose("server-3");
+    await act(async () => late([pipeline]));
+    assert.equal(chosen(), undefined, "server-2's list is not shown for server-3");
+    assert.ok(shows("Looking for installed plugins"), "server-3 is still being asked");
+    await act(async () => end([{ ...pipeline, id: "third", name: "third" }]));
+    await until("server-3's list", () => chosen() === "third");
+  } finally {
+    servers = [server];
+    catalogAnswer = async () => [pipeline];
     await unmount();
   }
 });

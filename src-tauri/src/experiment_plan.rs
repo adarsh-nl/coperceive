@@ -1854,7 +1854,7 @@ fn plan_job_again(
 ) -> Result<CapsuleRerun, String> {
     let (job, block, capsule_id) = capsule_job(card)?;
     let profile = &entry.profile;
-    let pipeline = list_builtin_pipelines(runner, profile)
+    let pipeline = list_builtin_pipelines(runner, entry)?
         .into_iter()
         .find(|item| item.source == "builtin" && item.name == block.model.plugin)
         .ok_or_else(|| {
@@ -2928,6 +2928,27 @@ mod tests {
         let mut card = rerun_card();
         change(&mut card);
         rerun_of(&card, rerun_paths()).expect_err("refused")
+    }
+
+    #[test]
+    fn a_rerun_whose_plugin_list_was_not_read_does_not_say_install_it() {
+        struct Silent;
+        impl RemoteRunner for Silent {
+            fn run(
+                &self,
+                _cmd: &str,
+                timeout: std::time::Duration,
+                _stdin: Option<&str>,
+            ) -> Result<crate::ssh::CommandResult, String> {
+                Err(crate::ssh::no_answer_within(timeout))
+            }
+        }
+        let entry: ServerEntry =
+            serde_json::from_str(include_str!("../tests/fixtures/hpc/cluster-b.json")).unwrap();
+        let error = plan_capsule_rerun(&Silent, &entry, &rerun_card(), &BTreeMap::new())
+            .expect_err("no list");
+        assert!(error.starts_with("The cluster did not answer within 8 seconds"), "{error}");
+        assert!(!error.contains("Install it"), "{error}");
     }
 
     #[test]

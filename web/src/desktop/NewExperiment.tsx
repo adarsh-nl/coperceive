@@ -87,7 +87,7 @@ import {
 import { takesOwnCode } from "./runCode";
 import { findIndexedScene, studioAsk, submittedAsk, type NotedJob, type ScenePlace, type StudioRequest } from "./studioJob";
 import type { ServerEntry } from "./hpc";
-import { errorText } from "./errors";
+import { errorSentence, errorText } from "./errors";
 
 const label = {
   display: "block",
@@ -123,6 +123,8 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
   const [profiles, setProfiles] = useState<ServerEntry[]>([]);
   const [profileId, setProfileId] = useState("");
   const [pipelines, setPipelines] = useState<PipelineEntry[] | null>(null);
+  // Why the server's model list was not read; `pipelines` is then empty.
+  const [modelsError, setModelsError] = useState("");
   const [presets, setPresets] = useState<EvalPresetChoices | null>(null);
   const [indexRead, setIndexRead] = useState(0);
   // Each grows when "Look again" asks a server for its models, or its presets, once more.
@@ -395,6 +397,7 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
     if (!profileId) return;
     let current = true;
     setPipelines(null);
+    setModelsError("");
     void listPipelineOptions(profileId)
       .then((listed) => {
         if (current) setPipelines(listed);
@@ -402,6 +405,7 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
       .catch((e) => {
         if (!current) return;
         setPipelines([]);
+        setModelsError(errorSentence(e));
         setError(errorText(e));
       });
     return () => {
@@ -518,11 +522,15 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
     if (listed) setModelId(wanted.modelId);
     const notes = [
       ready ? "" : "This scene is not prepared on the cluster: prepare it in the dataset view, then choose Look again in step 2.",
-      listed || wanted.modelId === "" ? "" : `The cluster's list has no model ${wanted.modelId}: choose another below, or install it there and choose Look again in step 2.`,
+      listed || wanted.modelId === ""
+        ? ""
+        : modelsError
+          ? `The cluster's model list could not be read, so the model ${wanted.modelId} is not chosen: choose Look again in step 2.`
+          : `The cluster's list has no model ${wanted.modelId}: choose another below, or install it there and choose Look again in step 2.`,
     ];
     setAskNote(notes.filter(Boolean).join(" "));
     setWanted(null);
-  }, [wanted, scenes, pipelines, models]);
+  }, [wanted, scenes, pipelines, models, modelsError]);
 
   // "Look again": datasets and scenes always, the models while there are none or the one a request
   // still asks for is not listed, the presets while there are none.
@@ -877,7 +885,12 @@ export default function NewExperiment({ inFront = true }: { inFront?: boolean })
 
               <Step index={4} title="Model" value={model?.zoo.title ?? ""} done={Boolean(model)} open={sceneIds.length > 0}>
                 {pipelines === null ? <span className="c-step-note">Reading the cluster&apos;s model list…</span> : null}
-                {pipelines !== null && groups.length === 0 ? (
+                {modelsError ? (
+                  <span className="c-step-note">
+                    The cluster&apos;s model list could not be read: {modelsError} Choose Look again in step 2.
+                  </span>
+                ) : null}
+                {pipelines !== null && groups.length === 0 && !modelsError ? (
                   <span className="c-step-note">
                     The app found no model on this server that says what it was trained on. Test the
                     connection under Servers. On the cluster, update coperceive and install a model

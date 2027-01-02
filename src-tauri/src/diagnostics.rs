@@ -265,7 +265,7 @@ fn server_pattern(server: &str) -> regex::Regex {
     .expect("server regex")
 }
 
-fn redact(text: &str, servers: &[String]) -> String {
+pub(crate) fn redact(text: &str, servers: &[String]) -> String {
     use regex::Regex;
     let mut out = text.to_string();
     let full_key = Regex::new(r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")

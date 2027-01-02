@@ -75,7 +75,7 @@ import { OwnModels } from "./OwnModels";
 import { HandedOverNote } from "./HandedOverNote";
 import { replacedText, useHandedOver } from "./evaluationHandover";
 import { runCodeFacts, takesOwnCode } from "./runCode";
-import { errorText } from "./errors";
+import { errorSentence, errorText } from "./errors";
 import { captureBudgetBytes, captureBudgetProblem, captureLabel } from "./featureCapture";
 import { ConfirmCommandDialog } from "./components/ConfirmCommandDialog";
 import { JobSpecDetails } from "./JobSpecDetails";
@@ -212,9 +212,18 @@ export default function NewEvaluation() {
   const [evalPresets, setEvalPresets] = useState<EvalPresetChoices | null>(null);
   const [evalPresetError, setEvalPresetError] = useState("");
   const [evalPreset, setEvalPreset] = useState("");
-  // The server whose model list is shown, and the server whose presets were read.
+  // The server whose model list was read ("" while it is being read and after a failed read),
+  // and the server whose presets were read.
   const [catalogFor, setCatalogFor] = useState("");
   const presetsFor = useRef("");
+  // Why the model list was not read, how often "Look again" asked for it, and the server asked.
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogReads, setCatalogReads] = useState(0);
+  const catalogAsked = useRef("");
+  // "Look again" is reading, and its success moves the button's focus to the pipeline field.
+  const [lookingAgain, setLookingAgain] = useState(false);
+  const lookAgainRef = useRef<HTMLButtonElement>(null);
+  const focusPipeline = useRef(false);
   // The plugin's interpreter (--plugin-python); starts from the server's default
   // (Settings → Model runs), empty = the manifest's environment.
   const [pluginPython, setPluginPython] = useState("");
@@ -242,6 +251,10 @@ export default function NewEvaluation() {
   const [submitBusy, setSubmitBusy] = useState<"preview" | "submit" | null>(null);
   const [submitOutcome, setSubmitOutcome] = useState<JobSubmitOutcome | null>(null);
   const [submitError, setSubmitError] = useState("");
+
+  // Apart from `busy`, which an action begun on another server may still clear.
+  const readingCatalog = profileId !== "" && catalogFor !== profileId && !catalogError;
+  const waiting = busy !== null || readingCatalog;
 
   const selectedProfile = profiles.find((entry) => entry.id === profileId) ?? null;
   const selectedPipeline = pipelines.find((entry) => entry.id === pipelineId) ?? null;
@@ -326,6 +339,8 @@ export default function NewEvaluation() {
       setProfileId(detail.profiles[0]?.id ?? "");
       setPipelines(detail.pipelines ?? []);
       setError("");
+      setCatalogFor(detail.profiles[0]?.id ?? "");
+      setCatalogError("");
       // A seeded screen reads nothing from a cluster: its presets are settled at once, the
       // seed's own or none (as outside the desktop app), never "Reading…".
       setEvalPresets(detail.evalPresets ?? EVAL_PRESETS_OUTSIDE_DESKTOP);
@@ -362,25 +377,51 @@ export default function NewEvaluation() {
   }, [profileId]);
 
   useEffect(() => {
-    if (!profileId || seeded.current) return;
-    setPipelines([]);
-    setPipelineId("");
-    dropPlan();
-    setBusy("catalog");
+    if (!profileId) return;
+    if (seeded.current) {
+      setCatalogFor(profileId);
+      return;
+    }
+    // "Look again" keeps a custom pipeline loaded meanwhile, and the plan made with it.
+    const again = catalogAsked.current === profileId;
+    const kept = again ? pipelines : [];
+    catalogAsked.current = profileId;
+    if (!again) setLookingAgain(false);
+    if (kept.length === 0) {
+      setPipelines([]);
+      setPipelineId("");
+      dropPlan();
+    }
+    setCatalogFor("");
+    setCatalogError("");
+    setBusy(null);
+    let current = true;
     void (async () => {
       try {
         const installed = await listPipelineOptions(profileId);
-        setPipelines(installed);
+        if (!current) return;
+        // The button goes with the error: its focus moves on to what was read.
+        focusPipeline.current = lookAgainRef.current !== null && document.activeElement === lookAgainRef.current;
+        setPipelines([...installed.filter((item) => kept.every((own) => own.id !== item.id)), ...kept]);
         setCatalogFor(profileId);
-        if (installed.length > 0) selectPipeline(installed[0]);
+        if (kept.length === 0 && installed.length > 0) selectPipeline(installed[0]);
       } catch (e) {
-        setError(errorText(e));
+        if (current) setCatalogError(errorSentence(e));
       } finally {
-        setBusy(null);
+        if (current) setLookingAgain(false);
       }
     })();
+    return () => {
+      current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId]);
+  }, [profileId, catalogReads]);
+
+  useEffect(() => {
+    if (!focusPipeline.current) return;
+    focusPipeline.current = false;
+    document.getElementById(pipelines.length > 0 ? "plan-pipeline" : "plan-custom")?.focus();
+  }, [pipelines]);
 
   // The presets are read once each time a server is chosen, the first time one of its
   // built-in models is chosen (a custom pipeline is never scored by the job). Going back
@@ -774,7 +815,7 @@ export default function NewEvaluation() {
               <button
                 type="button"
                 className="c-primary-wide is-blue"
-                disabled={busy !== null || !planIsSaveable(plan)}
+                disabled={waiting || !planIsSaveable(plan)}
                 onClick={() => void save()}
               >
                 {busy === "save" ? "Saving…" : "Save plan to cluster"}
@@ -795,7 +836,9 @@ export default function NewEvaluation() {
             next={
               catalogRead
                 ? `This server lists no plugin ${handed?.wanted.plugin}, so nothing is filled in. Install it there, then choose Evaluate again.`
-                : "The model is chosen when the server's list is read."
+                : catalogError
+                  ? "The server's model list could not be read, so nothing is filled in. Choose Look again in the Pipeline step."
+                  : "The model is chosen when the server's list is read."
             }
             also={replaced}
           />
@@ -848,13 +891,34 @@ export default function NewEvaluation() {
                       </option>
                     ))}
                   </select>
-                ) : (
+                ) : catalogFor === profileId ? (
                   <span className="c-step-note">
-                    {busy === "catalog"
-                      ? "Looking for installed plugins…"
-                      : "No installed plugins found. Load a custom script — its coperceive-pipeline.json must sit beside it."}
+                    No installed plugins found. Load a custom script — its coperceive-pipeline.json must sit beside it.
                   </span>
-                )}
+                ) : null}
+                {readingCatalog ? <span className="c-step-note">Looking for installed plugins…</span> : null}
+                {catalogError ? (
+                  <span className="c-step-note" role="alert">
+                    The installed plugins could not be read: {catalogError} This does not mean that there are none.
+                    Choose Look again, or load a custom script.
+                  </span>
+                ) : null}
+                {/* It stays while it reads (aria-disabled), so that a keyboard user's focus is not dropped. */}
+                {catalogError || lookingAgain ? (
+                  <button
+                    ref={lookAgainRef}
+                    type="button"
+                    className="c-secondary"
+                    aria-disabled={waiting}
+                    onClick={() => {
+                      if (waiting) return;
+                      setLookingAgain(true);
+                      setCatalogReads((count) => count + 1);
+                    }}
+                  >
+                    Look again
+                  </button>
+                ) : null}
                 <div style={{ display: "flex", gap: "8px" }}>
                   <IdentifierInput
                     id="plan-custom"
@@ -867,7 +931,7 @@ export default function NewEvaluation() {
                   <button
                     type="button"
                     className="c-secondary"
-                    disabled={busy !== null || !customScript.trim()}
+                    disabled={waiting || !customScript.trim()}
                     onClick={() => void loadCustom()}
                   >
                     {busy === "catalog" ? "Loading…" : "Load pipeline"}
@@ -1297,7 +1361,7 @@ export default function NewEvaluation() {
                 open={checkpointDone && splitDone}
                 locked="Dry-runs the pipeline on one frame to confirm its outputs match what the viewer expects. Unlocks after the pipeline loads."
               >
-                <button type="button" className="c-secondary" style={{ alignSelf: "flex-start" }} disabled={busy !== null} onClick={() => void checkPlan()}>
+                <button type="button" className="c-secondary" style={{ alignSelf: "flex-start" }} disabled={waiting} onClick={() => void checkPlan()}>
                   {busy === "check" ? "Checking… (up to 1 minute)" : "Check plan"}
                 </button>
               </Step>

@@ -1904,7 +1904,8 @@ form.stack, .stack { display: flex; flex-direction: column; gap: 8px; }
 .c-secondary:hover {
   background: var(--line-subtle);
 }
-.c-secondary:disabled {
+.c-secondary:disabled,
+.c-secondary[aria-disabled="true"] {
   color: var(--text-subtle);
   cursor: default;
 }

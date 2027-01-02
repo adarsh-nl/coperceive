@@ -185,18 +185,21 @@ capabilities_reply() {
     printf '{"schema": "coperceive-capabilities-1", "version": "%s", "capabilities": ["cluster-datasets-2", "cluster-datasets-3", "cluster-datasets-4", "cluster-datasets-5"]}\n' "$1"
     printf 'VERSION=%s\n' "$2"
 }
+version_reply() {
+    # What the version scripts of detect.rs print for a command that answered.
+    printf '\nCOPERCEIVE_RUNS\ncoperceive %s\n\nCOPERCEIVE_ANSWER=0\n' "$1"
+}
 
 case "${remote}" in
-    *"coperceive --version"*)
+    *"coperceive-check:coperceive-version"*)
         case "${all_args}" in
-            *cluster-a-same*) echo "coperceive 0.1.3" ;;
-            *cluster-a-older*) echo "coperceive 0.1.1" ;;
-            *cluster-a*) echo "coperceive 0.4.0" ;;
-            *cluster-b*) echo "coperceive 0.4.1" ;;
+            *cluster-a-same*) version_reply 0.1.3 ;;
+            *cluster-a-older*) version_reply 0.1.1 ;;
+            *cluster-a*) version_reply 0.4.0 ;;
+            *cluster-b*) version_reply 0.4.1 ;;
             # cluster-save-gone: cluster-save after its coperceive was removed.
-            *cluster-save-gone*) ;;
-            *cluster-save*) echo "coperceive 0.0.0" ;;
-            *) echo "coperceive 0.0.0" ;;
+            *cluster-save-gone*) printf '\nCOPERCEIVE_ANSWER=missing\n' ;;
+            *) version_reply 0.0.0 ;;
         esac
         exit 0
         ;;
@@ -315,16 +318,6 @@ EOF
         esac
         exit 0
         ;;
-    *"coperceive-check:coperceive-version"*)
-        case "${all_args}" in
-            *cluster-a*) echo "coperceive 0.4.0" ;;
-            *cluster-b*) echo "coperceive 0.4.1" ;;
-            *cluster-save-gone*) exit 1 ;;
-            *cluster-save*) echo "coperceive 0.0.0" ;;
-            *) exit 1 ;;
-        esac
-        exit 0
-        ;;
     *"coperceive-check:scratch"*)
         case "${all_args}" in
             *"/scratch/alice"*)
@@ -425,7 +418,7 @@ EOF
         ;;
     *"coperceive-check:model-list"*)
         log_command "model-list"
-        printf 'griffin  entry-point  /data/code/griffin/manifest.yaml\n'
+        printf '{"format": "coperceive-model-list", "format_version": 1, "plugins": []}\n'
         exit 0
         ;;
 esac

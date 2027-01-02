@@ -48,13 +48,17 @@ const plugin = (name: string): PipelineEntry => ({
 
 const calls: string[] = [];
 let defaultPython: () => Promise<string | null> = async () => "/envs/default/bin/python";
+let listFails = false;
 (dom.window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   invoke: async (command: string) => {
     calls.push(command);
     if (command === "get_persistent_state") return {};
     if (command === "list_server_profiles") return [server("server-1", "Cluster A"), server("server-2", "Cluster B")];
     if (command === "get_plugin_python_setting") return await defaultPython();
-    if (command === "list_pipeline_options") return [plugin("other"), plugin("faketrain")];
+    if (command === "list_pipeline_options") {
+      if (listFails) throw "The cluster did not answer within 8 seconds.";
+      return [plugin("other"), plugin("faketrain")];
+    }
     if (command === "list_eval_presets") return { presets: [], unavailable: null };
     return null;
   },
@@ -147,5 +151,19 @@ test("a server without the training's plugin says so, and no other plugin is giv
   assert.equal(filledIn(), false);
   assert.equal(value("#plan-pipeline"), "other");
   assert.notEqual(value("#plan-checkpoint"), ARCHIVE);
+  await unmount();
+});
+
+test("a plugin list that was not read is said, and Look again then fills the form in", async () => {
+  listFails = true;
+  handOver("evaluation", WANTED);
+  const unmount = await mount();
+  const note = () => document.querySelector('[aria-label="Checkpoint from a training"]')?.textContent ?? "";
+  await until("it is said", () => note().includes("could not be read, so nothing is filled in. Choose Look again in the Pipeline step."));
+  listFails = false;
+  const again = Array.from(document.querySelectorAll("button")).find((item) => item.textContent === "Look again");
+  await act(async () => again?.click());
+  await until("the form is filled in", filledIn);
+  assert.equal(value("#plan-pipeline"), "faketrain");
   await unmount();
 });
