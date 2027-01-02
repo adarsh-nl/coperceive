@@ -87,8 +87,11 @@ export default function AnnotationSuggestPanel(props: Props) {
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const headRef = useRef<HTMLHeadingElement | null>(null);
   const showRef = useRef<HTMLButtonElement | null>(null);
-  // Where focus goes once the list is drawn, or once it is gone: never to the page.
-  const focusNext = useRef<"plan" | "button" | null>(null);
+  // The list that takes the focus once it is drawn. It is named, not only marked: the effect of an
+  // earlier render can still run after the answer came, and it would use up a mark too early.
+  const focusPlan = useRef<Shown | null>(null);
+  // Where focus goes once the list is gone: never to the page.
+  const focusNext = useRef<"button" | null>(null);
   const focusInside = useRef(false);
   // Counts the questions: an answer that comes after the form changed is dropped.
   const question = useRef(0);
@@ -96,11 +99,19 @@ export default function AnnotationSuggestPanel(props: Props) {
   // The list holds for the log and the sample it was read for.
   const current = shown && shown.plan.entries === open.entries && shown.plan.time_us === frame?.time_us ? shown : null;
   useEffect(() => {
+    if (shown && focusPlan.current === shown) {
+      // Used up even if the answer is not for what is on screen now: a list that comes back later
+      // must not take the focus from where the user is then.
+      focusPlan.current = null;
+      if (current) {
+        titleRef.current?.focus();
+        return;
+      }
+    }
     const target = focusNext.current ?? (!current && focusInside.current ? "button" : null);
     if (target === null) return;
     focusNext.current = null;
-    if (target === "plan") titleRef.current?.focus();
-    else if (!current) {
+    if (!current) {
       focusInside.current = false;
       (showRef.current ?? headRef.current)?.focus();
     }
@@ -142,8 +153,9 @@ export default function AnnotationSuggestPanel(props: Props) {
         await onBehind(message);
         return;
       }
-      focusNext.current = "plan";
-      setShown({ plan, ask: sent, chosen: new Map() });
+      const next = { plan, ask: sent, chosen: new Map() };
+      focusPlan.current = next;
+      setShown(next);
     });
   };
 
