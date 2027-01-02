@@ -222,16 +222,14 @@ from:
   `Rz(yaw) · Ry(-pitch) · Rx(-roll)`; `x1_to_x2(x1, x2)` is
   `inv(x_to_world(x2)) · x_to_world(x1)`.
   <https://github.com/DerrickXuNu/OpenCOOD/blob/main/opencood/utils/transformation_utils.py>
-- **Box formats.** `opencood/utils/box_utils.py::boxes_to_corners_3d` writes the eight corners
-  in the template order `(+,-,-), (+,+,-), (-,+,-), (-,-,-), (+,-,+), (+,+,+), (-,+,+), (-,-,+)`
-  (`/2` on the box dimensions, then `Rz(heading)`, then the centre). For a `postprocess.order`
-  of `hwl` it **first reorders the 7-vector** with `boxes3d[:, [0, 1, 2, 5, 4, 3, 6]]` (so
-  `[x, y, z, h, w, l, yaw]` becomes `[x, y, z, l, w, h, yaw]`) and then always uses the
-  **l, w, h** corner template; the corner output is therefore the same geometry for both
-  orders. `corner_to_center` recovers the centre as the mean of corners `0,3,5,6`, the two
-  horizontal sizes from the `0-3` and `1-0` edges, the height from `4-0` (z), and the heading
-  from the `0-3` edge — likewise order-independent. `project_box3d` projects corners with a
-  4×4 matrix. The **7-vector's yaw is in radians**:
+- **Box formats.** A predicted box arrives as eight corners or as a 7-vector. The corners come in
+  one fixed order: first the four with the lower z, then the four with the upper z; each four
+  start at the front right of the box (half a length forward, half a width to the right) and go
+  counter-clockwise seen from above. The plugin takes the centre as the mean of the corners, the
+  sizes from three edges of the box, and the heading from an edge along its length. A 7-vector is
+  the centre, three sizes and the yaw; `postprocess.order` (`lwh` or `hwl`) names the order of its
+  sizes. Corners carry no sizes, so the order does not apply to them. `project_box3d` projects
+  corners with a 4×4 matrix. The **7-vector's yaw is in radians**:
   `VoxelPostprocessor.generate_anchor_box` builds anchor headings with `math.radians(r)` from
   the config's degree list (`r: [0, 90]`), `delta_to_boxes3d` decodes
   `yaw = delta + anchor_heading`, and `boxes_to_corners_3d` rotates with that radian value.
@@ -639,10 +637,9 @@ with a paper's noisy-setting numbers.
   fault spec as the run that recorded it.
 
 Prediction boxes come back as upstream ego-frame corners. The config's `postprocess.order`
-reorders only the 7-vector form (`hwl` = `[h, w, l]`); the corner form is order-independent
-(upstream reorders the 7-vector before writing corners and always uses the l, w, h template),
-so an `hwl` checkpoint cannot swap a car's length and height on the corner path. The worker
-parses corners with the l, w, h template and only the 7-vector path applies the order mapping
+reorders only the 7-vector form (`hwl` = `[h, w, l]`); the corner form is order-independent,
+so an `hwl` checkpoint cannot swap a car's length and height on the corner path. Only the
+7-vector path applies the order mapping
 (and converts its radian yaw to degrees, as above). For the output side, with
 `S = diag(1, -1, 1)` and `T` the schema ego pose, an OpenCOOD ego-frame box maps to the scene
 as `p_scene = T · S · p_ego` and `yaw_world = yaw_ego_schema - yaw_ego_carla` (the
@@ -1204,7 +1201,7 @@ checkpoint bytes in the repository).
 ## What was checked here
 
 Verified from the upstream public source on 2026-11-06 (list and file links above):
-`x_to_world`/`x1_to_x2`, the `boxes_to_corners_3d` template and `corner_to_center`,
+`x_to_world`/`x1_to_x2`, the order of the corners in `boxes_to_corners_3d`,
 the `model(batch['ego'])` → `dataset.post_process(...)` three-value call pattern,
 `create_model`'s import rule, `load_yaml`'s `yaml_parser` application, `COM_RANGE = 70`, the dataset's CAV dict
 shape, its ndarray input types (`lidar_np` float32 `(n, 4)`, float64 4x4 matrices) and the
@@ -1217,8 +1214,8 @@ Checked by this repository's tests:
   +y yaw 45° → world `(11.0, 18.267949..., 2.4)`, yaw −15°) and an explicit
   scene→ego→scene round trip with the inverse written out in the test, OpenCOOD's
   `x_to_world` elementary rotations, the per-CAV batch mapping round trip (hand-computed
-  `x1_to_x2`, CAV selection), both box formats, a transcription of upstream's hwl reorder +
-  l/w/h template (a `[h=1.5, w=2, l=4]` hwl box must come back as `size_lwh (4, 2, 1.5)`, not
+  `x1_to_x2`, CAV selection), both box formats (a `[h=1.5, w=2, l=4]` hwl
+  7-vector, and the corners of the same box, must come back as `size_lwh (4, 2, 1.5)`, not
   `(1.5, 2, 4)`), order-independent corner parsing, the positive corner-order volume, and
   the 7-vector path's radian-to-degree yaw conversion.
 - `tests/test_opencood_checkpoint.py`: archive MD5, safe extraction (zip-slip refused),
@@ -1239,8 +1236,8 @@ Checked by this repository's tests:
   (default refusal names `trust_checkpoint_pickle`; opted-in path loads; the torch < 1.13
   no-`weights_only` path needs the same opt-in), a missing work directory refused with a
   clear `configure_failed`, the full `model run` → `eval run` chain against
-  `tests/fake_opencood` (a stand-in package whose corner writer transcribes upstream, no
-  GPU), the emitted sbatch fragments, and a **whole-script golden** (normalised machine paths,
+  `tests/fake_opencood` (a stand-in package with this repository's own box
+  geometry, no GPU), the emitted sbatch fragments, and a **whole-script golden** (normalised machine paths,
   committed under `tests/fixtures/opencood/`) covering the same script end to end.
 - `tests/test_opencood_config.py`: an archive config with a `!!python/object/apply:` tag or an
   expression in `yaml_parser` runs nothing with default options (the fake OpenCOOD's

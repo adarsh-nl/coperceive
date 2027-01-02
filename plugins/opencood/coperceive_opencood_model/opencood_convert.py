@@ -15,8 +15,8 @@ public documentation only:
   schema ``(x, y, z, roll, yaw, pitch)`` into CARLA ``(x, -y, z, roll, -yaw, -pitch)``. On
   OPV2V/V2XSet roll and pitch are zero in the files, so in practice this is the y reflection
   plus a negated yaw, as ADR 0012 says.
-- A prediction comes back as ego-frame corners ``(N, 8, 3)`` in the order
-  ``boxes_to_corners_3d`` writes (or as ``(N, 7)`` [x, y, z, then three sizes in the
+- A prediction comes back as ego-frame corners ``(N, 8, 3)`` in the order that
+  ``docs/models/opencood.md`` states (or as ``(N, 7)`` [x, y, z, then three sizes in the
   config's ``postprocess.order``, then yaw]); ``postprocess.order`` is read from the
   checkpoint's own config, never assumed.
 """
@@ -247,9 +247,7 @@ def _centre_size_lwh(values: list[float], order: str) -> list[float]:
     """``[length, width, height]`` from a 7-vector's three sizes in the config's order.
 
     ``postprocess.order`` reorders only the 7-vector: ``hwl`` stores ``[h, w, l]``, ``lwh``
-    stores ``[l, w, h]``. (The corner format is order-independent; upstream reorders the
-    7-vector before writing corners and always uses the l/w/h template, see
-    ``opencood_corners``.)
+    stores ``[l, w, h]``. Corners carry no sizes, so the order does not apply to them.
     """
     if order == "lwh":
         return [values[3], values[4], values[5]]
@@ -258,49 +256,12 @@ def _centre_size_lwh(values: list[float], order: str) -> list[float]:
     raise ConvertError(f"postprocess order must be lwh or hwl, got {order!r}")
 
 
-def opencood_corners(
-    center: tuple[float, float, float],
-    size_lwh: tuple[float, float, float],
-    heading_deg: float,
-) -> list[tuple[float, float, float]]:
-    """The eight corners upstream ``boxes_to_corners_3d`` writes for an l/w/h box.
-
-    Upstream's corner template is always length, width, height on its x, y, z axes; the
-    ``order`` config key only reorders the 7-vector *before* this step
-    (``boxes3d[:, [0, 1, 2, 5, 4, 3, 6]]`` for ``hwl``). The corner output is therefore the
-    same geometry for both orders, which is what ``center_from_corners`` inverts.
-    """
-    dims = [size_lwh[0] / 2.0, size_lwh[1] / 2.0, size_lwh[2] / 2.0]
-    cy, sy = math.cos(heading_deg * DEG), math.sin(heading_deg * DEG)
-    signs = (
-        (1.0, -1.0, -1.0),
-        (1.0, 1.0, -1.0),
-        (-1.0, 1.0, -1.0),
-        (-1.0, -1.0, -1.0),
-        (1.0, -1.0, 1.0),
-        (1.0, 1.0, 1.0),
-        (-1.0, 1.0, 1.0),
-        (-1.0, -1.0, 1.0),
-    )
-    corners: list[tuple[float, float, float]] = []
-    for sx, sy_, sz in signs:
-        lx, ly, lz = sx * dims[0], sy_ * dims[1], sz * dims[2]
-        corners.append(
-            (
-                center[0] + cy * lx - sy * ly,
-                center[1] + sy * lx + cy * ly,
-                center[2] + lz,
-            )
-        )
-    return corners
-
-
 def center_from_corners(corners: object) -> tuple[list[float], list[float], float]:
     """``([cx, cy, cz], [l, w, h], heading_deg)`` from eight OpenCOOD ego-frame corners.
 
-    The corner template is always l, w, h (upstream ``corner_to_center`` takes the two
-    sizes from the horizontal edges and the height from z for both config orders), so no
-    order argument is involved and an ``hwl`` config cannot swap length and height here.
+    The order of the corners is that of ``docs/models/opencood.md`` (box formats). It does not
+    depend on the config's size order, so no order argument is involved and an ``hwl`` config
+    cannot swap length and height here.
     """
     rows = _corner_rows(corners)
     center = [
@@ -309,7 +270,7 @@ def center_from_corners(corners: object) -> tuple[list[float], list[float], floa
         sum(row[2] for row in rows) / 8.0,
     ]
     edges: list[float] = []
-    for first, second in ((0, 3), (1, 0), (4, 0)):  # template x, y then z axis
+    for first, second in ((0, 3), (1, 0), (4, 0)):  # along length, width, height
         dx = rows[first][0] - rows[second][0]
         dy = rows[first][1] - rows[second][1]
         dz = rows[first][2] - rows[second][2]
@@ -318,7 +279,6 @@ def center_from_corners(corners: object) -> tuple[list[float], list[float], floa
     if first == 0.0 or second == 0.0 or third == 0.0:
         raise ConvertError("degenerate prediction box: a corner edge has zero length")
     heading = math.degrees(math.atan2(rows[0][1] - rows[3][1], rows[0][0] - rows[3][0]))
-    # Template axis 0 is length, 1 is width, 2 is height, for both config orders.
     return center, [first, second, third], heading
 
 
@@ -359,7 +319,7 @@ def boxes_from_opencood(
 
     ``boxes`` is a sequence of ``(N, 8, 3)`` corners or ``(N, 7)`` centre boxes; ``order``
     is the checkpoint config's ``postprocess.order`` and applies only to the 7-vector sizes
-    (the upstream corner template is always l, w, h). A 7-vector's yaw is in radians and is
+    (corners carry no sizes). A 7-vector's yaw is in radians and is
     converted to degrees here; corners are pure geometry. The score list, when given, matches
     ``boxes``.
     """

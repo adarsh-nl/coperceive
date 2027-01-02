@@ -9,8 +9,9 @@ it names, and then runs ``eval(param["yaml_parser"])(param)``. The archive is a 
 file, so handing its config to that loader would run code from it before, and regardless of,
 the ``trust_checkpoint_pickle`` gate on the weights. This module is the default reader:
 
-- ``yaml.SafeLoader`` plus the implicit float resolver upstream's ``load_yaml`` adds (so
-  ``1e-3`` is a float there and here), on a subclass: ``yaml.SafeLoader`` is not modified;
+- ``yaml.SafeLoader``, and one more implicit float pattern for numbers with an exponent (so
+  ``1e-3`` is a float, as with upstream's ``load_yaml``), on a subclass: ``yaml.SafeLoader``
+  is not modified;
 - the tags a genuine training config carries, rebuilt as data. Upstream
   ``train_utils.setup_train`` writes ``config.yaml`` with ``yaml.dump(hypes)`` *after*
   ``load_yaml`` applied ``yaml_parser``, and ``load_point_pillar_params`` /
@@ -64,18 +65,9 @@ _BYTE_ORDERS = ("<", ">", "|", "=")
 # Upstream's parsers are load_voxel_params, load_point_pillar_params, load_second_params and
 # load_bev_params; forks add more under the same naming (load_lift_splat_shoot_params, ...).
 _PARSER_NAME = re.compile(r"load_[A-Za-z0-9_]+_params")
-# The float resolver upstream's load_yaml registers, verbatim in meaning: YAML 1.1 needs a dot,
-# OpenCOOD's hand-written configs write learning rates as 1e-3.
-_OPENCOOD_FLOAT = re.compile(
-    r"""^(?:
-     [-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+]?[0-9]+)?
-    |[-+]?(?:[0-9][0-9_]*)(?:[eE][-+]?[0-9]+)
-    |\.[0-9_]+(?:[eE][-+][0-9]+)?
-    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*
-    |[-+]?\.(?:inf|Inf|INF)
-    |\.(?:nan|NaN|NAN))$""",
-    re.X,
-)
+# PyYAML's own resolver reads 1e-3 as text: it wants a dot, and a sign in the exponent. Configs
+# write learning rates as 1e-3, so a number with an exponent is a float here in every spelling.
+_EXPONENT_FLOAT = re.compile(r"^[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?[eE][-+]?[0-9]+$")
 
 
 class ConfigError(ValueError):
@@ -280,7 +272,7 @@ CheckpointConfigLoader.yaml_implicit_resolvers = {
     first: list(resolvers) for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 CheckpointConfigLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:float", _OPENCOOD_FLOAT, list("-+0123456789.")
+    "tag:yaml.org,2002:float", _EXPONENT_FLOAT, list("-+0123456789")
 )
 # PyYAML documents None as the tag of the fallback constructor; its type stubs declare str.
 CheckpointConfigLoader.add_constructor(cast(str, None), _construct_undefined)
