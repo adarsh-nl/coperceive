@@ -61,17 +61,11 @@ fn stop_notice_s(limit: &str) -> Option<u64> {
 /// has ended. The trap passes the stop on and the loop waits again, because a signal ends
 /// `wait` early. rsync sets its own handlers, also for a signal that its shell ignores, so
 /// `trap ''` alone does not protect a copy.
-const STOP_LINES: [&str; 33] = [
+const STOP_LINES: [&str; 32] = [
     "# Before its time limit or after a cancel the job gets a signal. It is passed on to the step",
     "# that runs, which then ends early. Every finished scene is kept.",
     "STOPPED=",
     "STEP=",
-    "on_stop() {",
-    "  STOPPED=1",
-    "  WAITING=1",
-    "  [ -z \"$STEP\" ] || kill -TERM \"$STEP\" 2>/dev/null || true",
-    "  echo \"stop requested: this job ends early, its finished scenes are kept\" >&2",
-    "}",
     "run_step() {",
     "  \"$@\" &",
     "  STEP=$!",
@@ -94,7 +88,12 @@ const STOP_LINES: [&str; 33] = [
     "  done",
     "  return \"$rc\"",
     "}",
-    "trap on_stop TERM INT",
+    "trap '",
+    "  STOPPED=1",
+    "  WAITING=1",
+    "  [ -z \"$STEP\" ] || kill -TERM \"$STEP\" 2>/dev/null || true",
+    "  echo \"stop requested: this job ends early, its finished scenes are kept\" >&2",
+    "' TERM INT",
 ];
 
 /// What the user can change in Advanced before submitting.

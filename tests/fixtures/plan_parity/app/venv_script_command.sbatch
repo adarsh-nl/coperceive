@@ -43,12 +43,6 @@ echo "Starting run for plan plan-1790000000-aabbccddeeff on $(hostname)"
 # that runs, which then ends early. Every finished scene is kept.
 STOPPED=
 STEP=
-on_stop() {
-  STOPPED=1
-  WAITING=1
-  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true
-  echo "stop requested: this job ends early, its finished scenes are kept" >&2
-}
 run_step() {
   "$@" &
   STEP=$!
@@ -71,7 +65,12 @@ rsync() {
   done
   return "$rc"
 }
-trap on_stop TERM INT
+trap '
+  STOPPED=1
+  WAITING=1
+  [ -z "$STEP" ] || kill -TERM "$STEP" 2>/dev/null || true
+  echo "stop requested: this job ends early, its finished scenes are kept" >&2
+' TERM INT
 # The run's exit status is kept: its logs and artefacts come home below either way.
 set +e
 run_step \
